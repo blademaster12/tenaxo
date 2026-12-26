@@ -7,6 +7,9 @@ import os
 import subprocess
 import sys
 import time
+from unittest.mock import patch
+
+from tenaxo_lsp import format_text
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tenaxo_lsp.py")
@@ -92,7 +95,35 @@ def wait_diagnostics(proc, uri, timeout=30) -> list:
     fail(f"timeout waiting for diagnostics of {uri}")
 
 
+def check_edit(edits, end, expected_text):
+    expected = [{"range": {"start": {"line": 0, "character": 0}, "end": end},
+                 "newText": expected_text}]
+    if edits != expected:
+        fail(f"unexpected formatting edit: {edits!r}, expected {expected!r}")
+
+
+def check_format_range_edges():
+    # Mock only the formatter response to exercise EOF independently of syntax.
+    cases = [
+        ("", 0, 0),
+        ("a\r", 1, 0),
+        ("a\r\nb\rc\n😀", 3, 2),
+        ("a\r\n", 1, 0),
+        ("a\u2028b\u2029😀", 0, 6),  # Unicode separators aren't LSP line endings.
+        ("é😀", 0, 3),
+    ]
+    with patch("tenaxo_lsp.run_compiler", return_value=subprocess.CompletedProcess(
+            [], 0, stdout="formatted\n", stderr="")):
+        for source, line, character in cases:
+            check_edit(format_text(source), {"line": line, "character": character}, "formatted\n")
+    with patch("tenaxo_lsp.run_compiler", return_value=subprocess.CompletedProcess(
+            [], 1, stdout="", stderr="format error")):
+        if format_text("invalid") != []:
+            fail("failed formatter should return no edits")
+
+
 def main() -> int:
+    check_format_range_edges()
     env = dict(os.environ)
     env.pop("TENAXO", None)  # exercise the default compiler path
     proc = subprocess.Popen(
@@ -163,11 +194,26 @@ def main() -> int:
         wait_diagnostics(proc, uf)  # consume diagnostics notification
         msg = send(proc, "textDocument/formatting", {"textDocument": {"uri": uf}})
         resp = wait_response(proc, msg)
-        edits = resp.get("result")
-        if not isinstance(edits, list) or not edits:
-            fail(f"expected one formatting edit, got {edits}")
-        if edits[0].get("newText") != fmt_text:
-            fail("formatted text differs from the already-formatted file")
+        check_edit(resp.get("result"), {"line": fmt_text.count("\n"), "character": 0}, fmt_text)
+
+        # Format unsaved buffers, rather than the on-disk version of hola.tnax.
+        # The existing formatted example has three lines, ending in a newline.
+        without_newline = text.rstrip("\n")
+        emoji_comment = without_newline + "  // 😀"
+        cases = [
+            (without_newline, 2, 1, text),
+            (text, 3, 0, text),
+            (text.replace("\n", "\r\n"), 3, 0, text),
+            (emoji_comment, 2, 8, emoji_comment + "\n"),
+        ]
+        for version, (source, line, character, expected_text) in enumerate(cases, 2):
+            notify(proc, "textDocument/didChange", {
+                "textDocument": {"uri": u, "version": version},
+                "contentChanges": [{"text": source}],
+            })
+            msg = send(proc, "textDocument/formatting", {"textDocument": {"uri": u}})
+            resp = wait_response(proc, msg)
+            check_edit(resp.get("result"), {"line": line, "character": character}, expected_text)
 
         # unknown method -> -32601
         msg = send(proc, "invented/nonexistentMethod")

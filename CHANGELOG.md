@@ -2,6 +2,11 @@
 
 The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 
+## Unreleased
+
+Fixed
+- Language server formatting edits now end at the actual end of the original document, using UTF-16 character offsets.
+
 ## 0.4.0 — 2026-12-26
 
 New

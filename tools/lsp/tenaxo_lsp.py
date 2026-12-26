@@ -108,11 +108,16 @@ def format_text(text: str) -> list[dict]:
         if proc.returncode != 0:
             log(f"fmt exit {proc.returncode}")
             return []
+        # LSP defaults to UTF-16 offsets and recognizes only LF, CRLF and CR.
+        # Split the original buffer, retaining an empty last line after a newline.
+        lines = re.split(r"\r\n|\r|\n", text)
+        end = {"line": len(lines) - 1,
+               "character": len(lines[-1].encode("utf-16-le")) // 2}
         return [
             {
                 "range": {
                     "start": {"line": 0, "character": 0},
-                    "end": {"line": 2**32 - 1, "character": 2**32 - 1},
+                    "end": end,
                 },
                 "newText": proc.stdout,
             }
