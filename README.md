@@ -92,7 +92,7 @@ New in 0.5:
 ./tenaxo.py build prog.tnax --debug-info        # gdb/lldb stop and step on .tnax lines: gdb -ex 'break prog.tnax:12' ./prog
 ./tenaxo.py run prog.tnax --ffi --link=m        # extern fn sqrt(x: Dec) -> Dec: call C libraries
 python3 tools/repl/tenaxo_repl.py               # try the language line by line
-python3 tools/bench/compare/compare.py          # Tenaxo vs C, Node.js and Python on the same programs
+python3 tools/bench/compare/compare.py          # Tenaxo vs C, Node.js and Python (results: docs/BENCHMARKS.md)
 ```
 
 - `par_map(xs, f)`: `map` on all CPU cores for pure functions over `Int`, `Dec` or `Bool`.
