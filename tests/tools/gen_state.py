@@ -14,7 +14,7 @@ sys.path.insert(0, HERE)
 # Solo crecen o son memoria de un cálculo que no depende de dónde se esté: no hay nada que reponer.
 ACUM = {"types", "mangle_memo", "reach_memo", "reach_order", "managed_memo", "size_memo", "open_memo", "expo_memo", "node_t", "written",
         "tmp", "n_own", "own_tmps", "spent", "lam_count", "lambda_defs", "env_defs", "adapters", "extra", "instances", "queue", "instance_nodes",
-        "uses_io", "uses_parse", "io_used", "text_used", "live"}
+        "uses_io", "uses_parse", "io_used", "text_used", "live", "uses_from_code", "uses_ffi", "uses_threads", "lambda_caps"}
 # Los pone la instrucción (set_stmt_expr / return) y los usa solo la expresión que viene detrás; una llamada los puede consumir.
 CONSUME = {"tail_node"}
 # Aviso dejado para UNA lambda (por id de su nodo): hof/block lo ponen y esa lambda lo recoge. Vacío al empezar cada función.

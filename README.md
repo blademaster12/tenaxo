@@ -98,7 +98,7 @@ python3 tools/bench/compare/compare.py          # Tenaxo vs C, Node.js and Pytho
 - `par_map(xs, f)`: `map` on all CPU cores for pure functions over `Int`, `Dec` or `Bool`.
 - Standard library modules written in Tenaxo, each checked against Python: `std/json`, `std/csv`, `std/math`, `std/path`, `std/time`, `std/regex` (linear time), `std/strings`. Copy one into your project or use `python3 tools/tnpkg.py std NAME`.
 - Starts about 2.5× faster: the compiled compiler is kept in `~/.cache/tenaxo-py` (`TENAXO_NO_PYCACHE=1` turns it off).
-- Deep mutual tail recursion works with any gcc, clang and WebAssembly (#10); three generic programs the checker used to reject now compile (#2).
+- Deep mutual tail recursion works with gcc on x86-64, clang and WebAssembly (#10); three generic programs the checker used to reject now compile (#2).
 - macOS and Windows: through Docker or WSL, see [docs/PLATFORMS.md](docs/PLATFORMS.md). New to the language? [Tenaxo in 10 minutes](docs/TUTORIAL.md).
 
 Rebuilding an unchanged program reuses the binary from `~/.cache/tenaxo` (`TENAXO_NO_CACHE=1` turns it off).

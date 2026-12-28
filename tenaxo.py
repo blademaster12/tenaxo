@@ -1792,7 +1792,7 @@ class Gen:
         self.reach_memo, self.reach_order = {}, [0]
         self.tmp = 0
         self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = self.uses_threads = False
-        self.last_caps = None
+        self.lambda_caps = {}           # (v0.5) id(nodo lambda) -> lo que captura (par_map lo mira)
         self.upd = None                 # x = push(x, ...) en curso: [id del nodo x, variable C, ¿ya hecha?]; ver own_update
         self.live = Liveness()          # análisis de último uso (cesión de List/Map)
         self.tail_node = None           # id de la llamada en 'return f(...)' (llamada de cola)
@@ -3053,7 +3053,7 @@ class Gen:
             self.emit("__builtin_unreachable();")
         self.out.append("}")
         caps = lam["caps"]
-        self.last_caps = caps           # (v0.5) par_map mira lo que captura la lambda
+        self.lambda_caps[id(e)] = caps  # (v0.5) par_map mira lo que captura la lambda
         if caps:
             self.out.insert(1, f"    struct kenv_{N} *k_env = (struct kenv_{N} *)k_env_o;")
         body = "\n".join(self.out)
@@ -3544,7 +3544,11 @@ class Gen:
                     fin.append(c)
             for z in post:
                 self.emit("    " + z)
-            if "tails" in self.fn and not self.dry:
+            # (#10) solo si ningún argumento es un valor prestado con referencias (Text, Maybe/Result de algo con referencias…):
+            # ese se suelta en el cleanup del cuerpo, que ahora va ANTES de la llamada. Con uno así, el C de siempre (la llamada
+            # dentro del cuerpo: no es de cola, como documenta SPEC §4).
+            borrowed = any(not owned_type(pt) and self.managed(pt) for pt in ptypes)
+            if "tails" in self.fn and not self.dry and not borrowed:
                 # #10: la llamada se hace FUERA del bloque del cuerpo. Los argumentos van a variables simples
                 # declaradas al principio de la función (sin cleanup) y 'goto' sale del bloque: gcc y clang
                 # ejecutan ahí el cleanup de todos los locales, y tras la etiqueta no queda ninguno en ámbito,
@@ -3647,7 +3651,6 @@ class Gen:
             self.err("K099", f"par_map() reparte listas de Int, Dec o Bool, no {tstr(t)}", tok,
                      "para otros tipos usa map(); par_map no comparte valores con referencias entre hilos")
         fa = args[1]
-        self.last_caps = None
         fc, ft = self.ex(fa, ("Fn", (A,), None, True))
         if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1 and assignable(ft, ("Fn", (A,), ft[2], True))):
             self.err("K046", f"par_map(): la función debe ser pure fn({tstr(A)}) -> Int, Dec o Bool, no {tstr(ft)}", fa["tok"])
@@ -3657,7 +3660,7 @@ class Gen:
         if ft[2] not in SC:
             self.err("K099", f"par_map(): la función debe devolver Int, Dec o Bool, no {tstr(ft[2])}", fa["tok"])
         if fa["k"] == "lambda":
-            bad = [n_ for n_, cp in (self.last_caps or {}).items() if cp["type"] not in SC]
+            bad = [n_ for n_, cp in self.lambda_caps.get(id(fa), {}).items() if cp["type"] not in SC]
             if bad:
                 self.err("K099", f"par_map(): la lambda captura '{bad[0]}', que no es Int, Dec ni Bool", fa["tok"],
                          "pasa a par_map una lambda que solo use sus parámetros y valores Int, Dec o Bool de fuera")

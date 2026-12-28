@@ -18,7 +18,7 @@ Faster
 - The compiler starts about 2.5× faster (`check` 150 ms → 60 ms, `build` about 30 % faster): its compiled code is kept in `~/.cache/tenaxo-py`. `TENAXO_NO_PYCACHE=1` turns it off.
 
 Fixed
-- Deep mutual tail recursion no longer depends on gcc 16's optimizer: it works with gcc, clang (`musttail`) and WebAssembly (#10).
+- Deep mutual tail recursion no longer depends on gcc 16's optimizer: it works with gcc 11-16 on x86-64, clang (`musttail`) and WebAssembly (#10). Still not on arm64 with gcc 13 or 14, nor when a borrowed `Text`/`Maybe` argument is passed (SPEC §4).
 - Three valid generic programs the checker rejected now compile (#2).
 - Language server formatting edits now end at the actual end of the original document, using UTF-16 character offsets (#11, thanks @THEclaudi1).
 

@@ -131,7 +131,7 @@ def main(a):
             try:
                 for size in (1000, 2000):
                     c = k.compile_src(program(name, col).replace("N)", f"{size})").replace("..N ", f"..{size} ").encode())
-                    c = c.replace("    o->rc = 1; o->bytes = real;", "    k_total += total; o->rc = 1; o->bytes = real;", 1).replace("static size_t k_mem_used", "static size_t k_total = 0;\nstatic size_t k_mem_used", 1)
+                    c = c.replace("    o->rc = 1; o->bytes = real;", "    k_total += total; o->rc = 1; o->bytes = real;", 1).replace("static K_TLS size_t k_mem_used", "static size_t k_total = 0;\nstatic K_TLS size_t k_mem_used", 1)
                     c = c.replace("k_flush_out();\n#ifdef TENAXO_CHECK_LEAKS", "k_flush_out(); fprintf(stderr, \"%zu\", k_total);\n#ifdef TENAXO_CHECK_LEAKS", 1)
                     open(f"{d}/x.c", "w").write(c)
                     subprocess.run(["gcc", "-std=gnu11", "-O2", "-w", "-DTENAXO_CHECK_LEAKS", "-o", f"{d}/x", f"{d}/x.c"], check=True)
