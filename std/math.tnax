@@ -1,0 +1,626 @@
+// std/math.tnax: matemáticas enteras y decimales exactas para Tenaxo, escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p.ej. lib/math.tnax) e impórtalo con `import "lib/math.tnax"`.
+//   match math.pow(2, 40) { Ok(v) => { print(v) } Err(e) => { print(e) } }
+//   match math.sqrt_dec(2.0) { Some(v) => { print(v) } None => { print("no") } }
+// Decisiones y límites:
+// - No hay coma flotante en Tenaxo: `Dec` es un decimal EXACTO de 12 decimales (punto fijo). Este módulo
+//   trabaja solo con Int y Dec y nunca usa `round` para decidir un resultado que deba ser exacto.
+// - `Int` es de 64 bits con signo, con el rango completo de int64: [-2^63, 2^63-1]. El valor mínimo
+//   -9223372036854775808 SÍ es un literal válido. Las operaciones que podrían desbordar (pow, lcm,
+//   sum_int, sum_dec, dpow) NO abortan: devuelven `Err` con un texto que empieza por "math: ".
+// - Enteros: `pow` usa exponenciación rápida (O(log e)) y devuelve `Err` si el exponente es negativo o
+//   si el resultado no cabe en un Int de 64 bits.
+// - `is_prime` es Miller-Rabin determinista para los 64 bits (7 bases fijas) con multiplicación modular
+//   que no desborda. `is_prime(n)` es falso para n < 2.
+// - `sqrt_dec` devuelve la raíz cuadrada TRUNCADA al 12.º decimal (no redondeada): el resultado de
+//   `sqrt_dec(2.0)` es 1.414213562373, igual que truncaría Python con ROUND_DOWN. Se calcula con el
+//   algoritmo clásico dígito a dígito por parejas sobre el radicando entero d*10^24, así que el
+//   resultado es EXACTO (no una aproximación de Newton). Es `None` si d < 0 y también si
+//   d > 2000000000.0, límite documentado: a partir de ahí el radicando d*10^24 deja de caber en el
+//   algoritmo de precisión exacta con Int de 64 bits. 0.0 es válido y da `Some(0.0)`.
+// - `dpow(b, e)` calcula b^e con el mismo truncamiento al 12.º decimal que `*` y `/` de `Dec`; el
+//   exponente puede ser negativo (se usa 1/b^(-e)). Devuelve `Err` si el resultado se sale del rango
+//   de `Dec`, si b == 0 con e < 0 o si b^(-e) se anula al truncar.
+// - `mean_dec` y `median_dec` devuelven `None` para la lista vacía. `median_dec` con un número impar de
+//   elementos devuelve el central; con un número par, la media de los dos centrales (truncada).
+// - `sum_int` y `sum_dec` devuelven `Err` si la suma se desborda.
+// - `gcd` y `lcm` son siempre no negativos (como en Python: `math.gcd` y `math.lcm`); `lcm` devuelve
+//   `Err` si el mínimo común múltiplo no cabe en un Int de 64 bits.
+// - `abs_int` y `gcd` tienen una única salvedad: el valor absoluto de -2^63 no cabe en un Int, así que
+//   `abs_int(-9223372036854775808)` y `gcd(-9223372036854775808, 0)` desbordan y el runtime avisa con
+//   su error habitual de desbordamiento (70). El resto de entradas de `gcd`/`lcm` funcionan sin
+//   desbordar, incluidos valores negativos y el mínimo de 64 bits (p. ej. `gcd(-2^63, 6) == 2`).
+// - Igual que en `Int`, `dabs` del Dec más negativo posible también desborda (su valor absoluto es
+//   2^127/10^12, una unidad por encima del Dec máximo representable). Ninguna otra función toca ese
+//   valor límite.
+// - `div_floor`/`mod_floor` usan el suelo matemático (división entera con resto no negativo, como el
+//   operador `//` y `%` de Python), no la división truncante de Tenaxo. `Err` si b == 0.
+// - `clamp(n, lo, hi)` compara primero contra `lo` y después contra `hi`: si `lo > hi` (rango vacío)
+//   gana `hi` para los valores por encima de `hi` y `lo` para los valores por debajo de `lo`.
+// - `floor_dec` y `ceil_dec` son exactos cuando el entero cabe en un Int de 64 bits; si no cabe, se
+//   saturan en el extremo (9223372036854775807 o -9223372036854775808) en lugar de abortar.
+// - Coste: todo es lineal o polinomial en el tamaño de la entrada; ninguna función recursiva (ni siquiera
+//   Miller-Rabin), así que una entrada enorme no desborda la pila.
+// - Nombres: `abs`, `min`, `max`, `sign`, `sum`, `pow` y `round` son nombres de la biblioteca interna o
+//   hábitos; aquí las funciones se llaman `abs_int`, `min_int`, `max_int`, `sign_int`, `sum_int`,
+//   `sum_dec`, `pow`, `dpow`... Ningún nombre choca con la biblioteca interna.
+
+pub pure fn abs_int(n: Int) -> Int {
+    if n < 0 {
+        return -n
+    }
+    return n
+}
+
+pub pure fn min_int(a: Int, b: Int) -> Int {
+    if a <= b {
+        return a
+    }
+    return b
+}
+
+pub pure fn max_int(a: Int, b: Int) -> Int {
+    if a >= b {
+        return a
+    }
+    return b
+}
+
+pub pure fn sign_int(n: Int) -> Int {
+    if n < 0 {
+        return -1
+    }
+    if n > 0 {
+        return 1
+    }
+    return 0
+}
+
+pub pure fn clamp(n: Int, lo: Int, hi: Int) -> Int {
+    if n < lo {
+        return lo
+    }
+    if n > hi {
+        return hi
+    }
+    return n
+}
+
+// --- suma y producto con comprobación de desbordamiento ------------------------
+
+// ¿Cabe a*b en un Int de 64 bits?
+pure fn mul_ok(a: Int, b: Int) -> Bool {
+    if a == 0 or b == 0 {
+        return true
+    }
+    if a > 0 {
+        if b > 0 {
+            return a <= 9223372036854775807 / b
+        }
+        return b >= -9223372036854775807 / a
+    }
+    if b > 0 {
+        return a >= -9223372036854775807 / b
+    }
+    return a >= 9223372036854775807 / b
+}
+
+// ¿Cabe a+b en un Int de 64 bits?
+pure fn add_ok(a: Int, b: Int) -> Bool {
+    if b > 0 {
+        return a <= 9223372036854775807 - b
+    }
+    if b < 0 {
+        return a >= -9223372036854775807 - 1 - b
+    }
+    return true
+}
+
+// el mayor Dec representable (2^127-1 escalado a 12 decimales)
+pure fn dec_max() -> Dec {
+    return 170141183460469231731687303.715884105727
+}
+
+// ¿Cabe a*b en el rango de Dec?
+pure fn dec_mul_ok(a: Dec, b: Dec) -> Bool {
+    let aa = dabs(a)
+    let bb = dabs(b)
+    if aa == 0.0 or bb == 0.0 {
+        return true
+    }
+    // si un factor es menor que 1, el producto no puede ser mayor que el otro factor
+    if bb < 1.0 {
+        return aa <= dec_max()
+    }
+    if aa < 1.0 {
+        return bb <= dec_max()
+    }
+    // aquí ambos son >= 1: la división dec_max()/bb es segura y conservadora
+    return aa <= dec_max() / bb
+}
+
+// ¿Cabe a+b en el rango de Dec?
+pure fn dec_add_ok(a: Dec, b: Dec) -> Bool {
+    if a >= 0.0 and b >= 0.0 {
+        if a > dec_max() - b {
+            return false
+        }
+        return true
+    }
+    if a <= 0.0 and b <= 0.0 {
+        if a < -dec_max() - b {
+            return false
+        }
+        return true
+    }
+    return true
+}
+
+// --- máximo común divisor -------------------------------------------------------
+
+// máximo común divisor (siempre no negativo)
+//
+// Se usa el algoritmo de Euclides con `%` (que nunca desborda) y solo se toma el valor
+// absoluto al final: así gcd(-2^63, 6) = 2 sin desbordar por el signo. El único caso que
+// desborda es que el propio mcd no quepa en un Int (por ejemplo gcd(-2^63, 0) = 2^63).
+pub pure fn gcd(a: Int, b: Int) -> Int {
+    var x = a
+    var y = b
+    while y != 0 {
+        let r = x % y
+        x = y
+        if r < 0 {
+            y = -r
+        } else {
+            y = r
+        }
+    }
+    if x < 0 {
+        return -x
+    }
+    return x
+}
+
+// --- mínimo común múltiplo y potencia ------------------------------------------
+
+// mínimo común múltiplo (siempre no negativo); `Err` si no cabe en un Int de 64 bits
+pub pure fn lcm(a: Int, b: Int) -> Result[Int] {
+    if a == 0 or b == 0 {
+        return Ok(0)
+    }
+    if a == -9223372036854775807 - 1 or b == -9223372036854775807 - 1 {
+        // |a| = 2^63 no cabe en un Int: el mcm tampoco
+        return Err("math: lcm se sale del rango de Int")
+    }
+    let g = gcd(a, b)
+    if g == 0 {
+        return Ok(0)
+    }
+    let q = abs_int(a) / g
+    if not mul_ok(q, abs_int(b)) {
+        return Err("math: lcm se sale del rango de Int")
+    }
+    return Ok(q * abs_int(b))
+}
+
+// b^e por exponenciación rápida; `Err` si e < 0 o si el resultado no cabe en un Int de 64 bits
+pub pure fn pow(b: Int, e: Int) -> Result[Int] {
+    if e < 0 {
+        return Err("math: el exponente no puede ser negativo")
+    }
+    var base = b
+    var exp = e
+    var acc = 1
+    while exp > 0 {
+        if exp % 2 == 1 {
+            if not mul_ok(acc, base) {
+                return Err("math: el resultado de la potencia se sale del rango de Int")
+            }
+            acc = acc * base
+        }
+        exp = exp / 2
+        if exp > 0 {
+            if not mul_ok(base, base) {
+                return Err("math: el resultado de la potencia se sale del rango de Int")
+            }
+            base = base * base
+        }
+    }
+    return Ok(acc)
+}
+
+// --- raíz cuadrada entera -----------------------------------------------------
+
+// la raíz cuadrada entera (el suelo de sqrt(n)); `None` si n < 0
+pub pure fn isqrt(n: Int) -> Maybe[Int] {
+    if n < 0 {
+        return None
+    }
+    if n < 2 {
+        return Some(n)
+    }
+    // estimación inicial: 2^ceil(bits/2), mayor o igual que sqrt(n)
+    var bits = 0
+    var t = n
+    while t > 0 {
+        bits = bits + 1
+        t = t / 2
+    }
+    var x = 1
+    var i = 0
+    while i < (bits + 1) / 2 {
+        x = x * 2
+        i = i + 1
+    }
+    // Newton entero: x <- (x + n/x) / 2, parando cuando ya no mejora
+    while true {
+        let y = (x + n / x) / 2
+        if y >= x {
+            return Some(x)
+        }
+        x = y
+    }
+    return Some(x)
+}
+
+// --- primalidad (Miller-Rabin determinista para 64 bits) ----------------------
+
+// (a*b) mod m sin desbordar: suma binaria con reducción en cada paso
+pure fn mulmod(a: Int, b: Int, m: Int) -> Int {
+    var r = 0
+    var x = a % m
+    if x < 0 {
+        x = x + m
+    }
+    var y = b % m
+    if y < 0 {
+        y = y + m
+    }
+    while y > 0 {
+        if y % 2 == 1 {
+            // r + x puede desbordar Int: se reduce antes de sumar
+            if r >= m - x {
+                r = r - (m - x)
+            } else {
+                r = r + x
+            }
+        }
+        // x + x puede desbordar Int: se reduce antes de sumar
+        if x >= m - x {
+            x = x - (m - x)
+        } else {
+            x = x + x
+        }
+        y = y / 2
+    }
+    return r
+}
+
+// (a^e) mod m, exponenciación rápida sin desbordar
+pure fn powmod(a: Int, e: Int, m: Int) -> Int {
+    var base = a % m
+    if base < 0 {
+        base = base + m
+    }
+    var exp = e
+    var acc = 1
+    while exp > 0 {
+        if exp % 2 == 1 {
+            acc = mulmod(acc, base, m)
+        }
+        exp = exp / 2
+        if exp > 0 {
+            base = mulmod(base, base, m)
+        }
+    }
+    return acc
+}
+
+// ¿es n primo? (Miller-Rabin con las 7 bases que son deterministas para n < 2^64)
+pub pure fn is_prime(n: Int) -> Bool {
+    if n < 2 {
+        return false
+    }
+    if n < 4 {
+        return true
+    }
+    if n % 2 == 0 {
+        return false
+    }
+    if n % 3 == 0 {
+        return false
+    }
+    // n = d * 2^r + 1, con d impar
+    var d = n - 1
+    var r = 0
+    while d % 2 == 0 {
+        d = d / 2
+        r = r + 1
+    }
+    var bases: List[Int] = [2, 3, 5, 7, 11, 13, 17]
+    for i in 0..len(bases) {
+        let a = bases[i]
+        if a % n == 0 {
+            // esta base es múltiplo de n: no aporta información, se ignora
+        } else {
+            var ok = false
+            var x = powmod(a, d, n)
+            if x == 1 or x == n - 1 {
+                ok = true
+            }
+            var j = 1
+            while j < r {
+                if ok {
+                    j = r
+                } else {
+                    x = mulmod(x, x, n)
+                    if x == n - 1 {
+                        ok = true
+                    }
+                    j = j + 1
+                }
+            }
+            if not ok {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// --- división con suelo --------------------------------------------------------
+
+// floor(a/b); `Err` si b == 0
+pub pure fn div_floor(a: Int, b: Int) -> Result[Int] {
+    if b == 0 {
+        return Err("math: división por cero")
+    }
+    var q = a / b
+    let r = a % b
+    // si los signos difieren y el resto no es cero, hay que restar uno
+    if r != 0 and ((r < 0) != (b < 0)) {
+        q = q - 1
+    }
+    return Ok(q)
+}
+
+// a mod b con el signo de b (como el % de Python); `Err` si b == 0
+pub pure fn mod_floor(a: Int, b: Int) -> Result[Int] {
+    if b == 0 {
+        return Err("math: módulo por cero")
+    }
+    var r = a % b
+    if r != 0 and ((r < 0) != (b < 0)) {
+        r = r + b
+    }
+    return Ok(r)
+}
+
+// --- decimales -----------------------------------------------------------------
+
+pub pure fn dabs(d: Dec) -> Dec {
+    if d < 0.0 {
+        return -d
+    }
+    return d
+}
+
+pub pure fn dmin(a: Dec, b: Dec) -> Dec {
+    if a <= b {
+        return a
+    }
+    return b
+}
+
+pub pure fn dmax(a: Dec, b: Dec) -> Dec {
+    if a >= b {
+        return a
+    }
+    return b
+}
+
+// convierte un Dec a Int truncando hacia cero, saturando en los extremos del rango de Int
+// (nunca aborta, a diferencia de `int(d)` cuando el Dec no cabe en un Int de 64 bits)
+pure fn dec_to_int_trunc(d: Dec) -> Int {
+    if d >= 9223372036854775807.0 {
+        return 9223372036854775807
+    }
+    if d <= -9223372036854775808.0 {
+        return -9223372036854775807 - 1
+    }
+    return int(d)
+}
+
+// el suelo de d (el mayor entero <= d)
+//
+// Si d se sale del rango de un Int de 64 bits el suelo no se puede representar: se satura en
+// el extremo correspondiente (9223372036854775807 o -9223372036854775808) en lugar de abortar.
+pub pure fn floor_dec(d: Dec) -> Int {
+    var r = dec_to_int_trunc(d)
+    if d < 0.0 and dec(r) != d {
+        if r > -9223372036854775807 - 1 {
+            r = r - 1
+        }
+    }
+    return r
+}
+
+// el techo de d (el menor entero >= d)
+//
+// Igual que `floor_dec`, satura en los extremos del rango de Int si el resultado no cabe.
+pub pure fn ceil_dec(d: Dec) -> Int {
+    var r = dec_to_int_trunc(d)
+    if d > 0.0 and dec(r) != d {
+        if r < 9223372036854775807 {
+            r = r + 1
+        }
+    }
+    return r
+}
+
+// --- potencia decimal ----------------------------------------------------------
+
+// b^e con truncamiento al 12.º decimal en cada paso; `Err` si b == 0 con e < 0 o
+// si el resultado se sale del rango de Dec
+pub pure fn dpow(b: Dec, e: Int) -> Result[Dec] {
+    if e < 0 {
+        if b == 0.0 {
+            return Err("math: no se puede dividir por cero en una potencia negativa")
+        }
+        let p = dpow_pos(b, -e)
+        match p {
+            Ok(v) => {
+                if v == 0.0 {
+                    return Err("math: la potencia se anula al truncar y no se puede invertir")
+                }
+                return Ok(1.0 / v)
+            }
+            Err(m) => {
+                return Err(m)
+            }
+        }
+    }
+    return dpow_pos(b, e)
+}
+
+// b^e con e >= 0, truncando al 12.º decimal en cada multiplicación
+pure fn dpow_pos(b: Dec, e: Int) -> Result[Dec] {
+    var base = b
+    var exp = e
+    var acc = 1.0
+    while exp > 0 {
+        if exp % 2 == 1 {
+            if not dec_mul_ok(acc, base) {
+                return Err("math: el resultado de la potencia se sale del rango de Dec")
+            }
+            acc = acc * base
+        }
+        exp = exp / 2
+        if exp > 0 {
+            if not dec_mul_ok(base, base) {
+                return Err("math: el resultado de la potencia se sale del rango de Dec")
+            }
+            base = base * base
+        }
+    }
+    return Ok(acc)
+}
+
+// --- raíz cuadrada decimal -----------------------------------------------------
+
+// la raíz cuadrada de d, TRUNCADA al 12.º decimal; `None` si d < 0 o si d > 2000000000.0
+//
+// Se usa el algoritmo clásico de raíz cuadrada dígito a dígito por parejas sobre el radicando
+// entero N = d*10^24 (los dígitos de d, con sus 12 decimales, más 12 ceros):
+//   R = 100*R + pareja; se busca el mayor dígito dg con (20*P + dg)*dg <= R;
+//   R = R - (20*P + dg)*dg; P = 10*P + dg.
+// Al final P = floor(sqrt(N)) = floor(sqrt(d)*10^12) y el resultado es P/10^12, exacto.
+pub pure fn sqrt_dec(d: Dec) -> Maybe[Dec] {
+    if d < 0.0 {
+        return None
+    }
+    if d > 2000000000.0 {
+        // límite documentado: el radicando d*10^24 ya no cabe con Int de 64 bits
+        return None
+    }
+    // los dígitos del radicando: entero + 12 decimales + 12 ceros
+    let t = text(d)
+    let parts = split(t, ".")
+    let entero = parts[0]
+    var frac = ""
+    if len(parts) > 1 {
+        frac = parts[1]
+    }
+    frac = pad_right(frac, 12, "0")
+    var rad = entero + frac + "000000000000"
+    if len(rad) % 2 == 1 {
+        rad = "0" + rad
+    }
+    let digitos = chars(rad)
+    var r = 0
+    var p = 0
+    var i = 0
+    while i < len(digitos) {
+        match parse_int(digitos[i] + digitos[i + 1]) {
+            Some(par) => {
+                r = 100 * r + par
+                // mayor dígito dg con (20*p + dg)*dg <= r
+                var dg = 9
+                var elegido = false
+                while dg > 0 and not elegido {
+                    if (20 * p + dg) * dg <= r {
+                        elegido = true
+                    } else {
+                        dg = dg - 1
+                    }
+                }
+                if not elegido {
+                    dg = 0
+                }
+                r = r - (20 * p + dg) * dg
+                p = 10 * p + dg
+            }
+            None => {
+                return None
+            }
+        }
+        i = i + 2
+    }
+    return Some(dec(p) / 1000000000000.0)
+}
+
+// --- listas --------------------------------------------------------------------
+
+// suma de una lista de Int; `Err` si se desborda
+pub pure fn sum_int(xs: List[Int]) -> Result[Int] {
+    var acc = 0
+    for i in 0..len(xs) {
+        if not add_ok(acc, xs[i]) {
+            return Err("math: la suma se sale del rango de Int")
+        }
+        acc = acc + xs[i]
+    }
+    return Ok(acc)
+}
+
+// suma de una lista de Dec; `Err` si se desborda
+pub pure fn sum_dec(xs: List[Dec]) -> Result[Dec] {
+    var acc = 0.0
+    for i in 0..len(xs) {
+        if not dec_add_ok(acc, xs[i]) {
+            return Err("math: la suma se sale del rango de Dec")
+        }
+        acc = acc + xs[i]
+    }
+    return Ok(acc)
+}
+
+// la media de una lista de Dec (truncada al 12.º decimal); `None` si la lista está vacía
+pub pure fn mean_dec(xs: List[Dec]) -> Maybe[Dec] {
+    if len(xs) == 0 {
+        return None
+    }
+    match sum_dec(xs) {
+        Ok(s) => {
+            return Some(s / dec(len(xs)))
+        }
+        Err(m) => {
+            return None
+        }
+    }
+}
+
+// la mediana de una lista de Dec; `None` si la lista está vacía
+pub pure fn median_dec(xs: List[Dec]) -> Maybe[Dec] {
+    if len(xs) == 0 {
+        return None
+    }
+    let ys = sort(xs)
+    let n = len(ys)
+    if n % 2 == 1 {
+        return Some(ys[n / 2])
+    }
+    let a = ys[n / 2 - 1]
+    let b = ys[n / 2]
+    return Some((a + b) / 2.0)
+}
