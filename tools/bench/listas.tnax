@@ -1,0 +1,11 @@
+fn main() {
+    var xs: List[Int] = []
+    for i in 0..8000000 {
+        xs = push(xs, i * 3 % 1000)
+    }
+    let ys = map(xs, fn(x: Int) -> Int { return x * 2 })
+    let zs = filter(ys, fn(x: Int) -> Bool { return x % 3 == 0 })
+    let t = fold(zs, 0, fn(a: Int, b: Int) -> Int { return a + b })
+    print(len(zs), t)
+    print(len(sort(xs)))
+}

@@ -1,0 +1,8 @@
+fn main() {
+    var t = ""
+    for i in 0..2000000 {
+        t = t + text(i % 10)
+    }
+    let partes = split(t, "5")
+    print(len(t), len(partes), len(upper(t)), len(replace(t, "12", "x")))
+}
