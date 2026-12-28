@@ -483,17 +483,29 @@ def cmd_verify(args) -> int:
 def cmd_remove(args) -> int:
     root = os.getcwd()
     name = args.name
-    if not is_valid_component(name):
+    # a standard library module is recorded as "std/NAME" and lives in deps/std/NAME.tnax
+    std_name = name[len(STDLIB_DIR) + 1:] if name.startswith(STDLIB_DIR + "/") else None
+    if not is_valid_component(std_name if std_name is not None else name):
         raise fail(f"invalid package name {name!r}")
     data = read_lock(root)
     packages = data.get("packages", {})
     if name not in packages:
         raise fail(f"package {name!r} is not in {LOCK_NAME}")
-    dest = os.path.join(root, DEPS_DIR, name)
-    if os.path.islink(dest):
-        os.unlink(dest)
-    elif os.path.isdir(dest):
-        shutil.rmtree(dest)
+    if std_name is not None:
+        std_dir = os.path.join(root, DEPS_DIR, STDLIB_DIR)
+        dest = os.path.join(std_dir, f"{std_name}.tnax")
+        if os.path.islink(dest) or os.path.isfile(dest):
+            os.unlink(dest)
+        try:
+            os.rmdir(std_dir)       # only if it is now empty: other std modules stay
+        except OSError:
+            pass
+    else:
+        dest = os.path.join(root, DEPS_DIR, name)
+        if os.path.islink(dest):
+            os.unlink(dest)
+        elif os.path.isdir(dest):
+            shutil.rmtree(dest)
     data["packages"].pop(name, None)
     write_lock(root, data)
     print(f"removed {name}")

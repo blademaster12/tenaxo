@@ -260,6 +260,21 @@ def main() -> int:
         check(proc.returncode == 0, f"verify is OK with the std package (err={proc.stderr.decode()[:200]})")
         proc = run_tnpkg(project, "std", "noexiste")
         check(proc.returncode == 1, f"std of a missing module fails (rc={proc.returncode})")
+        # --- std modules can be removed; deps/std goes away with the last one ---
+        proc = run_tnpkg(project, "std", "csv")
+        check(proc.returncode == 0, f"std csv exits 0 (err={proc.stderr.decode()[:200]})")
+        proc = run_tnpkg(project, "remove", "std/json")
+        check(proc.returncode == 0, f"remove std/json exits 0 (err={proc.stderr.decode()[:200]})")
+        check(not os.path.exists(os.path.join(project, "deps", "std", "json.tnax")), "deps/std/json.tnax is gone")
+        check(os.path.isfile(os.path.join(project, "deps", "std", "csv.tnax")), "deps/std/csv.tnax stays")
+        check("std/json" not in read_lock(project).get("packages", {}), "std/json is gone from the lock")
+        proc = run_tnpkg(project, "remove", "std/csv")
+        check(proc.returncode == 0, "remove std/csv exits 0")
+        check(not os.path.exists(os.path.join(project, "deps", "std")), "the empty deps/std folder is removed")
+        proc = run_tnpkg(project, "remove", "std/../x")
+        check(proc.returncode == 1, "remove std/../x is rejected")
+        proc = run_tnpkg(project, "std", "json")
+        check(proc.returncode == 0, "std json again exits 0")
 
         # --- install must restore a corrupted package ----------------------
         print("[repair]")
