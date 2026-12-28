@@ -2249,7 +2249,25 @@ class Gen:
                     fin.append(c)
             for z in post:
                 self.emit("    " + z)
-            self.emit(f"    return {cname}({', '.join(fin)});")
+            if "tails" in self.fn and not self.dry:
+                # #10: la llamada se hace FUERA del bloque del cuerpo. Los argumentos van a variables simples
+                # declaradas al principio de la función (sin cleanup) y 'goto' sale del bloque: gcc y clang
+                # ejecutan ahí el cleanup de todos los locales, y tras la etiqueta no queda ninguno en ámbito,
+                # así que 'return g(...)' es una llamada de cola real con gcc 11-16 y clang (recursión mutua
+                # profunda sin crecer la pila). Sin cleanup pendiente el resultado es el mismo C de antes.
+                k = len(self.fn["tails"])
+                vs = []
+                for j, (c, pt) in enumerate(zip(fin, ptypes)):
+                    v = f"kt{k}_{j}"
+                    self.fn["tail_decls"].append(f"    {self.ctype(pt)} {v};")
+                    self.emit(f"    {v} = {c};")
+                    vs.append(v)
+                self.emit(f"    goto k_tail{k};")
+                same = (self.ctype(ret) == self.ctype(self.fn["ret"]) and len(ptypes) == len(self.fn["params"])
+                        and all(self.ctype(a) == self.ctype(b) for a, (_, b, _) in zip(ptypes, self.fn["params"])))
+                self.fn["tails"].append(f"  k_tail{k}: ; {'K_MUSTTAIL ' if same else ''}return {cname}({', '.join(vs)});")
+            else:
+                self.emit(f"    return {cname}({', '.join(fin)});")
             self.emit("}")
             return TAIL, ret
         callc = f"{cname}({', '.join(atoms)})"
@@ -3094,7 +3112,7 @@ class Gen:
         rc = "void" if ret is None else self.ctype(ret)
         sig = f"static {rc} {cname}(" + (", ".join(f"{self.ctype(t)} {self.pname(n, t)}" for n, t, _ in params) or "void") + ")"
         self.fn = {"name": f["name"], "pure": f["pure"], "ret": ret, "cname": cname, "params": params,
-                   "selftail": False}
+                   "selftail": False, "tails": [], "tail_decls": []}
         self.out, self.scopes, self.ind, self.lam = [sig + " {"], [{}], 1, None
         for n, t, ptok in params:
             if n in RESERVED or (self.io and n in IO_FNS):
@@ -3122,6 +3140,12 @@ class Gen:
                    for n, t, _ in params if self.managed(t) and not owned_type(t)]
             self.out[1:1] = pre + ["  k_top: ;", "    {"]
             self.out.append("    }")
+        if self.fn["tails"]:
+            # #10: el cuerpo entero (también el prólogo y los k_hold_*) en un bloque; las llamadas de cola a
+            # otras funciones saltan a su etiqueta, fuera del bloque, después del cleanup
+            self.out[1:1] = self.fn["tail_decls"] + ["    {"]
+            self.out.append("    }")
+            self.out.extend(self.fn["tails"])
         self.out.append("}")
         return sig + ";", "\n".join(self.out)
 

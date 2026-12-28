@@ -31,6 +31,17 @@ static size_t k_mem_used = 0;     /* bytes vivos (estimación con K_OVERHEAD por
 static int64_t k_live = 0;        /* objetos vivos */
 #define K_OVERHEAD ((size_t)32)
 #define KCLEAN(f) __attribute__((cleanup(f)))
+/* #10: llamada de cola entre dos funciones con la misma firma C (fuera de todo cleanup). Con clang es obligatoria: sin
+   ella, LLVM no la hace porque los locales con cleanup dan su dirección. gcc la hace solo con -O2 (su musttail falla
+   con ASan): la decide su optimizador */
+#if defined(__clang__) && defined(__has_attribute) && !defined(__wasi__)
+#if __has_attribute(musttail)
+#define K_MUSTTAIL __attribute__((musttail))
+#endif
+#endif
+#ifndef K_MUSTTAIL
+#define K_MUSTTAIL
+#endif
 static void k_write_all(int fd, const char *s, size_t n) { while (n) { ssize_t w = write(fd, s, n); if (w <= 0) return; s += w; n -= (size_t)w; } }
 /* ---------- salida estándar: búfer propio (v0.3 H5/H6, arreglo m1) ----------
    print escribe en k_obuf (estático, nunca se libera ni se mueve) y se vacía con write(). k_obuf_n solo crece

@@ -3428,7 +3428,25 @@ class Gen:
                     fin.append(c)
             for z in post:
                 self.emit("    " + z)
-            self.emit(f"    return {cname}({', '.join(fin)});")
+            if "tails" in self.fn and not self.dry:
+                # #10: la llamada se hace FUERA del bloque del cuerpo. Los argumentos van a variables simples
+                # declaradas al principio de la función (sin cleanup) y 'goto' sale del bloque: gcc y clang
+                # ejecutan ahí el cleanup de todos los locales, y tras la etiqueta no queda ninguno en ámbito,
+                # así que 'return g(...)' es una llamada de cola real con gcc 11-16 y clang (recursión mutua
+                # profunda sin crecer la pila). Sin cleanup pendiente el resultado es el mismo C de antes.
+                k = len(self.fn["tails"])
+                vs = []
+                for j, (c, pt) in enumerate(zip(fin, ptypes)):
+                    v = f"kt{k}_{j}"
+                    self.fn["tail_decls"].append(f"    {self.ctype(pt)} {v};")
+                    self.emit(f"    {v} = {c};")
+                    vs.append(v)
+                self.emit(f"    goto k_tail{k};")
+                same = (self.ctype(ret) == self.ctype(self.fn["ret"]) and len(ptypes) == len(self.fn["params"])
+                        and all(self.ctype(a) == self.ctype(b) for a, (_, b, _) in zip(ptypes, self.fn["params"])))
+                self.fn["tails"].append(f"  k_tail{k}: ; {'K_MUSTTAIL ' if same else ''}return {cname}({', '.join(vs)});")
+            else:
+                self.emit(f"    return {cname}({', '.join(fin)});")
             self.emit("}")
             return TAIL, ret
         callc = f"{cname}({', '.join(atoms)})"
@@ -4273,7 +4291,7 @@ class Gen:
         rc = "void" if ret is None else self.ctype(ret)
         sig = f"static {rc} {cname}(" + (", ".join(f"{self.ctype(t)} {self.pname(n, t)}" for n, t, _ in params) or "void") + ")"
         self.fn = {"name": f["name"], "pure": f["pure"], "ret": ret, "cname": cname, "params": params,
-                   "selftail": False}
+                   "selftail": False, "tails": [], "tail_decls": []}
         self.out, self.scopes, self.ind, self.lam = [sig + " {"], [{}], 1, None
         for n, t, ptok in params:
             if n in RESERVED or (self.io and n in IO_FNS):
@@ -4301,6 +4319,12 @@ class Gen:
                    for n, t, _ in params if self.managed(t) and not owned_type(t)]
             self.out[1:1] = pre + ["  k_top: ;", "    {"]
             self.out.append("    }")
+        if self.fn["tails"]:
+            # #10: el cuerpo entero (también el prólogo y los k_hold_*) en un bloque; las llamadas de cola a
+            # otras funciones saltan a su etiqueta, fuera del bloque, después del cleanup
+            self.out[1:1] = self.fn["tail_decls"] + ["    {"]
+            self.out.append("    }")
+            self.out.extend(self.fn["tails"])
         self.out.append("}")
         return sig + ";", "\n".join(self.out)
 
@@ -4813,6 +4837,17 @@ static size_t k_mem_used = 0;     /* bytes vivos (estimación con K_OVERHEAD por
 static int64_t k_live = 0;        /* objetos vivos */
 #define K_OVERHEAD ((size_t)32)
 #define KCLEAN(f) __attribute__((cleanup(f)))
+/* #10: llamada de cola entre dos funciones con la misma firma C (fuera de todo cleanup). Con clang es obligatoria: sin
+   ella, LLVM no la hace porque los locales con cleanup dan su dirección. gcc la hace solo con -O2 (su musttail falla
+   con ASan): la decide su optimizador */
+#if defined(__clang__) && defined(__has_attribute) && !defined(__wasi__)
+#if __has_attribute(musttail)
+#define K_MUSTTAIL __attribute__((musttail))
+#endif
+#endif
+#ifndef K_MUSTTAIL
+#define K_MUSTTAIL
+#endif
 static void k_write_all(int fd, const char *s, size_t n) { while (n) { ssize_t w = write(fd, s, n); if (w <= 0) return; s += w; n -= (size_t)w; } }
 /* ---------- salida estándar: búfer propio (v0.3 H5/H6, arreglo m1) ----------
    print escribe en k_obuf (estático, nunca se libera ni se mueve) y se vacía con write(). k_obuf_n solo crece
