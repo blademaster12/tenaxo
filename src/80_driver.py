@@ -1065,7 +1065,7 @@ def main(argv):
     langs = [a for a in argv[1:cut] if a.startswith("--lang")]
     if langs:
         if len(langs) > 1 or langs[0] not in ("--lang=en", "--lang=es"):
-            print("tenaxo: --lang=en o --lang=es (una vez)" if lang() == "es" else "tenaxo: use --lang=en or --lang=es (once)", file=sys.stderr)
+            print(tr("tenaxo: --lang=en o --lang=es (una vez)"), file=sys.stderr)
             return 2
         LANG = langs[0][7:]
         argv = [a for k, a in enumerate(argv) if not (k < cut and a.startswith("--lang"))]

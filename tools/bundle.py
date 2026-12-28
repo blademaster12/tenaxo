@@ -9,6 +9,7 @@ review. Edit src/, then run:
     python3 tools/bundle.py          # writes tenaxo.py
     python3 tools/bundle.py --check  # exit 1 if tenaxo.py is out of date (CI)
 """
+import json
 import os
 import sys
 
@@ -25,6 +26,12 @@ def build():
     d = os.path.join(ROOT, "src")
     names = sorted(n for n in os.listdir(d) if n.endswith(".py") and n[:2].isdigit())
     whole = b"".join(open(os.path.join(d, n), "rb").read() for n in names)
+    # (v0.5) las traducciones viven en src/i18n_en.json (legible); en tenaxo.py van compactas dentro de un literal
+    tr = json.dumps(json.load(open(os.path.join(d, "i18n_en.json"), encoding="utf-8")), ensure_ascii=False, separators=(",", ":"),
+                    sort_keys=True).encode()
+    if b'"""' in tr or tr.endswith(b"\\"):
+        raise SystemExit("tools/bundle.py: src/i18n_en.json cannot contain three double quotes in a row")
+    whole = whole.replace(b"@I18N_EN_JSON@", tr, 1)
     i = whole.index(MARK)
     i = whole.index(b"\n", i) + 1
     head, rest = whole[:i], whole[i:]
