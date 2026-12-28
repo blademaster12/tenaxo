@@ -138,7 +138,7 @@ fn main() {
 }
 ```
 
-There are also structs, `Map[K, V]`, lambdas, modules (`import "util.tnax" as u`, with `pub` exports) and a text library. The [Spanish guide](README.es.md) is a longer tutorial, and [`SPEC.md`](SPEC.md) is the full reference. Every program in [`ejemplos/`](ejemplos) runs.
+There are also structs, `Map[K, V]`, lambdas, modules (`import "util.tnax" as u`, with `pub` exports) and a text library. The [Spanish guide](README.es.md) is a longer tutorial, and [`SPEC.md`](SPEC.md) is the full reference ([English translation](docs/SPEC.en.md)). Every program in [`ejemplos/`](ejemplos) runs.
 
 ## Good to know
 
