@@ -1,0 +1,7 @@
+{
+  "name": "Tenaxo",
+  "image": "mcr.microsoft.com/devcontainers/base:debian",
+  "features": {},
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y python3 gcc clang libcurl4-openssl-dev gdb && ./test.sh",
+  "customizations": { "vscode": { "extensions": [] } }
+}

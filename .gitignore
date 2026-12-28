@@ -9,3 +9,5 @@ __pycache__/
 !/ejemplos/finanzas/*.tnax
 .*.tmp
 _backups/
+__pycache__/
+*.pyc
