@@ -1,0 +1,283 @@
+// std/path.tnax: rutas POSIX como texto, para Tenaxo, escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/path.tnax) e impórtalo con `import "lib/path.tnax"`.
+//   print(path.join_path("a", "b"), path.ext("x.tar.gz"), path.normalize("./a//b/../c"))
+// Decisiones:
+// - Todo es texto: no se toca el sistema de archivos. Sin E/S y sin capacidades.
+// - El oráculo es el módulo posixpath de Python (os.path en POSIX): join_path, dirname, basename,
+//   ext/stem (splitext), normalize (normpath) e is_abs (isabs) siguen las mismas reglas.
+// - Nombres: se piden join y split, pero "join" y "split" son nombres internos de Tenaxo (§4b de la
+//   SPEC: la biblioteca de texto) y están RESERVADOS: no se pueden declarar (K011). Por eso las dos
+//   funciones se llaman join_path y split_path. Todas las demás conservan el nombre pedido.
+// - normalize conserva el "//" inicial doble (como Python: exactamente dos barras al principio se
+//   quedan; tres o más se reducen a una) y devuelve "." para la ruta vacía.
+// - split_path devuelve los componentes: sin componentes vacíos (barras repetidas) ni "."; ".." se
+//   conserva tal cual (es normalize quien lo resuelve).
+// - ext y stem usan las reglas de splitext: la extensión va con su punto y un nombre que empieza por
+//   punto (".bashrc") no tiene extensión.
+// - with_ext cambia la extensión; la extensión nueva se da SIN punto inicial ("rs", no ".rs").
+// - relative_to devuelve None si la ruta no está dentro de la base: compara por componentes, no por
+//   texto. La base "." significa "la carpeta actual" (cualquier ruta relativa).
+// - Coste lineal en el tamaño de la ruta; todo con bucles, sin recursión, así que una ruta enorme
+//   no desborda la pila.
+
+pure fn at(s: Text, i: Int) -> Int {
+    match byte_at(s, i) {
+        Some(b) => {
+            return b
+        }
+        None => {
+            return -1
+        }
+    }
+}
+
+pure fn is_slash(s: Text, i: Int) -> Bool {
+    return at(s, i) == 47
+}
+
+// ---- uniones
+
+// join_path como os.path.join: si b es absoluta gana b; si a es vacía, gana b.
+pub pure fn join_path(a: Text, b: Text) -> Text {
+    if b != "" and is_slash(b, 0) {
+        return b
+    }
+    if a == "" {
+        return b
+    }
+    if is_slash(a, len(a) - 1) {
+        return a + b
+    }
+    return a + "/" + b
+}
+
+// join_path de una lista de rutas, de izquierda a derecha (como os.path.join(*xs)).
+// La lista vacía da "".
+pub pure fn join_all(xs: List[Text]) -> Text {
+    var acc = ""
+    for i in 0..len(xs) {
+        acc = join_path(acc, xs[i])
+    }
+    return acc
+}
+
+// ---- dirname y basename
+
+// índice del último "/", o -1 si no hay ninguno
+pure fn last_slash(p: Text) -> Int {
+    var i = len(p) - 1
+    while i >= 0 {
+        if is_slash(p, i) {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+// ¿la parte de la cabeza es solo barras? (entonces no se recorta)
+pure fn only_slashes(s: Text, upto: Int) -> Bool {
+    for i in 0..upto {
+        if not is_slash(s, i) {
+            return false
+        }
+    }
+    return true
+}
+
+// dirname como posixpath.dirname: la parte de directorio, sin barras finales (salvo la raíz).
+pub pure fn dirname(p: Text) -> Text {
+    let i = last_slash(p)
+    if i < 0 {
+        return ""
+    }
+    let head = p[0..i + 1]
+    if only_slashes(head, len(head)) {
+        return head
+    }
+    var j = len(head)
+    while j > 0 and is_slash(head, j - 1) {
+        j = j - 1
+    }
+    return head[0..j]
+}
+
+// basename como posixpath.basename: el último componente (puede ser "" si la ruta acaba en "/").
+pub pure fn basename(p: Text) -> Text {
+    let i = last_slash(p)
+    if i < 0 {
+        return p
+    }
+    return p[i + 1..len(p)]
+}
+
+// ---- extensión
+
+// La extensión con su punto, como splitext: "" si no hay extensión.
+// ".bashrc" no tiene extensión; "x.tar.gz" tiene ".gz".
+pub pure fn ext(p: Text) -> Text {
+    let sep = last_slash(p)
+    var i = len(p) - 1
+    while i > sep {
+        if at(p, i) == 46 {
+            // el punto no puede ser el primero del nombre
+            var k = sep + 1
+            var only_dots = true
+            while k < i {
+                if at(p, k) != 46 {
+                    only_dots = false
+                }
+                k = k + 1
+            }
+            if not only_dots {
+                return p[i..len(p)]
+            }
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+// El nombre sin la extensión, como splitext: "x.tar" para "x.tar.gz"; ".bashrc" para ".bashrc".
+pub pure fn stem(p: Text) -> Text {
+    let e = ext(p)
+    if e == "" {
+        return p
+    }
+    return p[0..len(p) - len(e)]
+}
+
+// Cambia la extensión de la ruta. La extensión nueva va SIN punto inicial ("rs", no ".rs").
+// Con e = "" se quita la extensión. La ruta no se normaliza.
+pub pure fn with_ext(p: Text, e: Text) -> Text {
+    let s = stem(p)
+    if e == "" {
+        return s
+    }
+    return s + "." + e
+}
+
+// ---- normalización
+
+// normalize como posixpath.normpath: quita "." y los ".." que se pueden, colapsa las barras
+// repetidas y devuelve "." para la ruta vacía. Conserva el "//" inicial doble (como Python).
+pub pure fn normalize(p: Text) -> Text {
+    if p == "" {
+        return "."
+    }
+    var initial = ""
+    var rest = p
+    if is_slash(p, 0) {
+        if is_slash(p, 1) and not is_slash(p, 2) {
+            initial = "//"
+            rest = p[2..len(p)]
+        } else {
+            initial = "/"
+            rest = p[1..len(p)]
+        }
+    }
+    var comps: List[Text] = []
+    var i = 0
+    while i < len(rest) {
+        var j = i
+        while j < len(rest) and not is_slash(rest, j) {
+            j = j + 1
+        }
+        let c = rest[i..j]
+        if c != "" and c != "." {
+            if c == ".." {
+                if initial == "" and len(comps) == 0 {
+                    // ".." al principio de una ruta relativa se conserva
+                    comps = push(comps, c)
+                } else if len(comps) > 0 and comps[len(comps) - 1] != ".." {
+                    comps = drop_last(comps)
+                } else if initial != "" {
+                    // "/.." se queda en la raíz: no hay nada que quitar
+                } else {
+                    comps = push(comps, c)
+                }
+            } else {
+                comps = push(comps, c)
+            }
+        }
+        i = j + 1
+    }
+    let body = join_all(comps)
+    if initial != "" {
+        if body == "" {
+            return initial
+        }
+        return initial + body
+    }
+    if body == "" {
+        return "."
+    }
+    return body
+}
+
+// quita el último elemento de una lista (la lista no queda vacía)
+pure fn drop_last(xs: List[Text]) -> List[Text] {
+    var out: List[Text] = []
+    for i in 0..len(xs) - 1 {
+        out = push(out, xs[i])
+    }
+    return out
+}
+
+// ---- absolutas
+
+// is_abs como posixpath.isabs: true si la ruta empieza por "/".
+pub pure fn is_abs(p: Text) -> Bool {
+    return is_slash(p, 0)
+}
+
+// ---- componentes
+
+// Los componentes de la ruta: sin vacíos (barras repetidas) ni "."; ".." se conserva.
+// "" y "/" dan una lista vacía.
+pub pure fn split_path(p: Text) -> List[Text] {
+    var out: List[Text] = []
+    var i = 0
+    while i < len(p) {
+        var j = i
+        while j < len(p) and not is_slash(p, j) {
+            j = j + 1
+        }
+        let c = p[i..j]
+        if c != "" and c != "." {
+            out = push(out, c)
+        }
+        i = j + 1
+    }
+    return out
+}
+
+// ---- rutas relativas
+
+// relative_to(p, base): la parte de p que queda si p está dentro de base; None si no.
+// La comparación es por componentes (no por texto): "/ab" no está dentro de "/a".
+// Si la ruta es igual a la base, devuelve ".".
+// La base "." significa la carpeta actual: solo contiene rutas relativas.
+pub pure fn relative_to(p: Text, base: Text) -> Maybe[Text] {
+    let pc = split_path(p)
+    let bc = split_path(base)
+    if is_abs(p) != is_abs(base) {
+        return None
+    }
+    if len(pc) < len(bc) {
+        return None
+    }
+    for i in 0..len(bc) {
+        if pc[i] != bc[i] {
+            return None
+        }
+    }
+    var rest: List[Text] = []
+    for i in len(bc)..len(pc) {
+        rest = push(rest, pc[i])
+    }
+    if len(rest) == 0 {
+        return Some(".")
+    }
+    return Some(join_all(rest))
+}

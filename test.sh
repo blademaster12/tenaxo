@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tests de Tenaxo: ejemplos con salida esperada + errores con su código.
 cd "$(dirname "$0")"; ok=0; bad=0
+export TENAXO_LANG=es   # (v0.5) los mensajes esperados están en español
 t() { if [ "$2" = "$3" ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FALLO $1: esperado [$3] obtenido [$2]"; fi; }
 t hola "$(./tenaxo.py run ejemplos/hola.tnax)" "Hola, soy Tenaxo"
 t funding "$(./tenaxo.py run ejemplos/funding.tnax | tail -1)" "0.1 + 0.2 = 0.3"

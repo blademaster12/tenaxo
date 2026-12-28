@@ -1,0 +1,13 @@
+import "lib/util.tnax"
+
+struct T {
+    a: Int
+}
+
+fn id[T](x: T) -> T {
+    return x
+}
+
+fn main() {
+    print(id(3), util.doble(2))
+}

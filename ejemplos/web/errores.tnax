@@ -1,0 +1,46 @@
+// Errors as values: `Result[T]` is `Ok(x)` or `Err(text)`, and `?` propagates
+// a failure up to the caller without exceptions.
+
+fn dividir(a: Dec, b: Dec) -> Result[Dec] {
+    if b == 0.0 {
+        return Err("division by zero")
+    }
+    return Ok(a / b)
+}
+
+// `?` returns the Err of the callee as soon as one happens
+fn raiz_de_cuadrado(x: Dec) -> Result[Dec] {
+    if x < 0.0 {
+        return Err("negative number: \(x)")
+    }
+    let r = dividir(x, 2.0)?
+    return Ok(r)
+}
+
+fn promedio(xs: List[Dec]) -> Result[Dec] {
+    if len(xs) == 0 {
+        return Err("empty list")
+    }
+    var total = 0.0
+    for x in xs {
+        total = total + x
+    }
+    return dividir(total, dec(len(xs)))
+}
+
+fn main() {
+    match dividir(10.0, 4.0) {
+        Ok(v) => { print("10 / 4 =", v) }
+        Err(e) => { print("error:", e) }
+    }
+    match dividir(10.0, 0.0) { Ok(v) => { print(v) } Err(e) => { print("error:", e) } }
+    match raiz_de_cuadrado(9.0) { Ok(v) => { print("sqrt-ish of 9 =", v) } Err(e) => { print("error:", e) } }
+    match raiz_de_cuadrado(-1.0) { Ok(v) => { print(v) } Err(e) => { print("error:", e) } }
+    match promedio([1.0, 2.0, 6.0]) { Ok(v) => { print("average =", v) } Err(e) => { print("error:", e) } }
+    match promedio([]) { Ok(v) => { print(v) } Err(e) => { print("error:", e) } }
+    // Maybe is the same idea without a message
+    match parse_int("42") {
+        Some(n) => { print("parsed:", n) }
+        None => { print("not a number") }
+    }
+}

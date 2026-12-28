@@ -69,6 +69,7 @@ for _sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
     signal.signal(_sig, lambda n, _f: sys.exit(128 + n))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("TENAXO_LANG", "es")     # (v0.5) los mensajes esperados están en español; v05_lang prueba el inglés
 # TENAXO_TEST_TARGET: probar otra copia de tenaxo.py (p. ej. una versión anterior, para ver qué pruebas la detectan)
 TENAXO = [sys.executable, os.environ.get("TENAXO_TEST_TARGET") or os.path.join(ROOT, "tenaxo.py")]
 ok = bad = 0
@@ -6500,6 +6501,161 @@ def v04_wasm():
     print(f"v04_wasm: {n} ejemplos iguales en WebAssembly")
 
 
+def v05_generics():
+    """v0.5 (#2): tres programas genéricos válidos que v0.4 rechazaba, y que el error de verdad sigue saliendo."""
+    d = os.path.join(ROOT, "tests", "v05")
+    for f, out in (("gen_map_vacio.tnax", "1\n"), ("gen_map_clave.tnax", '{"x": 1} {5: 1}\n'),
+                   ("gen_import/main.tnax", "3 4 1\n")):
+        r = run(["run", os.path.join(d, f)])
+        check(f"v05/generics/{f}", r.returncode == 0 and r.stdout.decode() == out, repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+    for f, code_, txt in (("gen_map_clave_dec.tnax", "K080", "K = Dec"), ("gen_import/tipo.tnax", "K071", "'T'")):
+        r = run(["check", os.path.join(d, f), "--json"])
+        try:
+            j = json.loads(r.stdout)
+        except ValueError:
+            j = {}
+        check(f"v05/generics/{f}", r.returncode == 1 and j.get("code") == code_ and txt in j.get("message", ""), repr((r.returncode, r.stdout[-300:])))
+
+
+def v05_tail():
+    """v0.5 (#10): recursión mutua de cola con 10^6 niveles: no crece la pila con gcc, con clang (si hay)."""
+    import shutil as _sh
+    path = os.path.join(ROOT, "tests", "rendimiento", "r2_mutua_struct_1m.tnax")
+    import platform as _pf
+    for cc in ["gcc"] + (["clang"] if _sh.which("clang") else []):
+        if cc == "gcc" and _pf.machine() in ("aarch64", "arm64"):
+            v = subprocess.run(["gcc", "-dumpversion"], capture_output=True, text=True).stdout.strip().split(".")[0]
+            if v.isdigit() and int(v) < 15:
+                print(f"  (v05/tail/gcc omitido: gcc {v} en arm64 no hace esta llamada de cola; ver SPEC §4)")
+                continue
+        r = subprocess.run([*TENAXO, "run", path], capture_output=True, timeout=300, env=dict(os.environ, TENAXO_CC=cc))
+        check(f"v05/tail/{cc}", r.returncode == 0 and r.stdout == b"1000000 100\n", repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+    if _sh.which("clang"):
+        r = subprocess.run([*TENAXO, "run", "--fast", path], capture_output=True, timeout=300, env=dict(os.environ, TENAXO_CC="clang"))
+        check("v05/tail/clang-fast", r.returncode == 0 and r.stdout == b"1000000 100\n", repr((r.returncode, r.stderr[-300:])))
+
+
+def v05_lang():
+    """v0.5 (#1): mensajes en inglés con TENAXO_LANG=en, --lang o un locale que no es es_*; en español con es_* o --lang=es."""
+    en = dict(os.environ, TENAXO_LANG="en")
+    r = subprocess.run([*TENAXO, "check", os.path.join(ROOT, "tests/errores/K013_main_pure.tnax")], capture_output=True, env=en, timeout=60)
+    check("v05/lang/check-en", r.returncode == 1 and b"error K013: main() takes no parameters" in r.stderr, repr(r.stderr[-300:]))
+    r = subprocess.run([*TENAXO, "run", os.path.join(ROOT, "ejemplos/division_cero.tnax")], capture_output=True, env=en, timeout=120)
+    check("v05/lang/run-en", r.returncode == 70 and r.stderr == b"tenaxo: error at line 4: division by zero\n", repr(r.stderr[-300:]))
+    loc = {k: v for k, v in os.environ.items() if k not in ("TENAXO_LANG", "LC_ALL", "LC_MESSAGES", "LANG")}
+    for lc, want in (("C.UTF-8", b"division by zero"), ("es_ES.UTF-8", "división por cero".encode())):
+        r = subprocess.run([*TENAXO, "run", os.path.join(ROOT, "ejemplos/division_cero.tnax")], capture_output=True, env=dict(loc, LANG=lc), timeout=120)
+        check(f"v05/lang/locale-{lc}", r.returncode == 70 and want in r.stderr, repr(r.stderr[-300:]))
+    r = subprocess.run([*TENAXO, "--lang=en", "check", os.path.join(ROOT, "tests/errores/K013_main_pure.tnax"), "--json"], capture_output=True, timeout=60)
+    try:
+        j = json.loads(r.stdout)
+    except ValueError:
+        j = {}
+    check("v05/lang/json-en", j.get("code") == "K013" and j.get("message", "").startswith("main() takes"), repr(r.stdout[-300:]))
+    r = subprocess.run([*TENAXO, "test", os.path.join(ROOT, "tests/h8/falla.tnax"), "--lang=en"], capture_output=True, timeout=120)
+    check("v05/lang/test-en", r.returncode == 1 and r.stdout.endswith(b"1 passed, 2 failed\n") and b"PANIC" in r.stdout, repr(r.stdout[-300:]))
+    r = subprocess.run([*TENAXO, "--lang=en"], capture_output=True, timeout=60)
+    check("v05/lang/help-en", r.returncode == 2 and b"Usage:" in r.stdout, repr(r.stdout[:200]))
+    r = subprocess.run([*TENAXO, "--lang=fr", "check", "x.tnax"], capture_output=True, timeout=60)
+    check("v05/lang/bad", r.returncode == 2, repr(r.stderr[-200:]))
+
+
+def v05_debug_info():
+    """v0.5: --debug-info: el binario lleva las líneas del .tnax (gdb para en fibonacci.tnax:9 si hay gdb); sin la opción, el C
+    no lleva ninguna ruta (como siempre)."""
+    import shutil as _sh
+    src = os.path.join(ROOT, "ejemplos", "fibonacci.tnax")
+    r = run(["c", src])
+    check("v05/debug-info/c-sin-rutas", r.returncode == 0 and b"#line" not in r.stdout and b"fibonacci" not in r.stdout, repr(r.stderr[-200:]))
+    tmp = tempfile.mkdtemp(prefix="tenaxo-dbg-")
+    exe = os.path.join(tmp, "fib")
+    r = run(["build", "--debug-info", src, "-o", exe])
+    check("v05/debug-info/build", r.returncode == 0, repr(r.stderr[-300:]))
+    if r.returncode:
+        return
+    r = subprocess.run([exe], capture_output=True, timeout=60)
+    check("v05/debug-info/salida", r.returncode == 0 and r.stdout.endswith(b"fib 92 = 7540113804746346429\n"), repr(r.stdout[-200:]))
+    if _sh.which("gdb"):
+        g = subprocess.run(["gdb", "-q", "-batch", "-ex", "break fibonacci.tnax:9", "-ex", "run", "-ex", "print v_b", exe],
+                           capture_output=True, timeout=120)
+        out = g.stdout.decode(errors="replace")
+        check("v05/debug-info/gdb", "fibonacci.tnax:9" in out and "$1 = 1" in out, repr(out[-400:]))
+    else:
+        print("  (v05/debug-info/gdb omitido: no hay gdb)")
+    r = run(["check", "--debug-info", src])
+    check("v05/debug-info/solo-compilando", r.returncode == 2, repr(r.stderr[-200:]))
+
+
+def v05_ffi():
+    """v0.5: extern fn (C): conversiones Int/Bool/Dec/Text, --ffi obligatorio para compilar, --link, errores claros (nulo en el
+    texto, símbolo que falta, nombre reservado, tipo no admitido), y check/fmt sin --ffi."""
+    src = os.path.join(ROOT, "tests", "v05", "ffi", "libm.tnax")
+    env = dict(os.environ, TNX_FFI="ok")
+    r = subprocess.run([*TENAXO, "run", "--ffi", "--link=m", src], capture_output=True, env=env, timeout=120)
+    check("v05/ffi/run", r.returncode == 0 and r.stdout == b"1.414214 1024.0\n6 7 true\nok\n", repr((r.returncode, r.stdout, r.stderr[-300:])))
+    r = subprocess.run([*TENAXO, "run", src], capture_output=True, env=env, timeout=120)
+    check("v05/ffi/sin-ffi", r.returncode == 2 and b"--ffi" in r.stderr, repr(r.stderr[-300:]))
+    tmp0 = tempfile.mkdtemp(prefix="tenaxo-ffi-")
+    miss = os.path.join(tmp0, "falta.tnax")
+    with open(miss, "w") as fh:
+        fh.write("extern fn tnx_no_existe_en_ninguna_parte(x: Int) -> Int\nfn main() {\n    print(tnx_no_existe_en_ninguna_parte(1))\n}\n")
+    r = subprocess.run([*TENAXO, "run", "--ffi", miss], capture_output=True, env=env, timeout=120)
+    check("v05/ffi/falta-link", r.returncode == 1 and b"K098" in r.stderr and b"--link=" in r.stderr, repr(r.stderr[-300:]))
+    r = run(["check", src])
+    check("v05/ffi/check", r.returncode == 0, repr(r.stderr[-300:]))
+    r = run(["run", "--link=m", src])
+    check("v05/ffi/link-sin-ffi", r.returncode == 2, repr(r.stderr[-300:]))
+    tmp = tempfile.mkdtemp(prefix="tenaxo-ffi-")
+    for name, body, code, want in (
+            ("nulo", 'extern fn strlen(s: Text) -> Int\nfn main() {\n    print(strlen("a\\0b"))\n}\n', 70, "byte nulo"),
+            ("reservado", "extern fn k_panic(x: Int) -> Int\nfn main() {\n}\n", 1, "K098"),
+            ("tipo", "extern fn f(xs: List[Int]) -> Int\nfn main() {\n}\n", 1, "K098"),
+            ("cuerpo", "extern fn f(x: Int) -> Int {\n}\nfn main() {\n}\n", 1, "K098"),
+            ("pura", 'extern fn strlen(s: Text) -> Int\npure fn g() -> Int {\n    return strlen("x")\n}\nfn main() {\n    print(g())\n}\n', 1, "K044"),
+            ("null", "extern fn getenv(n: Text) -> Text\nfn main() {\n    print(getenv(\"TNX_NO_EXISTE_\"))\n}\n", 70, "NULL")):
+        f = os.path.join(tmp, name + ".tnax")
+        with open(f, "w") as fh:
+            fh.write(body)
+        r = run(["run", "--ffi", f])
+        check(f"v05/ffi/{name}", r.returncode == code and want.encode() in r.stderr, repr((r.returncode, r.stderr[-300:])))
+
+
+def v05_par_map():
+    """v0.5: par_map da lo mismo que map (también con --sanitize y clang); un desbordamiento de pila o un error en un hilo
+    terminan con el mensaje y el código 70 de siempre; los tipos y capturas que podrían compartirse entre hilos son K099; y un
+    programa sin par_map no lleva hilos (el C no define K_THREADS ni se enlaza con pthread)."""
+    import shutil as _sh
+    d = os.path.join(ROOT, "tests", "v05")
+    want = b"25997 25997\ntrue 135008588890\n[3.0, 4.5] []\n"
+    for extra, env in (([], {}), (["--sanitize"], {}), ([], {"TENAXO_CC": "clang"} if _sh.which("clang") else None)):
+        if env is None:
+            continue
+        r = subprocess.run([*TENAXO, "run", *extra, os.path.join(d, "par_map.tnax")], capture_output=True, timeout=600,
+                           env=dict(os.environ, **env))
+        check(f"v05/par_map/{'+'.join(extra + list(env.values())) or 'gcc'}", r.returncode == 0 and r.stdout == want,
+              repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+    for f, msg in (("par_map_pila.tnax", "desbordamiento de pila"), ("par_map_panico.tnax", "error en línea 6: división por cero")):
+        r = run(["run", os.path.join(d, f)], timeout=300)
+        check(f"v05/par_map/{f}", r.returncode == 70 and msg.encode() in r.stderr, repr((r.returncode, r.stderr[-300:])))
+    tmp = tempfile.mkdtemp(prefix="tenaxo-par-")
+    for name, body in (("texto", 'fn main() {\n    print(par_map(["a"], pure fn(x: Text) -> Int { return len(x) }))\n}\n'),
+                       ("impura", "fn main() {\n    print(par_map([1], fn(x: Int) -> Int { return x }))\n}\n"),
+                       ("resultado", "fn main() {\n    print(par_map([1], pure fn(x: Int) -> Text { return text(x) }))\n}\n"),
+                       ("captura", 'fn main() {\n    let s = "ab"\n    print(par_map([1], pure fn(x: Int) -> Int { return x + len(s) }))\n}\n'),
+                       ("variable", "fn main() {\n    let f = pure fn(x: Int) -> Int { return x }\n    print(par_map([1], f))\n}\n")):
+        f = os.path.join(tmp, name + ".tnax")
+        with open(f, "w") as fh:
+            fh.write(body)
+        r = run(["check", f, "--json"])
+        try:
+            j = json.loads(r.stdout)
+        except ValueError:
+            j = {}
+        check(f"v05/par_map/K099-{name}", r.returncode == 1 and j.get("code") in ("K099", "K046"), repr(r.stdout[-300:]))
+    r = run(["c", os.path.join(ROOT, "ejemplos", "funcional.tnax")])
+    check("v05/par_map/sin-hilos", r.returncode == 0 and b"#define K_THREADS 1" not in r.stdout and b"pthread_create" not in r.stdout)
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6586,6 +6742,12 @@ SUITE = [
     ("v04_http", v04_http),
     ("v04_wasm", v04_wasm),
     ("v04_jobs", v04_jobs),
+    ("v05_generics", v05_generics),
+    ("v05_tail", v05_tail),
+    ("v05_lang", v05_lang),
+    ("v05_debug_info", v05_debug_info),
+    ("v05_ffi", v05_ffi),
+    ("v05_par_map", v05_par_map),
 ]
 
 

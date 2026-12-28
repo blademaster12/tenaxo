@@ -1,0 +1,413 @@
+// Pruebas de std/path.tnax.
+//   cd /root/kilo-work/v05 && TENAXO_LANG=en ./tenaxo.py test tests/v05/std/path_test.tnax --root .
+// El oráculo es el módulo posixpath de Python; el fuzz diferencial está en path_oracle.py.
+import "std/path.tnax"
+
+// ---- join_path y join_all
+
+test fn join_path_normal() {
+    assert_eq(path.join_path("a", "b"), "a/b")
+    assert_eq(path.join_path("a/b", "c"), "a/b/c")
+    assert_eq(path.join_path("a", "b/c"), "a/b/c")
+}
+
+test fn join_path_si_b_es_absoluta_gana_b() {
+    assert_eq(path.join_path("/a", "b"), "/a/b")
+    assert_eq(path.join_path("/a", "/b"), "/b")
+    assert_eq(path.join_path("a", "/b"), "/b")
+    assert_eq(path.join_path("a/b", "/c"), "/c")
+    assert_eq(path.join_path("", "/b"), "/b")
+}
+
+test fn join_path_con_cadenas_vacias() {
+    assert_eq(path.join_path("", ""), "")
+    assert_eq(path.join_path("", "a"), "a")
+    assert_eq(path.join_path("a", ""), "a/")
+    assert_eq(path.join_path("/a", ""), "/a/")
+    assert_eq(path.join_path("a/", ""), "a/")
+}
+
+test fn join_path_no_agrega_barra_doble() {
+    assert_eq(path.join_path("a/", "b"), "a/b")
+    assert_eq(path.join_path("/a/", "b"), "/a/b")
+    assert_eq(path.join_path("/", "b"), "/b")
+    assert_eq(path.join_path("//", "b"), "//b")
+}
+
+test fn join_all_de_una_lista() {
+    assert_eq(path.join_all([]), "")
+    assert_eq(path.join_all(["a"]), "a")
+    assert_eq(path.join_all(["a", "b"]), "a/b")
+    assert_eq(path.join_all(["a", "b", "c"]), "a/b/c")
+    assert_eq(path.join_all(["/a", "b", "/c"]), "/c")
+    assert_eq(path.join_all(["", "a"]), "a")
+    assert_eq(path.join_all(["a", "", "b"]), "a/b")
+    assert_eq(path.join_all(["a", "b", ""]), "a/b/")
+}
+
+// ---- dirname y basename
+
+test fn dirname_de_una_ruta() {
+    assert_eq(path.dirname("/a/b/c"), "/a/b")
+    assert_eq(path.dirname("a/b/c"), "a/b")
+    assert_eq(path.dirname("a"), "")
+    assert_eq(path.dirname(""), "")
+}
+
+test fn dirname_con_barras_finales() {
+    assert_eq(path.dirname("/a/b/"), "/a/b")
+    assert_eq(path.dirname("a/b/"), "a/b")
+    assert_eq(path.dirname("a//b//"), "a//b")
+    assert_eq(path.dirname("/"), "/")
+    assert_eq(path.dirname("//"), "//")
+}
+
+test fn basename_de_una_ruta() {
+    assert_eq(path.basename("/a/b/c"), "c")
+    assert_eq(path.basename("a/b/c"), "c")
+    assert_eq(path.basename("a"), "a")
+    assert_eq(path.basename(""), "")
+    assert_eq(path.basename("/a/b/"), "")
+    assert_eq(path.basename("a/b/"), "")
+    assert_eq(path.basename("/"), "")
+}
+
+test fn basename_con_unicode() {
+    assert_eq(path.basename("/ruta/ñ"), "ñ")
+    assert_eq(path.basename("ñ/ñ/ñ"), "ñ")
+    assert_eq(path.dirname("ñ/ñ/ñ"), "ñ/ñ")
+}
+
+// ---- ext y stem
+
+test fn ext_con_punto() {
+    assert_eq(path.ext("a.txt"), ".txt")
+    assert_eq(path.ext("a/b.txt"), ".txt")
+    assert_eq(path.ext("x.tar.gz"), ".gz")
+    assert_eq(path.ext("/x/y.tar.gz"), ".gz")
+    assert_eq(path.ext("a.b.c"), ".c")
+}
+
+test fn ext_sin_extension() {
+    assert_eq(path.ext(""), "")
+    assert_eq(path.ext("a"), "")
+    assert_eq(path.ext("a/b"), "")
+    assert_eq(path.ext("/"), "")
+    assert_eq(path.ext("a/"), "")
+}
+
+test fn ext_un_archivo_oculto_no_tiene_extension() {
+    assert_eq(path.ext(".bashrc"), "")
+    assert_eq(path.ext(".."), "")
+    assert_eq(path.ext("..."), "")
+    assert_eq(path.ext(".x"), "")
+    assert_eq(path.stem(".bashrc"), ".bashrc")
+}
+
+test fn ext_con_puntos_finales() {
+    assert_eq(path.ext("a."), ".")
+    assert_eq(path.ext("a.."), ".")
+    assert_eq(path.ext(".a."), ".")
+    assert_eq(path.ext(".a.b"), ".b")
+    assert_eq(path.ext("..a"), "")
+}
+
+test fn stem_quita_la_extension() {
+    assert_eq(path.stem("a.txt"), "a")
+    assert_eq(path.stem("a/b.txt"), "a/b")
+    assert_eq(path.stem("x.tar.gz"), "x.tar")
+    assert_eq(path.stem("/x/y.tar.gz"), "/x/y.tar")
+    assert_eq(path.stem("a"), "a")
+    assert_eq(path.stem(""), "")
+}
+
+// ---- with_ext
+
+test fn with_ext_cambia_la_extension() {
+    assert_eq(path.with_ext("a.txt", "rs"), "a.rs")
+    assert_eq(path.with_ext("a/b.txt", "rs"), "a/b.rs")
+    assert_eq(path.with_ext("x.tar.gz", "zip"), "x.tar.zip")
+    assert_eq(path.with_ext("a", "rs"), "a.rs")
+    assert_eq(path.with_ext(".bashrc", "rs"), ".bashrc.rs")
+}
+
+test fn with_ext_vacia_quita_la_extension() {
+    assert_eq(path.with_ext("a.txt", ""), "a")
+    assert_eq(path.with_ext("a/b.txt", ""), "a/b")
+    assert_eq(path.with_ext("a", ""), "a")
+    assert_eq(path.with_ext(".bashrc", ""), ".bashrc")
+}
+
+test fn with_ext_no_normaliza() {
+    assert_eq(path.with_ext("./a.txt", "rs"), "./a.rs")
+    assert_eq(path.with_ext("a//b.txt", "rs"), "a//b.rs")
+}
+
+// ---- normalize
+
+test fn normalize_quita_puntos() {
+    assert_eq(path.normalize("."), ".")
+    assert_eq(path.normalize("a/./b"), "a/b")
+    assert_eq(path.normalize("./a"), "a")
+    assert_eq(path.normalize("a/b/."), "a/b")
+    assert_eq(path.normalize("/a/./b"), "/a/b")
+}
+
+test fn normalize_resuelve_dos_puntos() {
+    assert_eq(path.normalize("a/../b"), "b")
+    assert_eq(path.normalize("a/b/../c"), "a/c")
+    assert_eq(path.normalize("a/../.."), "..")
+    assert_eq(path.normalize(".."), "..")
+    assert_eq(path.normalize("../a"), "../a")
+    assert_eq(path.normalize("/a/.."), "/")
+    assert_eq(path.normalize("/../a"), "/a")
+}
+
+test fn normalize_colapsa_barras() {
+    assert_eq(path.normalize("a//b"), "a/b")
+    assert_eq(path.normalize("a///b//"), "a/b")
+    assert_eq(path.normalize("/a//b"), "/a/b")
+    assert_eq(path.normalize(""), ".")
+}
+
+test fn normalize_conserva_la_doble_barra_inicial() {
+    assert_eq(path.normalize("//"), "//")
+    assert_eq(path.normalize("//a"), "//a")
+    assert_eq(path.normalize("//a/b"), "//a/b")
+    assert_eq(path.normalize("///"), "/")
+    assert_eq(path.normalize("///a"), "/a")
+    assert_eq(path.normalize("/"), "/")
+}
+
+test fn normalize_con_unicode() {
+    assert_eq(path.normalize("ñ/./ñ"), "ñ/ñ")
+    assert_eq(path.normalize("ñ/../ñ"), "ñ")
+    assert_eq(path.normalize("//ñ/ñ"), "//ñ/ñ")
+}
+
+// ---- is_abs
+
+test fn is_abs_reconoce_las_absolutas() {
+    assert(path.is_abs("/"))
+    assert(path.is_abs("/a"))
+    assert(path.is_abs("//a"))
+    assert(path.is_abs("/a/b"))
+    assert(not path.is_abs("a"))
+    assert(not path.is_abs(""))
+    assert(not path.is_abs("./a"))
+    assert(not path.is_abs("a/b"))
+}
+
+// ---- split_path
+
+test fn split_path_da_los_componentes() {
+    let xs = path.split_path("a/b/c")
+    assert_eq(len(xs), 3)
+    assert_eq(xs[0], "a")
+    assert_eq(xs[1], "b")
+    assert_eq(xs[2], "c")
+}
+
+test fn split_path_sin_componentes_vacios() {
+    assert_eq(len(path.split_path("")), 0)
+    assert_eq(len(path.split_path("/")), 0)
+    assert_eq(len(path.split_path("//")), 0)
+    let xs = path.split_path("a//b")
+    assert_eq(len(xs), 2)
+    assert_eq(xs[0], "a")
+    assert_eq(xs[1], "b")
+}
+
+test fn split_path_ignora_el_punto() {
+    let xs = path.split_path("./a/./b")
+    assert_eq(len(xs), 2)
+    assert_eq(xs[0], "a")
+    assert_eq(xs[1], "b")
+}
+
+test fn split_path_conserva_el_dos_puntos() {
+    let xs = path.split_path("a/../b")
+    assert_eq(len(xs), 3)
+    assert_eq(xs[0], "a")
+    assert_eq(xs[1], "..")
+    assert_eq(xs[2], "b")
+}
+
+test fn split_path_con_unicode() {
+    let xs = path.split_path("/ñ/ñ")
+    assert_eq(len(xs), 2)
+    assert_eq(xs[0], "ñ")
+    assert_eq(xs[1], "ñ")
+}
+
+// ---- relative_to
+
+test fn relative_to_dentro_de_la_base() {
+    match path.relative_to("/a/b/c", "/a/b") {
+        Some(x) => {
+            assert_eq(x, "c")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn relative_to_igual_a_la_base() {
+    match path.relative_to("/a/b", "/a/b") {
+        Some(x) => {
+            assert_eq(x, ".")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn relative_to_fuera_de_la_base_da_none() {
+    match path.relative_to("/ab", "/a") {
+        Some(_) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match path.relative_to("/a/b", "/a/b/c") {
+        Some(_) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn relative_to_compara_por_componentes() {
+    // "/ab" no está dentro de "/a": no es un prefijo de componentes
+    match path.relative_to("/ab/c", "/a") {
+        Some(_) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match path.relative_to("ab/c", "a") {
+        Some(_) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn relative_to_con_la_raiz() {
+    match path.relative_to("/a/b", "/") {
+        Some(x) => {
+            assert_eq(x, "a/b")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn relative_to_relativas() {
+    match path.relative_to("a/b/c", "a") {
+        Some(x) => {
+            assert_eq(x, "b/c")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match path.relative_to("a/b", "a/b") {
+        Some(x) => {
+            assert_eq(x, ".")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn relative_to_no_mezcla_absolutas_y_relativas() {
+    match path.relative_to("/a/b", "a") {
+        Some(_) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match path.relative_to("a/b", "/a") {
+        Some(_) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn relative_to_con_la_carpeta_actual() {
+    match path.relative_to("a/b", ".") {
+        Some(x) => {
+            assert_eq(x, "a/b")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match path.relative_to(".", ".") {
+        Some(x) => {
+            assert_eq(x, ".")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn relative_to_normaliza_las_barras() {
+    match path.relative_to("/a//b/c", "/a/b") {
+        Some(x) => {
+            assert_eq(x, "c")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match path.relative_to("/a/b/", "/a/b") {
+        Some(x) => {
+            assert_eq(x, ".")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- casos combinados
+
+test fn combinadas() {
+    assert_eq(path.basename(path.normalize("./a//b/../c.txt")), "c.txt")
+    assert_eq(path.ext(path.join_path("dir", "f.tar.gz")), ".gz")
+    assert_eq(path.stem(path.join_path("dir", "f.tar.gz")), "dir/f.tar")
+    assert_eq(path.dirname(path.join_path("dir", "f.txt")), "dir")
+    assert_eq(path.with_ext(path.join_path("dir", "f.txt"), "md"), "dir/f.md")
+}
+
+test fn ruta_larga_no_desborda_la_pila() {
+    // 5000 componentes: todo con bucles, sin recursión
+    var p = ""
+    for i in 0..5000 {
+        p = path.join_path(p, "x")
+    }
+    assert_eq(len(path.split_path(p)), 5000)
+    assert_eq(path.basename(p), "x")
+    assert_eq(len(path.normalize(p)), 9999)
+    assert_eq(len(path.dirname(p)), 9997)
+}

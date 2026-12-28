@@ -7,5 +7,10 @@ __pycache__/
 !/ejemplos/finanzas/
 /ejemplos/finanzas/*
 !/ejemplos/finanzas/*.tnax
+!/ejemplos/web/
+/ejemplos/web/*
+!/ejemplos/web/*.tnax
 .*.tmp
 _backups/
+__pycache__/
+*.pyc

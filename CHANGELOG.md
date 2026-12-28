@@ -2,10 +2,29 @@
 
 The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 
-## Unreleased
+## 0.5.0 — 2026-12-28
+
+New
+- Error messages in English or Spanish (#1): `--lang=en|es`, `TENAXO_LANG`, or the locale (Spanish for `es_*`, English otherwise). Runtime errors follow the language the program was compiled with.
+- `extern fn`: call C functions (`Int`, `Bool`, `Dec` as `double`, `Text` as `const char *`). Needs `--ffi`; `--link=NAME` links a library.
+- `par_map(xs, f)`: `map` on all cores for pure functions over `Int`, `Dec` or `Bool`. Programs that don't use it compile to the same binary as before.
+- `--debug-info`: gdb and lldb stop and step on `.tnax` lines.
+- Standard library modules written in Tenaxo, each checked against Python: `std/csv`, `std/math`, `std/path`, `std/time`, `std/regex` (linear time), `std/strings`.
+- REPL: `tools/repl/tenaxo_repl.py`.
+- Benchmarks: `tools/bench/bench.py` (the compiler itself, with `--compare`) and `tools/bench/compare/compare.py` (Tenaxo vs C, Node.js and Python).
+- `docs/TUTORIAL.md` (Tenaxo in 10 minutes), six more browser examples (#9), `docs/PLATFORMS.md` (WSL, Docker, dev container) and a `Dockerfile`.
+
+Faster
+- The compiler starts about 2.5× faster (`check` 150 ms → 60 ms, `build` about 30 % faster): its compiled code is kept in `~/.cache/tenaxo-py`. `TENAXO_NO_PYCACHE=1` turns it off.
 
 Fixed
-- Language server formatting edits now end at the actual end of the original document, using UTF-16 character offsets.
+- Deep mutual tail recursion no longer depends on gcc 16's optimizer: it works with gcc 11-16 on x86-64, clang (`musttail`) and WebAssembly (#10). Still not on arm64 with gcc 13 or 14, nor when a borrowed `Text`/`Maybe` argument is passed (SPEC §4).
+- Three valid generic programs the checker rejected now compile (#2).
+- Language server formatting edits now end at the actual end of the original document, using UTF-16 character offsets (#11, thanks @THEclaudi1).
+
+Changed
+- `par_map` is a new reserved name.
+- The test scripts pin `TENAXO_LANG=es` (the expected messages are Spanish); CI also checks that every message has a translation.
 
 ## 0.4.0 — 2026-12-26
 

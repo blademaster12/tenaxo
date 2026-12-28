@@ -344,11 +344,11 @@ GCC_ENV_ERRORS = [
 
 # (v0.4) --wasm: WebAssembly WASI (wasm32-wasi) con clang y wasi-libc. Sin endurecimiento de ELF (no aplica); la pila va
 # primero en la memoria: un desbordamiento es un trap de la máquina, nunca escribe sobre los datos.
-WASM_FLAGS = ["--target=wasm32-wasi", "-Wno-unknown-warning-option", "-Wno-unknown-attributes", "-Wl,--stack-first",
+WASM_FLAGS = ["--target=wasm32-wasi", "-mtail-call", "-Wno-unknown-warning-option", "-Wno-unknown-attributes", "-Wl,--stack-first",
               "-Wl,-z,stack-size=8388608"]
 
 
-def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False):
+def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False, links=()):
     """Compila `csrc` en la carpeta temporal privada `d`: prog.c -> prog. Ninguna ruta del usuario llega a gcc: su carpeta actual es `d`
     y sus argumentos son fijos (opciones de CFLAGS, `prog.c`, `prog`). Lanza EnvProblem si el fallo es del equipo."""
     gcc = find_gcc() if not wasm else find_clang_wasm()
@@ -364,6 +364,9 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False):
         # (v0.4) --fast: sin optimizar (compila antes). _FORTIFY_SOURCE necesita optimización: se quita; el resto del
         # endurecimiento (protector de pila, PIE, relro) y todas las comprobaciones de Tenaxo siguen igual.
         flags = [f for f in flags if f not in ("-O2", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3")] + ["-O0"]
+    if debug_info:
+        # (v0.5) --debug-info: para gdb/lldb, sin optimizar y con información de depuración (las líneas son las del .tnax)
+        flags = [f for f in flags if f not in ("-O2", "-O0", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3")] + ["-O0", "-g3", "-fno-omit-frame-pointer"]
     if csrc.count("\n") > BIG_C_LINES:
         flags = [f if f != "-O2" else "-O1" for f in flags]   # funciones enormes: optimización más ligera
     if mem_mb:
@@ -377,7 +380,7 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False):
     key = None
     if cdir:
         try:
-            key = _cache_key(gcc, flags, csrc)
+            key = _cache_key(gcc, flags + ["-l" + x for x in links], csrc)
         except OSError:
             cdir = None
     if cdir and _cache_get(cdir, key, os.path.join(d, "prog")):
@@ -395,7 +398,9 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False):
                          "TMPDIR") from None
     while True:
         try:
-            p = spawn([gcc, *flags, "-o", "prog", "prog.c", *(["-lcurl"] if "\n#define K_USES_HTTP 1\n" in csrc else [])], True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
+            p = spawn([gcc, *flags, "-o", "prog", "prog.c", *(["-lcurl"] if "\n#define K_USES_HTTP 1\n" in csrc else []),
+                       *("-l" + x for x in links), *(["-pthread"] if "#define K_THREADS 1\n" in csrc and not wasm else [])],
+                      True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=limits)
         except (OSError, subprocess.SubprocessError) as e:
             raise EnvProblem(f"no se puede ejecutar gcc ({safe_path(gcc)}): {getattr(e, 'strerror', None) or e}") from None
@@ -601,7 +606,7 @@ def report(e, path, as_json):
     line = e.line
     if line >> 24 and (line >> 24) < len(MODPATHS):     # H7: la línea lleva el índice del módulo en que ocurrió el error
         path, line = MODPATHS[line >> 24], line & 0xFFFFFF
-    msg, hint = show(e.msg), show(e.hint)
+    msg, hint = show(tr(e.msg)), show(tr(e.hint))
     if path_idx_nonmain(e) or len(MODPATHS) > 1:
         # (H8 m3) en un programa con módulos NINGÚN mensaje cita más de 40 caracteres seguidos de un identificador (tipos,
         # funciones, variantes, campos incluidos) ni de un texto entre comillas: lo que viene de un módulo no se copia entero
@@ -618,14 +623,14 @@ def report(e, path, as_json):
     else:
         print(f"{safe_path(path)}:{line}:{e.col}: error {e.code}: {safe(msg)}", file=sys.stderr)
         if hint:
-            print(f"  ayuda: {safe(hint)}", file=sys.stderr)
+            print(f"  {'ayuda' if lang() == 'es' else 'help'}: {safe(hint)}", file=sys.stderr)
 
 
 def report_fault(code, msg, path, as_json, **extra):
     """Fallo que no es del programa (K900 y K901: error de Tenaxo; K903: del equipo): con --json también sale una línea JSON (o6)."""
     if as_json:
-        print_json({"ok": False, "file": raw_path(path), "code": code, "message": msg, **extra})
-    print(f"tenaxo: {safe(msg)}", file=sys.stderr)
+        print_json({"ok": False, "file": raw_path(path), "code": code, "message": tr(msg), **extra})
+    print(f"tenaxo: {safe(tr(msg))}", file=sys.stderr)
 
 
 def unreadable(path, why, as_json):
@@ -1018,7 +1023,7 @@ def run_tests(binary, path, allows, filt, jobs=1):
         trunc = [(n_, tot[k]) for n_, k in (("stdout", "out"), ("stderr", "err")) if tot[k] > TEST_OUT_CAP]
         if rc == 0:
             ok += 1
-            print(f"  ok      {name}")
+            print(tr_line(f"  ok      {name}"))
             continue
         bad += 1
         if rc == 72 and rec_lines:
@@ -1026,34 +1031,44 @@ def run_tests(binary, path, allows, filt, jobs=1):
             ln = rec[0] if rec and rec[0].isdigit() else "?"
             what = rec[1] if len(rec) > 1 else "assert"
             detail = rec[2] if len(rec) > 2 else ""
-            print(f"  FALLO   {name}")
-            print(f"          {sp}:{ln}: {show_line(what)}" + (f": {show_line(detail)}" if detail else " falló"))
+            print(tr_line(f"  FALLO   {name}"))
+            print(f"          {sp}:{ln}: {show_line(tr(what))}" + (f": {show_line(tr(detail))}" if detail else (" falló" if lang() == "es" else " failed")))
         elif rc == 70:
-            print(f"  PÁNICO  {name}")
-            print(f"          {show_line(diag or 'error de ejecución (el programa no dejó mensaje)')}")
+            print(tr_line(f"  PÁNICO  {name}"))
+            print(tr_line(f"          {show_line(diag or tr('error de ejecución (el programa no dejó mensaje)'))}"))
         elif rc == -999:
-            print(f"  FALLO   {name}")
-            print(f"          no terminó en {TEST_TIMEOUT} s")
+            print(tr_line(f"  FALLO   {name}"))
+            print(tr_line(f"          no terminó en {TEST_TIMEOUT} s"))
         elif rc == -998:
-            print(f"  FALLO   {name}")
-            print(f"          inundó la salida (más de {TEST_OUT_HARD >> 20} MiB en un flujo): se detuvo el test")
+            print(tr_line(f"  FALLO   {name}"))
+            print(tr_line(f"          inundó la salida (más de {TEST_OUT_HARD >> 20} MiB en un flujo): se detuvo el test"))
         elif rc < 0:
-            print(f"  FALLO   {name}")
-            print(f"          terminó por la señal {-rc}")
+            print(tr_line(f"  FALLO   {name}"))
+            print(tr_line(f"          terminó por la señal {-rc}"))
         else:
-            print(f"  FALLO   {name}")
+            print(tr_line(f"  FALLO   {name}"))
             print(f"          terminó con el código {rc}" + (f": {show_line(diag)}" if diag else ""))
         if out_b.strip():
             for ln_ in out_b.decode("utf-8", "replace").rstrip("\n").split("\n")[:10]:      # solo \n separa líneas (un \r se escapa al mostrarlo)
-                print(f"          | {show_line(ln_)}")
+                print(tr_line(f"          | {show_line(ln_)}"))
         for n_, t_ in trunc:
-            print(f"          (salida truncada en {n_}: {t_} bytes escritos; solo se conserva el principio y el final)")
-    print(f"{ok} pasados, {bad} fallados")
+            print(tr_line(f"          (salida truncada en {n_}: {t_} bytes escritos; solo se conserva el principio y el final)"))
+    print(tr_line(f"{ok} pasados, {bad} fallados"))
     sys.stdout.flush()
     return 0 if bad == 0 else 1
 
 
 def main(argv):
+    # (v0.5) --lang=en|es (antes de `--`): idioma de los mensajes; gana a TENAXO_LANG y al locale
+    global LANG
+    cut = argv.index("--") if "--" in argv else len(argv)
+    langs = [a for a in argv[1:cut] if a.startswith("--lang")]
+    if langs:
+        if len(langs) > 1 or langs[0] not in ("--lang=en", "--lang=es"):
+            print(tr("tenaxo: --lang=en o --lang=es (una vez)"), file=sys.stderr)
+            return 2
+        LANG = langs[0][7:]
+        argv = [a for k, a in enumerate(argv) if not (k < cut and a.startswith("--lang"))]
     # --allow CAP / --allow=CAP (se repite): capacidades de E/S del programa (solo con `run`; ver SPEC §5b)
     rest, allows, roots, i, prog_args = [], [], [], 1, None
     while i < len(argv):
@@ -1086,7 +1101,7 @@ def main(argv):
     flag_list = [a for a in rest if a.startswith("--")]
     flags = set(flag_list)
     if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test"):
-        print(__doc__)
+        print(__doc__ if lang() == "es" else HELP_EN)
         return 2
     if any("\0" in a for a in argv):        # (imposible desde un shell; sí desde quien llame a main() como biblioteca)
         print("tenaxo: un argumento contiene un byte nulo", file=sys.stderr)
@@ -1103,7 +1118,7 @@ def main(argv):
             return 2
     # (m5) nada desconocido se ignora: una errata como --alow=write no puede dar un programa «sin permisos» en silencio
     for f in flag_list:
-        if not (f in ("--json", "--sanitize", "--debug", "--fast") or f.startswith("--mem-limit=") or (cmd == "build" and f == "--wasm")
+        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
                 or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and f.startswith(("--filter=", "--jobs=")))):
             print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
             return 2
@@ -1113,6 +1128,15 @@ def main(argv):
     seen = set()
     for f in flag_list:
         opt = f.split("=", 1)[0]
+        if opt == "--link":         # (v0.5) --link=NOMBRE (se repite): -lNOMBRE para las extern fn; solo con --ffi
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}", f[7:]) or "--ffi" not in flag_list:
+                print(f"tenaxo: --link=NOMBRE necesita --ffi y un nombre de biblioteca (letras, cifras, _ . + -), no '{safe_path(f[7:][:40])}'",
+                      file=sys.stderr)
+                return 2
+            if args[0] not in ("run", "build", "test"):
+                print(f"tenaxo: la opción '--link' no tiene efecto con `{args[0]}` (solo `run`, `build` y `test` compilan el binario)", file=sys.stderr)
+                return 2
+            continue
         if opt in seen:
             print(f"tenaxo: opción repetida '{safe_path(opt)}'", file=sys.stderr)
             return 2
@@ -1188,6 +1212,8 @@ def main(argv):
             src = fh.read(MAX_SOURCE_BYTES + 1)
         old = _limit_self()
         try:
+            global DEBUG_INFO
+            DEBUG_INFO = "--debug-info" in flags and cmd in ("run", "build", "test")
             csrc = compile_src(src, path, tests={"test": "run", "check": "check"}.get(cmd, "ignore"), root=root, key=key)
         finally:
             _restore_self(old)
@@ -1223,6 +1249,13 @@ def main(argv):
         return 0
     if cmd == "test" and allows and not LAST_IO:
         print("tenaxo: el programa no declara `use io`: --allow no tiene efecto en sus tests", file=sys.stderr)
+        return 2
+    if "\n#define K_FFI 1\n" in csrc and "--ffi" not in flags:
+        print("tenaxo: el programa declara extern fn: llama a C sin las garantías de Tenaxo; compílalo con --ffi para aceptarlo"
+              " (y --link=NOMBRE para cada biblioteca)", file=sys.stderr)
+        return 2
+    if "\n#define K_FFI 1\n" in csrc and "--wasm" in flags:
+        print("tenaxo: --wasm no admite extern fn", file=sys.stderr)
         return 2
     if cmd == "run" and (allows or prog_args) and not LAST_IO:
         print("tenaxo: el programa no declara `use io`: --allow y los argumentos no tienen efecto (los programas sin "
@@ -1271,7 +1304,8 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
     try:
         if cmd != "build" and os.statvfs(d).f_flag & getattr(os, "ST_NOEXEC", 0):
             raise cannot_exec(PermissionError(), binary)       # se sabe antes de compilar
-        r = build_c(csrc, d, sanitize=sanitize, mem_mb=mem_mb, fast="--fast" in flags, wasm="--wasm" in flags)
+        r = build_c(csrc, d, sanitize=sanitize, mem_mb=mem_mb, fast="--fast" in flags, wasm="--wasm" in flags,
+                    debug_info="--debug-info" in flags, links=[f[7:] for f in flags if f.startswith("--link=")])
         if r.returncode:
             limit_hit = ("out of memory", "virtual memory", "Killed signal", "terminated program", "CPU time limit",
                          "cannot allocate memory", "Cannot allocate memory", "memory exhausted",
@@ -1281,6 +1315,11 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
                 report(TenaxoError("K902", "programa demasiado grande para compilar dentro de los límites de gcc "
                                  f"({gm >> 30} GiB, {gc} s de CPU, {gw} s en total)", 1, 1, "divide el programa en funciones más pequeñas"),
                        path, as_json)
+                return 1
+            if "\n#define K_FFI 1\n" in csrc and "undefined reference to" in r.stderr:
+                miss = sorted(set(re.findall(r"undefined reference to [`'\u2018]([A-Za-z_][A-Za-z0-9_]*)", r.stderr)))[:5]
+                report(TenaxoError("K098", f"no se encuentra la función de C {', '.join(miss) or '?'} al enlazar", 1, 1,
+                                   "añade --link=NOMBRE con la biblioteca que la define (p. ej. --link=m para sqrt o pow)"), path, as_json)
                 return 1
             report_fault("K901", "error interno K901 al compilar el C generado; por favor, repórtalo", path, as_json)
             if "--debug" in flags:
@@ -1365,6 +1404,10 @@ class Err(Out):
         self._tty = True
 
     def flush(self):
+        if lang() == "en" and self._b:
+            # (v0.5) cada línea completa que es un mensaje conocido sale en inglés (ver tr_line)
+            txt = self._b.decode("utf-8", "surrogateescape").split("\n")
+            self._b = bytearray("\n".join(tr_line(x) for x in txt).encode("utf-8", "surrogateescape"))
         data, self._b = memoryview(bytes(self._b)), bytearray()
         try:
             while data:

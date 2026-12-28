@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I -S
-"""Tenaxo v0.4.0 (H1-H8, v0.4) - compilador de Tenaxo a C (binario nativo endurecido).
+"""Tenaxo v0.5.0 (H1-H8, v0.4, v0.5) - compilador de Tenaxo a C (binario nativo endurecido).
 
 Uso:
   tenaxo.py run   archivo.tnax [--allow CAP]... [-- ARG...]   compila y ejecuta (CAP: read, write, stderr, args, clock,
@@ -13,8 +13,10 @@ Uso:
 Opciones: --sanitize (ASan+UBSan, para pruebas), --mem-limit=MB (16..1024, por defecto 1024; solo run, build y test),
           --debug (con run, build y test: muestra la salida de gcc si falla el C generado y los avisos de gcc que no son error), --json (todos los subcomandos),
           --fast (run, build y test: compila sin optimizar, para ir más rápido mientras se desarrolla),
-          --wasm (build: WebAssembly WASI con clang, p. ej. node, wasmtime o el navegador; sin `use io` todavía)
-Entorno: TENAXO_CC=gcc|clang (compilador de C; gcc por defecto), TENAXO_NO_CACHE=1 (no usar la caché de binarios de ~/.cache/tenaxo)
+          --wasm (build: WebAssembly WASI con clang, p. ej. node, wasmtime o el navegador; sin `use io` todavía),
+          --lang=en|es (idioma de los mensajes; por defecto TENAXO_LANG o, si no, el locale: español con es_*, inglés con los demás)
+Entorno: TENAXO_CC=gcc|clang (compilador de C; gcc por defecto), TENAXO_NO_CACHE=1 (no usar la caché de binarios de ~/.cache/tenaxo),
+          TENAXO_LANG=en|es
 Códigos de salida: 0 bien; 1 error de compilación o test fallido; 2 uso incorrecto; 3 fallo interno de Tenaxo; 69 falta algo en el equipo (K903: gcc,
           carpeta temporal); 70 error de ejecución; 74 no se pudo escribir la salida; 75 programa muerto por una señal; 128+N señal N a tenaxo.py. SPEC §6.
 """
@@ -57,9 +59,10 @@ def _std_only():
 if __name__ == "__main__":      # antes de la primera importación que no es interna del intérprete
     _std_only()
 
+# ----8<---- (v0.5) tools/bundle.py: lo que sigue va dentro de _TENAXO_SRC (ver _boot) ----8<----
 import json, os, re, subprocess, tempfile
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 DEC_SCALE = 10 ** 12
 DEC_DIGITS = 12
 INT_MAX = 2 ** 63 - 1

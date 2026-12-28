@@ -27,10 +27,28 @@ typedef struct { const unsigned char *p; int64_t n; ktbuf *b; } ktext;
    Cada objeto del montón empieza por kobj. La liberación es iterativa (lista de muertos), sin recursión:
    una lista enlazada de 10 millones de nodos se libera sin agotar la pila. */
 typedef struct kobj { int64_t rc; size_t bytes; void (*drop)(struct kobj *); struct kobj *next; } kobj;
-static size_t k_mem_used = 0;     /* bytes vivos (estimación con K_OVERHEAD por objeto) */
-static int64_t k_live = 0;        /* objetos vivos */
+/* (v0.5) par_map: un programa que lo usa se compila con K_THREADS y cada hilo tiene su propia contabilidad de memoria, su
+   lista de objetos por liberar, su búfer de texto y su pila (K_TLS); sin par_map, K_TLS no es nada y el binario es el de siempre */
+#ifdef K_THREADS
+#define K_TLS _Thread_local
+#else
+#define K_TLS
+#endif
+static K_TLS size_t k_mem_used = 0;     /* bytes vivos (estimación con K_OVERHEAD por objeto) */
+static K_TLS int64_t k_live = 0;        /* objetos vivos */
 #define K_OVERHEAD ((size_t)32)
 #define KCLEAN(f) __attribute__((cleanup(f)))
+/* #10: llamada de cola entre dos funciones con la misma firma C (fuera de todo cleanup). Con clang es obligatoria: sin
+   ella, LLVM no la hace porque los locales con cleanup dan su dirección. gcc la hace solo con -O2 (su musttail falla
+   con ASan): la decide su optimizador */
+#if defined(__clang__) && defined(__has_attribute) && (!defined(__wasi__) || defined(__wasm_tail_call__))
+#if __has_attribute(musttail)
+#define K_MUSTTAIL __attribute__((musttail))
+#endif
+#endif
+#ifndef K_MUSTTAIL
+#define K_MUSTTAIL
+#endif
 static void k_write_all(int fd, const char *s, size_t n) { while (n) { ssize_t w = write(fd, s, n); if (w <= 0) return; s += w; n -= (size_t)w; } }
 /* ---------- salida estándar: búfer propio (v0.3 H5/H6, arreglo m1) ----------
    print escribe en k_obuf (estático, nunca se libera ni se mueve) y se vacía con write(). k_obuf_n solo crece
@@ -58,6 +76,10 @@ static void k_flush_signal(void) {
 static const char *const k_modfiles[] = { K_MODFILES };
 #endif
 __attribute__((noreturn)) static void k_panic(int line, const char *m) {
+#ifdef K_THREADS
+    static int k_pan_once = 0;
+    if (__atomic_exchange_n(&k_pan_once, 1, __ATOMIC_SEQ_CST)) { for (;;) pause(); }   /* otro hilo ya está informando */
+#endif
     if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", 36); }
     char b[512];
 #ifdef K_MODFILES
@@ -91,8 +113,8 @@ static inline uint64_t k_rotl(uint64_t x, int b) { return (x << b) | (x >> (64 -
 static uint64_t k_mix64(uint64_t z) {
     z += 0x9e3779b97f4a7c15ULL; z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL; z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL; return z ^ (z >> 31);
 }
-static kobj *k_dead = NULL;
-static bool k_draining = false;
+static K_TLS kobj *k_dead = NULL;
+static K_TLS bool k_draining = false;
 static inline void k_inc(kobj *o) { o->rc++; }
 static void k_dec(kobj *o) {
     if (--o->rc > 0) return;
@@ -110,8 +132,8 @@ static void k_dec(kobj *o) {
 
 /* ---------- señales y arranque ---------- */
 static void k_out_free(void);
-static char *k_stack_top;
-static size_t k_stack_size;
+static K_TLS char *k_stack_top;
+static K_TLS size_t k_stack_size;
 #ifndef __wasi__
 static void k_segv(int sig, siginfo_t *si, void *ctx) {
     (void)sig; (void)ctx;
@@ -361,7 +383,7 @@ static void kb_put(kbuf *b, const unsigned char *s, int64_t n) {
     }
     memcpy(b->p + k_sz(b->n), s, k_sz(n)); b->n = need;
 }
-static kbuf k_out = { NULL, 0, 0, 1 };
+static K_TLS kbuf k_out = { NULL, 0, 0, 1 };
 static void k_out_free(void) { free(k_out.p); k_out.p = NULL; }
 static void kb_lit(kbuf *b, const char *s) { kb_put(b, (const unsigned char *)s, (int64_t)strlen(s)); }
 static void kb_text(kbuf *b, ktext t) { kb_put(b, t.p, t.n); }
@@ -1067,6 +1089,93 @@ static M_Text_E k_from_code(int64_t cp) {
 }
 """
 
+# (v0.5) par_map: reparto de una lista entre hilos (solo en programas que lo usan; con --wasm, en un solo hilo). Cada hilo
+# tiene su pila (la del límite del proceso, como el principal), su pila de señales para informar de un desbordamiento y una
+# parte del límite de memoria que queda: entre todos nunca pasan del límite de Tenaxo.
+PRELUDE_THREADS = r"""
+#ifndef __wasi__
+#include <pthread.h>
+#endif
+typedef struct { void (*run)(void *ctx, int64_t i); void *ctx; int64_t n; int64_t next; size_t budget, stack; } kpar;
+static void k_par_chunk(kpar *p) {
+    for (;;) {
+        int64_t i = __atomic_fetch_add(&p->next, 64, __ATOMIC_RELAXED);
+        if (i >= p->n) return;
+        int64_t e = p->n - i < 64 ? p->n : i + 64;
+        for (; i < e; i++) p->run(p->ctx, i);
+    }
+}
+#ifndef __wasi__
+static void *k_par_worker(void *arg) {
+    kpar *p = (kpar *)arg;
+    char here; k_stack_top = &here;
+    k_stack_size = p->stack;
+    k_mem_used = TENAXO_MEM_LIMIT - p->budget;      /* este hilo solo puede usar su parte */
+#ifndef TENAXO_NO_SIGNALS
+    stack_t ss = { .ss_sp = malloc(1 << 16), .ss_size = 1 << 16, .ss_flags = 0 };
+    if (ss.ss_sp) sigaltstack(&ss, NULL);
+#endif
+    k_par_chunk(p);
+    free(k_out.p); k_out.p = NULL;
+#ifndef TENAXO_NO_SIGNALS
+    if (ss.ss_sp) { stack_t off = { .ss_flags = SS_DISABLE }; sigaltstack(&off, NULL); free(ss.ss_sp); }
+#endif
+    return NULL;
+}
+#endif
+static void k_par_run(void (*run)(void *, int64_t), void *ctx, int64_t n) {
+    kpar p = { run, ctx, n, 0, 0, 0 };
+    int64_t nt = 1;
+#ifndef __wasi__
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    nt = cpus < 1 ? 1 : cpus > 64 ? 64 : cpus;
+    if (nt > (n + 63) / 64) nt = (n + 63) / 64;
+#endif
+    if (nt <= 1) { k_par_chunk(&p); return; }
+#ifndef __wasi__
+    size_t left = TENAXO_MEM_LIMIT > k_mem_used ? TENAXO_MEM_LIMIT - k_mem_used : 0;
+    p.budget = left / (size_t)(nt + 1);
+    pthread_t th[64]; pthread_attr_t at; int64_t made = 0;
+    pthread_attr_init(&at);
+    p.stack = k_stack_size > ((size_t)8 << 20) ? k_stack_size : ((size_t)8 << 20);
+    pthread_attr_setstacksize(&at, p.stack);
+    for (int64_t t = 0; t < nt - 1; t++) { if (pthread_create(&th[made], &at, k_par_worker, &p) == 0) made++; }
+    pthread_attr_destroy(&at);
+    size_t mine = k_mem_used;                     /* el hilo principal trabaja también, con su parte */
+    k_mem_used = TENAXO_MEM_LIMIT - p.budget > mine ? TENAXO_MEM_LIMIT - p.budget : mine;
+    k_par_chunk(&p);
+    k_mem_used = mine;
+    for (int64_t t = 0; t < made; t++) pthread_join(th[t], NULL);
+#endif
+}
+"""
+# (v0.5) extern fn: conversiones entre los valores de Tenaxo y los de C (solo en programas con extern fn)
+PRELUDE_FFI = r"""
+#define K_FFI 1
+static char *k_ffi_cstr(ktext t) {
+    if (t.n > 0 && memchr(t.p, 0, (size_t)t.n)) k_panic(0, "extern fn: el texto contiene un byte nulo (C no lo puede recibir)");
+    char *s = malloc((size_t)t.n + 1);
+    if (!s) k_panic(0, "memoria agotada");
+    if (t.n) memcpy(s, t.p, (size_t)t.n);
+    s[t.n] = 0;
+    return s;
+}
+static ktext k_ffi_text(const char *r, const char *fn) {
+    char m[160];
+    if (!r) { snprintf(m, sizeof m, "extern fn %s: devolvió NULL", fn); k_panic(0, m); }
+    size_t n = strnlen(r, (size_t)1 << 30);
+    if (n >= ((size_t)1 << 30) || !k_utf8_valid((const unsigned char *)r, (int64_t)n)) {
+        snprintf(m, sizeof m, "extern fn %s: devolvió un texto que no es UTF-8 válido", fn); k_panic(0, m);
+    }
+    return k_copy((const unsigned char *)r, (int64_t)n);
+}
+static kdec k_ffi_dec(double r, const char *fn) {
+    char m[160];
+    if (!(r == r) || r > 1.7e26 || r < -1.7e26) { snprintf(m, sizeof m, "extern fn %s: devolvió un número que no cabe en Dec", fn); k_panic(0, m); }
+    double x = r * 1e12;
+    return (kdec)(x < 0 ? x - 0.5 : x + 0.5);
+}
+"""
 PRELUDE_PARSE = r"""
 static M_Int_E k_byte_at(ktext t, int64_t i) {
     if (i < 0 || i >= t.n) return (M_Int_E){ .has = false };

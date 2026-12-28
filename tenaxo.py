@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I -S
-"""Tenaxo v0.4.0 (H1-H8, v0.4) - compilador de Tenaxo a C (binario nativo endurecido).
+"""Tenaxo v0.5.0 (H1-H8, v0.4, v0.5) - compilador de Tenaxo a C (binario nativo endurecido).
 
 Uso:
   tenaxo.py run   archivo.tnax [--allow CAP]... [-- ARG...]   compila y ejecuta (CAP: read, write, stderr, args, clock,
@@ -13,8 +13,10 @@ Uso:
 Opciones: --sanitize (ASan+UBSan, para pruebas), --mem-limit=MB (16..1024, por defecto 1024; solo run, build y test),
           --debug (con run, build y test: muestra la salida de gcc si falla el C generado y los avisos de gcc que no son error), --json (todos los subcomandos),
           --fast (run, build y test: compila sin optimizar, para ir más rápido mientras se desarrolla),
-          --wasm (build: WebAssembly WASI con clang, p. ej. node, wasmtime o el navegador; sin `use io` todavía)
-Entorno: TENAXO_CC=gcc|clang (compilador de C; gcc por defecto), TENAXO_NO_CACHE=1 (no usar la caché de binarios de ~/.cache/tenaxo)
+          --wasm (build: WebAssembly WASI con clang, p. ej. node, wasmtime o el navegador; sin `use io` todavía),
+          --lang=en|es (idioma de los mensajes; por defecto TENAXO_LANG o, si no, el locale: español con es_*, inglés con los demás)
+Entorno: TENAXO_CC=gcc|clang (compilador de C; gcc por defecto), TENAXO_NO_CACHE=1 (no usar la caché de binarios de ~/.cache/tenaxo),
+          TENAXO_LANG=en|es
 Códigos de salida: 0 bien; 1 error de compilación o test fallido; 2 uso incorrecto; 3 fallo interno de Tenaxo; 69 falta algo en el equipo (K903: gcc,
           carpeta temporal); 70 error de ejecución; 74 no se pudo escribir la salida; 75 programa muerto por una señal; 128+N señal N a tenaxo.py. SPEC §6.
 """
@@ -57,9 +59,85 @@ def _std_only():
 if __name__ == "__main__":      # antes de la primera importación que no es interna del intérprete
     _std_only()
 
+# ----8<---- (v0.5) tools/bundle.py: lo que sigue va dentro de _TENAXO_SRC (ver _boot) ----8<----
+
+
+def _boot(g):
+    """(v0.5) Arranque rápido. Python no guarda compilado el archivo que se ejecuta (`python3 tenaxo.py`): sin esto, cada orden
+    compila otra vez las ~9.000 líneas del compilador (~90 ms, más que todo lo demás de un `check`). El código va en _TENAXO_SRC (un
+    solo literal: leerlo no cuesta casi nada) y su compilación se guarda en ~/.cache/tenaxo-py/ (o $XDG_CACHE_HOME), con la misma
+    regla que la caché de binarios: carpeta del usuario 0700, archivo regular suyo que nadie más puede escribir. La clave es el
+    sha256 del código, la versión de Python y la ruta de tenaxo.py: otro tenaxo.py u otro Python no la reutilizan. Sin caché
+    (TENAXO_NO_PYCACHE=1, sin HOME, carpeta ajena) se compila como siempre. Las líneas de una traza son las de este archivo."""
+    import marshal, os as _os
+    src, code, path, d = _TENAXO_SRC, None, None, None
+    env = _os.environ
+    if not env.get("TENAXO_NO_PYCACHE"):
+        base = env.get("XDG_CACHE_HOME") or ""
+        if not _os.path.isabs(base):
+            home = env.get("HOME") or ""
+            base = _os.path.join(home, ".cache") if _os.path.isabs(home) else ""
+        if base:
+            import hashlib, importlib.util, stat
+            h = hashlib.sha256()
+            for part in ("1", sys.version, importlib.util.MAGIC_NUMBER.hex(), _os.path.realpath(__file__), str(_TENAXO_LINE)):
+                h.update(part.encode("utf-8", "surrogateescape") + b"\0")
+            h.update(src.encode("utf-8", "surrogateescape"))
+            d = _os.path.join(base, "tenaxo-py")
+            path = _os.path.join(d, h.hexdigest())
+            try:
+                fd = _os.open(path, _os.O_RDONLY | _os.O_NOFOLLOW | _os.O_CLOEXEC)
+                try:
+                    st, dst = _os.fstat(fd), _os.lstat(d)
+                    if (stat.S_ISREG(st.st_mode) and st.st_uid == _os.geteuid() and not st.st_mode & 0o022 and stat.S_ISDIR(dst.st_mode)
+                            and dst.st_uid == _os.geteuid() and not dst.st_mode & 0o077):
+                        data = b""
+                        while len(data) < st.st_size:
+                            b = _os.read(fd, st.st_size - len(data))
+                            if not b:
+                                break
+                            data += b
+                        code = marshal.loads(data)
+                finally:
+                    _os.close(fd)
+            except (OSError, ValueError, EOFError, TypeError):
+                code = None
+    if code is None:
+        code = compile("\n" * (_TENAXO_LINE - 2) + src, __file__, "exec", dont_inherit=True)
+        if path:
+            tmp = None
+            try:
+                import stat
+                _os.makedirs(d, mode=0o700, exist_ok=True)
+                dst = _os.lstat(d)
+                if stat.S_ISDIR(dst.st_mode) and dst.st_uid == _os.geteuid() and not dst.st_mode & 0o077:
+                    tmp = _os.path.join(d, ".w.%d.%s" % (_os.getpid(), _os.urandom(6).hex()))
+                    fd = _os.open(tmp, _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL | _os.O_NOFOLLOW | _os.O_CLOEXEC, 0o600)
+                    try:
+                        data = marshal.dumps(code)
+                        while data:
+                            data = data[_os.write(fd, data):]
+                    finally:
+                        _os.close(fd)
+                    _os.replace(tmp, path)
+                    tmp = None
+                    old = sorted((e.stat(follow_symlinks=False).st_mtime, e.path) for e in _os.scandir(d)
+                                 if e.is_file(follow_symlinks=False) and not e.name.startswith("."))
+                    for _, p_ in old[:-16]:     # se guardan las 16 más recientes (varias versiones de tenaxo.py a la vez)
+                        if p_ != path:
+                            _os.unlink(p_)
+            except OSError:
+                if tmp:
+                    try:
+                        _os.unlink(tmp)
+                    except OSError:
+                        pass
+    exec(code, g)
+
+_TENAXO_SRC = r'''
 import json, os, re, subprocess, tempfile
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 DEC_SCALE = 10 ** 12
 DEC_DIGITS = 12
 INT_MAX = 2 ** 63 - 1
@@ -397,6 +475,8 @@ class Parser:
         # cada `fn` se salta contando llaves. De él sale la tabla de símbolos del módulo (SymTable); no hay otro escáner.
         self.skel = skeleton
         self.own = ctx.own if (ctx is not None and not skeleton) else {}   # nombre escrito -> nombre interno
+        self.own_types = ctx.types if (ctx is not None and not skeleton) else frozenset()
+        self.tparams_now = frozenset()      # #2: parámetros de tipo de la función que se analiza (no se renombran)
         self.aliases = ctx.aliases if (ctx is not None and not skeleton) else {}   # alias de import -> Module
         if self.fmt and not skeleton:
             self.aliases = dict.fromkeys(fmt_aliases)
@@ -504,7 +584,7 @@ class Parser:
         elif tok.val in PRIMS:
             t = tok.val
         else:
-            t = ("Struct", self.own.get(tok.val, tok.val), tok)
+            t = ("Struct", tok.val if tok.val in self.tparams_now else self.own.get(tok.val, tok.val), tok)
         self.leave()
         return t
 
@@ -594,6 +674,12 @@ class Parser:
                 if pub:
                     raise TenaxoError("K002", "`pub` no va delante de `import`", self.peek().line, self.peek().col)
                 it = self.import_decl()
+            elif self.peek().kind == "name" and self.peek().val == "extern" and self.peek(1).kind == "kw" and self.peek(1).val == "fn":
+                if pub:
+                    raise TenaxoError("K002", "`pub` no va delante de `extern fn`", self.peek().line, self.peek().col,
+                                      "una extern fn solo se usa en su módulo: envuélvela en una pub fn")
+                self.next()
+                it = self.function(extern=True)
             elif self.peek().kind == "name" and self.peek().val == "test" and self.peek(1).kind == "kw" and self.peek(1).val == "fn":
                 if pub:
                     raise TenaxoError("K002", "`pub` no va delante de `test fn`", self.peek().line, self.peek().col)
@@ -688,10 +774,10 @@ class Parser:
         cb = self.expect("}")
         return {"k": "struct", "name": self.own.get(n.val, n.val), "fields": fields, "tok": start, "plain": n.val, "ntok": n, "cl": cb.line}
 
-    def function(self):
+    def function(self, extern=False):
         pure = False
         start = self.peek()
-        if self.at("pure"):
+        if self.at("pure") and not extern:
             self.next()
             pure = True
         self.expect("fn", "en el nivel superior solo hay 'fn', 'struct' y 'enum'")
@@ -704,28 +790,42 @@ class Parser:
                 if not (1 <= len(tp.val) <= 3 and all("A" <= c <= "Z" for c in tp.val)):
                     raise TenaxoError("K071", f"parámetro de tipo '{tp.val}' no válido (de 1 a 3 letras mayúsculas A-Z)",
                                     tp.line, tp.col, "usa una mayúscula corta: fn id[T](x: T) -> T")
-                if tp.val in self.own or tp.val in self.aliases:
+                if tp.val in self.own_types or tp.val in self.aliases or tp.val in (t_.val for t_ in tparams):
                     raise TenaxoError("K071", f"parámetro de tipo '{tp.val}' repetido o ya es un tipo", tp.line, tp.col)
                 tparams.append(tp)
                 if not self.at(","):
                     break
                 self.next()
             self.expect("]")
-        self.expect("(")
-        params = []
-        while not self.at(")"):
-            p = self.varname("un parámetro")
-            self.expect(":", f"indica el tipo: {p.val}: Int")
-            params.append((p.val, self.typ(), p))
-            if not self.at(")"):
-                self.expect(",")
-        self.expect(")")
-        ret = None
-        if self.at("->"):
-            self.next()
-            ret = self.typ()
-        return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": pure,
-                "tparams": tparams, "body": self.skip_block() if self.skel else self.block(), "tok": name, "plain": name.val}
+        saved_tp, self.tparams_now = self.tparams_now, frozenset(t_.val for t_ in tparams)
+        try:
+            self.expect("(")
+            params = []
+            while not self.at(")"):
+                p = self.varname("un parámetro")
+                self.expect(":", f"indica el tipo: {p.val}: Int")
+                params.append((p.val, self.typ(), p))
+                if not self.at(")"):
+                    self.expect(",")
+            self.expect(")")
+            ret = None
+            if self.at("->"):
+                self.next()
+                ret = self.typ()
+            if extern:
+                # (v0.5) extern fn nombre(params) -> R: una función de C (sin cuerpo; ver Gen.gen_extern y SPEC §5e)
+                if tparams:
+                    raise TenaxoError("K098", "una extern fn no puede ser genérica", tparams[0].line, tparams[0].col)
+                if self.peek().kind not in ("nl", "eof"):
+                    t = self.peek()
+                    raise TenaxoError("K098", "una extern fn no tiene cuerpo: termina tras su firma", t.line, t.col,
+                                      "forma: extern fn sqrt(x: Dec) -> Dec")
+                return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": False,
+                        "tparams": [], "body": [], "extern": True, "tok": name, "plain": name.val}
+            return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": pure,
+                    "tparams": tparams, "body": self.skip_block() if self.skel else self.block(), "tok": name, "plain": name.val}
+        finally:
+            self.tparams_now = saved_tp
 
     def test_decl(self):
         """`test fn nombre() { ... }` (H8): `test` es contextual (solo vale delante de `fn` en el nivel superior). Un test no recibe
@@ -1182,6 +1282,8 @@ IMPURE_BUILTINS = {"print", "read_line"}
 BUILTINS = {"print", "read_line", "text", "dec", "int", "len", "get", "push", "set", "parse_int",
             "parse_dec", "round", "Some", "Ok", "Err",
             "put", "remove", "has", "keys", "values", "map", "filter", "fold", "sort", "sort_by", "byte_at", "char_len",
+            # v0.5: map en paralelo (varios hilos) para funciones puras sobre Int/Dec/Bool
+            "par_map",
             # v0.4: el carácter de un punto de código (para decodificar \uXXXX, p. ej. en std/json.tnax)
             "from_code",
             # H5b: biblioteca de texto (puras)
@@ -1678,7 +1780,8 @@ class Gen:
     Cada subexpresión con trabajo se guarda en un temporal en su propia línea de C, en orden de
     izquierda a derecha: el orden de evaluación es el del código Tenaxo y el C no anida expresiones."""
 
-    def __init__(self, items, files=None, test_mode=None):
+    def __init__(self, items, files=None, test_mode=None, line_files=None):
+        self.line_files = line_files     # (v0.5) --debug-info: ruta de cada archivo (índice del módulo) para las directivas #line
         self.test_mode = test_mode      # (H8) None: sin tests; "check": se comprueban los `test fn`; "run": además se genera el ejecutor de tests
         self.tests = [it for it in items if it["k"] == "test"] if test_mode else []
         items = [it for it in items if it["k"] != "test"]
@@ -1688,7 +1791,8 @@ class Gen:
         self.mangle_memo = {}
         self.reach_memo, self.reach_order = {}, [0]
         self.tmp = 0
-        self.uses_io = self.uses_parse = self.uses_from_code = False
+        self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = self.uses_threads = False
+        self.lambda_caps = {}           # (v0.5) id(nodo lambda) -> lo que captura (par_map lo mira)
         self.upd = None                 # x = push(x, ...) en curso: [id del nodo x, variable C, ¿ya hecha?]; ver own_update
         self.live = Liveness()          # análisis de último uso (cesión de List/Map)
         self.tail_node = None           # id de la llamada en 'return f(...)' (llamada de cola)
@@ -2658,6 +2762,13 @@ class Gen:
                 if all(self.unify(pt, x, sub) for (_, pt, _), x in zip(f["params"], w[1])):
                     return ("Fn", w[1], subst(f["ret"], sub), w[3])
         elif (k, w[0]) in (("list", "List"), ("map", "Map")) or (k == "call" and (e["name"], w[0]) in (("Some", "Maybe"), ("Ok", "Result"))):
+            if k == "map" and e["pairs"] and has_var(w[1], True):
+                # #2: la clave de un literal de Map con valores sin tipo propio ({"a": []}) dice K aunque los valores no
+                # digan V (solo literales: sin evaluar nada dos veces)
+                kk = e["pairs"][0][0]["k"]
+                kt = "Int" if kk == "int" else "Text" if kk in ("str", "interp") else None
+                if kt and all(p_[0]["k"] in (("int",) if kt == "Int" else ("str", "interp")) for p_ in e["pairs"]):
+                    w = ("Map", kt, w[2])
             v = w[-1]
             for x in e["items"] if k == "list" else e["args"] if k == "call" else [y for _, y in e["pairs"]]:
                 v = self.fill(x, v)
@@ -2730,7 +2841,9 @@ class Gen:
 
         def key(i):
             keys.append(self.ex(pairs[i][0], kw))
-            if keys[i][1] not in ("Int", "Text"):
+            kt_ = keys[i][1]
+            if kt_ not in ("Int", "Text") and not (isinstance(kt_, tuple) and kt_[0] == "Var"):
+                # #2: una clave de tipo T (opaco) vale como en put(m, k, v); al instanciar, T es ya Int, Text u otro (K080)
                 self.err("K080", f"la clave de un Map debe ser Int o Text, no {tstr(keys[i][1])}", pairs[i][0]["tok"])
         vals = self.siblings([v for _, v in pairs], vw, key)
         for (ke, ve), (_, kt), (_, vt) in zip(pairs, keys, vals):
@@ -2940,6 +3053,7 @@ class Gen:
             self.emit("__builtin_unreachable();")
         self.out.append("}")
         caps = lam["caps"]
+        self.lambda_caps[id(e)] = caps  # (v0.5) par_map mira lo que captura la lambda
         if caps:
             self.out.insert(1, f"    struct kenv_{N} *k_env = (struct kenv_{N} *)k_env_o;")
         body = "\n".join(self.out)
@@ -3178,6 +3292,8 @@ class Gen:
             return self.own_or_copy(args[0], c, t, f"{m}_put%s({c}, {kc}, {vc})", post)
         if n in ("map", "filter", "fold", "sort", "sort_by"):
             return self.hof(n, args, tok, L, arity)
+        if n == "par_map":
+            return self.par_map(args, tok, L, arity)
         if n in ("get", "push", "set"):
             arity({"get": 2, "push": 2, "set": 3}[n])
             c, t = (self.read_ex if n == "get" else self.ex)(args[0])
@@ -3428,7 +3544,29 @@ class Gen:
                     fin.append(c)
             for z in post:
                 self.emit("    " + z)
-            self.emit(f"    return {cname}({', '.join(fin)});")
+            # (#10) solo si ningún argumento es un valor prestado con referencias (Text, Maybe/Result de algo con referencias…):
+            # ese se suelta en el cleanup del cuerpo, que ahora va ANTES de la llamada. Con uno así, el C de siempre (la llamada
+            # dentro del cuerpo: no es de cola, como documenta SPEC §4).
+            borrowed = any(not owned_type(pt) and self.managed(pt) for pt in ptypes)
+            if "tails" in self.fn and not self.dry and not borrowed:
+                # #10: la llamada se hace FUERA del bloque del cuerpo. Los argumentos van a variables simples
+                # declaradas al principio de la función (sin cleanup) y 'goto' sale del bloque: gcc y clang
+                # ejecutan ahí el cleanup de todos los locales, y tras la etiqueta no queda ninguno en ámbito,
+                # así que 'return g(...)' es una llamada de cola real con gcc 11-16 y clang (recursión mutua
+                # profunda sin crecer la pila). Sin cleanup pendiente el resultado es el mismo C de antes.
+                k = len(self.fn["tails"])
+                vs = []
+                for j, (c, pt) in enumerate(zip(fin, ptypes)):
+                    v = f"kt{k}_{j}"
+                    self.fn["tail_decls"].append(f"    {self.ctype(pt)} {v};")
+                    self.emit(f"    {v} = {c};")
+                    vs.append(v)
+                self.emit(f"    goto k_tail{k};")
+                same = (self.ctype(ret) == self.ctype(self.fn["ret"]) and len(ptypes) == len(self.fn["params"])
+                        and all(self.ctype(a) == self.ctype(b) for a, (_, b, _) in zip(ptypes, self.fn["params"])))
+                self.fn["tails"].append(f"  k_tail{k}: ; {'K_MUSTTAIL ' if same else ''}return {cname}({', '.join(vs)});")
+            else:
+                self.emit(f"    return {cname}({', '.join(fin)});")
             self.emit("}")
             return TAIL, ret
         callc = f"{cname}({', '.join(atoms)})"
@@ -3497,6 +3635,52 @@ class Gen:
         if n == "fold":
             (ic,), post = self.take([(args[1], init[0], rt)])       # el acumulador entra con su referencia y fold es su dueño
             return self.make(rt, f"{name}({c}, {ic}, {fc})", post), rt
+        return self.temp(rt, f"{name}({c}, {fc})", own=True), rt
+
+    def par_map(self, args, tok, L, arity):
+        """(v0.5) par_map(xs, f): lo mismo que map(xs, f), repartido entre los núcleos. Para que los hilos no compartan nada que
+        cambie (los contadores de referencias no son atómicos), los elementos y lo que devuelve f son Int, Dec o Bool, f es pura y,
+        si es una lambda, solo captura valores Int, Dec o Bool. Así cada hilo solo lee la lista y escribe su casilla del resultado."""
+        arity(2)
+        c, t = self.ex(args[0])
+        SC = ("Int", "Dec", "Bool")
+        if not (isinstance(t, tuple) and t[0] == "List"):
+            self.err("K042", f"par_map() trabaja con listas, no {tstr(t)}", tok)
+        A = t[1]
+        if A not in SC:
+            self.err("K099", f"par_map() reparte listas de Int, Dec o Bool, no {tstr(t)}", tok,
+                     "para otros tipos usa map(); par_map no comparte valores con referencias entre hilos")
+        fa = args[1]
+        fc, ft = self.ex(fa, ("Fn", (A,), None, True))
+        if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1 and assignable(ft, ("Fn", (A,), ft[2], True))):
+            self.err("K046", f"par_map(): la función debe ser pure fn({tstr(A)}) -> Int, Dec o Bool, no {tstr(ft)}", fa["tok"])
+        if not ft[3]:
+            self.err("K099", "par_map() necesita una función pure (se ejecuta en varios hilos a la vez)", fa["tok"],
+                     "marca la función o la lambda como pure fn")
+        if ft[2] not in SC:
+            self.err("K099", f"par_map(): la función debe devolver Int, Dec o Bool, no {tstr(ft[2])}", fa["tok"])
+        if fa["k"] == "lambda":
+            bad = [n_ for n_, cp in self.lambda_caps.get(id(fa), {}).items() if cp["type"] not in SC]
+            if bad:
+                self.err("K099", f"par_map(): la lambda captura '{bad[0]}', que no es Int, Dec ni Bool", fa["tok"],
+                         "pasa a par_map una lambda que solo use sus parámetros y valores Int, Dec o Bool de fuera")
+        elif not (fa["k"] == "var" and fa["name"] in self.fns and not self.exists(fa["name"])):
+            self.err("K099", "par_map() necesita una lambda o el nombre de una función (no una variable de tipo función)", fa["tok"])
+        self.uses_threads = True
+        lm, fm = self.ctype(t), self.ctype(ft)
+        rt = ("List", ft[2])
+        rm = self.ctype(rt)
+        name = f"k_par_map_{lm}_{fm}"
+
+        def code():
+            return f"""struct {name}_c {{ {lm} xs; {fm} f; {rm} r; }};
+static void {name}_one(void *ctx, int64_t i) {{ struct {name}_c *c = (struct {name}_c *)ctx; c->r.b->data[k_sz(i)] = c->f.fn(c->f.env, c->xs.b->data[k_sz(i)]); }}
+static {rm} {name}({lm} xs, {fm} f) {{
+    struct {name}_c c = {{ xs, f, {rm}_grow(({rm}){{0}}, xs.len) }};
+    if (xs.len) {{ k_par_run({name}_one, &c, xs.len); c.r.b->used = xs.len; c.r.len = xs.len; }}
+    return c.r;
+}}"""
+        self.add_extra(name, code)
         return self.temp(rt, f"{name}({c}, {fc})", own=True), rt
 
     def add_extra(self, name, mk):
@@ -3661,6 +3845,10 @@ class Gen:
 
     def stmt(self, s):
         k, tok = s["k"], s["tok"]
+        if self.line_files and not self.dry:
+            # (v0.5) --debug-info: cada instrucción lleva su línea del .tnax; gdb/lldb paran y avanzan en el código Tenaxo
+            f_ = self.line_files[tok.line >> 24] if (tok.line >> 24) < len(self.line_files) else self.line_files[0]
+            self.out.append(f"#line {tok.line & 0xFFFFFF} {c_lit(f_)}")
         if k == "let":
             want = self.ty(s["type"]) if s["type"] is not None else None
             mark = self.stmt_open()
@@ -4266,14 +4454,61 @@ class Gen:
         self.check_sites()
 
     # ----- generación final
+    def gen_extern(self, f, cname):
+        """(v0.5) extern fn: una función de C llamada con la ABI de C. El símbolo es el nombre escrito; el prototipo se declara con
+        otro identificador (k_x_<nombre>, ligado al símbolo con __asm__) para no chocar con las cabeceras que ya incluye el C.
+        Int <-> int64_t, Bool <-> int, Dec <-> double (redondeo al 12.º decimal; NaN/infinito/fuera de rango: error 70),
+        Text -> const char * (copia terminada en NUL, liberada tras la llamada; un byte nulo dentro: error 70) y
+        const char * -> Text (se copia; NULL o no UTF-8: error 70; el puntero no se libera)."""
+        tok, name = f["tok"], f.get("plain", f["name"])
+        CT = {"Int": "int64_t", "Bool": "int", "Dec": "double", "Text": "const char *"}
+        for pn, pt, ptok in f["params"]:
+            if pt not in CT:
+                self.err("K098", f"una extern fn solo recibe Int, Bool, Dec o Text (el parámetro '{pn}' es {tstr(pt)})", ptok)
+        if f["ret"] is not None and f["ret"] not in CT:
+            self.err("K098", f"una extern fn solo devuelve Int, Bool, Dec o Text, no {tstr(f['ret'])}", tok)
+        if re.match(r"(k|kt|kb|f|fl|fa|fi\d*|ft\d*|[A-Z]\w*)_|main$|f[it]\d", name):
+            self.err("K098", f"'{name}' no puede ser el nombre de una extern fn (es de los que usa el C que genera Tenaxo)", tok)
+        self.uses_ffi = True
+        rc = "void" if f["ret"] is None else self.ctype(f["ret"])
+        ps = [(n, t) for n, t, _ in f["params"]]
+        sig = f"static {rc} {cname}(" + (", ".join(f"{self.ctype(t)} v_{n}" for n, t in ps) or "void") + ")"
+        proto = (f"extern {'void' if f['ret'] is None else CT[f['ret']]} k_x_{name}(" + (", ".join(CT[t] for _, t in ps) or "void")
+                 + f") __asm__({c_lit(name)});")
+        body, args, frees = [proto, sig + " {"], [], []
+        for n, t in ps:
+            if t == "Text":
+                body.append(f"    char *a_{n} = k_ffi_cstr(v_{n});")
+                args.append(f"a_{n}")
+                frees.append(f"free(a_{n});")
+            elif t == "Dec":
+                args.append(f"((double)(v_{n}) / 1e12)")
+            elif t == "Bool":
+                args.append(f"(v_{n} ? 1 : 0)")
+            else:
+                args.append(f"v_{n}")
+        call = f"k_x_{name}({', '.join(args)})"
+        if f["ret"] is None:
+            body.append(f"    {call};")
+            body += ["    " + x for x in frees]
+        else:
+            body.append(f"    {CT[f['ret']]} r = {call};")
+            body += ["    " + x for x in frees]
+            conv = {"Int": "r", "Bool": "r != 0", "Dec": f"k_ffi_dec(r, {c_lit(name)})", "Text": f"k_ffi_text(r, {c_lit(name)})"}
+            body.append(f"    return {conv[f['ret']]};")
+        body.append("}")
+        return sig + ";", "\n".join(body)
+
     def gen_fn(self, f, sub, cname):
+        if f.get("extern"):
+            return self.gen_extern(f, cname)
         self.sub, self.tvars = sub, f["tvars"]
         params = [(n, subst(t, sub), tk) for n, t, tk in f["params"]]
         ret = subst(f["ret"], sub)
         rc = "void" if ret is None else self.ctype(ret)
         sig = f"static {rc} {cname}(" + (", ".join(f"{self.ctype(t)} {self.pname(n, t)}" for n, t, _ in params) or "void") + ")"
         self.fn = {"name": f["name"], "pure": f["pure"], "ret": ret, "cname": cname, "params": params,
-                   "selftail": False}
+                   "selftail": False, "tails": [], "tail_decls": []}
         self.out, self.scopes, self.ind, self.lam = [sig + " {"], [{}], 1, None
         for n, t, ptok in params:
             if n in RESERVED or (self.io and n in IO_FNS):
@@ -4301,6 +4536,12 @@ class Gen:
                    for n, t, _ in params if self.managed(t) and not owned_type(t)]
             self.out[1:1] = pre + ["  k_top: ;", "    {"]
             self.out.append("    }")
+        if self.fn["tails"]:
+            # #10: el cuerpo entero (también el prólogo y los k_hold_*) en un bloque; las llamadas de cola a
+            # otras funciones saltan a su etiqueta, fuera del bloque, después del cleanup
+            self.out[1:1] = self.fn["tail_decls"] + ["    {"]
+            self.out.append("    }")
+            self.out.extend(self.fn["tails"])
         self.out.append("}")
         return sig + ";", "\n".join(self.out)
 
@@ -4352,7 +4593,8 @@ class Gen:
         for e in self.enums.values():
             self.need(("Enum", e["name"]))
         extra = (PRELUDE_IO if self.uses_io else "") + (PRELUDE_PARSE if self.uses_parse else "") + (
-            PRELUDE_FROM_CODE if self.uses_from_code else "") + self.text_prelude()
+            PRELUDE_FROM_CODE if self.uses_from_code else "") + (PRELUDE_FFI if self.uses_ffi else "") + (
+            PRELUDE_THREADS if self.uses_threads else "") + self.text_prelude()
         tdefs = self.type_defs()
         if self.test_fns:
             extra += PRELUDE_TEST
@@ -4377,7 +4619,7 @@ class Gen:
         # el nombre del archivo principal NUNCA pasa al C (la entrada 0 nunca se imprime: k_panic solo nombra módulos con índice > 0);
         # las rutas de los módulos son claves K026 y aun así van por el escapador único (c_name_lit -> c_lit si no son del alfabeto seguro)
         modfiles = ("#define K_MODFILES " + ", ".join(c_name_lit(f if i else "") for i, f in enumerate(self.files)) + "\n") if self.files else ""
-        return (modfiles + (PRELUDE_TESTRUN if self.test_mode == "run" else PRELUDE) + tdefs + extra + "\n" + "\n".join(self.env_defs) + "\n" + "\n".join(protos)
+        return (modfiles + ("#define K_THREADS 1\n" if self.uses_threads else "") + (PRELUDE_TESTRUN if self.test_mode == "run" else PRELUDE) + tdefs + extra + "\n" + "\n".join(self.env_defs) + "\n" + "\n".join(protos)
                 + "\n" + "\n\n".join(self.extra.values()) + "\n\n" + "\n\n".join(bodies) + main_c)
 
     def text_prelude(self):
@@ -4809,10 +5051,28 @@ typedef struct { const unsigned char *p; int64_t n; ktbuf *b; } ktext;
    Cada objeto del montón empieza por kobj. La liberación es iterativa (lista de muertos), sin recursión:
    una lista enlazada de 10 millones de nodos se libera sin agotar la pila. */
 typedef struct kobj { int64_t rc; size_t bytes; void (*drop)(struct kobj *); struct kobj *next; } kobj;
-static size_t k_mem_used = 0;     /* bytes vivos (estimación con K_OVERHEAD por objeto) */
-static int64_t k_live = 0;        /* objetos vivos */
+/* (v0.5) par_map: un programa que lo usa se compila con K_THREADS y cada hilo tiene su propia contabilidad de memoria, su
+   lista de objetos por liberar, su búfer de texto y su pila (K_TLS); sin par_map, K_TLS no es nada y el binario es el de siempre */
+#ifdef K_THREADS
+#define K_TLS _Thread_local
+#else
+#define K_TLS
+#endif
+static K_TLS size_t k_mem_used = 0;     /* bytes vivos (estimación con K_OVERHEAD por objeto) */
+static K_TLS int64_t k_live = 0;        /* objetos vivos */
 #define K_OVERHEAD ((size_t)32)
 #define KCLEAN(f) __attribute__((cleanup(f)))
+/* #10: llamada de cola entre dos funciones con la misma firma C (fuera de todo cleanup). Con clang es obligatoria: sin
+   ella, LLVM no la hace porque los locales con cleanup dan su dirección. gcc la hace solo con -O2 (su musttail falla
+   con ASan): la decide su optimizador */
+#if defined(__clang__) && defined(__has_attribute) && (!defined(__wasi__) || defined(__wasm_tail_call__))
+#if __has_attribute(musttail)
+#define K_MUSTTAIL __attribute__((musttail))
+#endif
+#endif
+#ifndef K_MUSTTAIL
+#define K_MUSTTAIL
+#endif
 static void k_write_all(int fd, const char *s, size_t n) { while (n) { ssize_t w = write(fd, s, n); if (w <= 0) return; s += w; n -= (size_t)w; } }
 /* ---------- salida estándar: búfer propio (v0.3 H5/H6, arreglo m1) ----------
    print escribe en k_obuf (estático, nunca se libera ni se mueve) y se vacía con write(). k_obuf_n solo crece
@@ -4840,6 +5100,10 @@ static void k_flush_signal(void) {
 static const char *const k_modfiles[] = { K_MODFILES };
 #endif
 __attribute__((noreturn)) static void k_panic(int line, const char *m) {
+#ifdef K_THREADS
+    static int k_pan_once = 0;
+    if (__atomic_exchange_n(&k_pan_once, 1, __ATOMIC_SEQ_CST)) { for (;;) pause(); }   /* otro hilo ya está informando */
+#endif
     if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", 36); }
     char b[512];
 #ifdef K_MODFILES
@@ -4873,8 +5137,8 @@ static inline uint64_t k_rotl(uint64_t x, int b) { return (x << b) | (x >> (64 -
 static uint64_t k_mix64(uint64_t z) {
     z += 0x9e3779b97f4a7c15ULL; z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL; z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL; return z ^ (z >> 31);
 }
-static kobj *k_dead = NULL;
-static bool k_draining = false;
+static K_TLS kobj *k_dead = NULL;
+static K_TLS bool k_draining = false;
 static inline void k_inc(kobj *o) { o->rc++; }
 static void k_dec(kobj *o) {
     if (--o->rc > 0) return;
@@ -4892,8 +5156,8 @@ static void k_dec(kobj *o) {
 
 /* ---------- señales y arranque ---------- */
 static void k_out_free(void);
-static char *k_stack_top;
-static size_t k_stack_size;
+static K_TLS char *k_stack_top;
+static K_TLS size_t k_stack_size;
 #ifndef __wasi__
 static void k_segv(int sig, siginfo_t *si, void *ctx) {
     (void)sig; (void)ctx;
@@ -5143,7 +5407,7 @@ static void kb_put(kbuf *b, const unsigned char *s, int64_t n) {
     }
     memcpy(b->p + k_sz(b->n), s, k_sz(n)); b->n = need;
 }
-static kbuf k_out = { NULL, 0, 0, 1 };
+static K_TLS kbuf k_out = { NULL, 0, 0, 1 };
 static void k_out_free(void) { free(k_out.p); k_out.p = NULL; }
 static void kb_lit(kbuf *b, const char *s) { kb_put(b, (const unsigned char *)s, (int64_t)strlen(s)); }
 static void kb_text(kbuf *b, ktext t) { kb_put(b, t.p, t.n); }
@@ -5849,6 +6113,93 @@ static M_Text_E k_from_code(int64_t cp) {
 }
 """
 
+# (v0.5) par_map: reparto de una lista entre hilos (solo en programas que lo usan; con --wasm, en un solo hilo). Cada hilo
+# tiene su pila (la del límite del proceso, como el principal), su pila de señales para informar de un desbordamiento y una
+# parte del límite de memoria que queda: entre todos nunca pasan del límite de Tenaxo.
+PRELUDE_THREADS = r"""
+#ifndef __wasi__
+#include <pthread.h>
+#endif
+typedef struct { void (*run)(void *ctx, int64_t i); void *ctx; int64_t n; int64_t next; size_t budget, stack; } kpar;
+static void k_par_chunk(kpar *p) {
+    for (;;) {
+        int64_t i = __atomic_fetch_add(&p->next, 64, __ATOMIC_RELAXED);
+        if (i >= p->n) return;
+        int64_t e = p->n - i < 64 ? p->n : i + 64;
+        for (; i < e; i++) p->run(p->ctx, i);
+    }
+}
+#ifndef __wasi__
+static void *k_par_worker(void *arg) {
+    kpar *p = (kpar *)arg;
+    char here; k_stack_top = &here;
+    k_stack_size = p->stack;
+    k_mem_used = TENAXO_MEM_LIMIT - p->budget;      /* este hilo solo puede usar su parte */
+#ifndef TENAXO_NO_SIGNALS
+    stack_t ss = { .ss_sp = malloc(1 << 16), .ss_size = 1 << 16, .ss_flags = 0 };
+    if (ss.ss_sp) sigaltstack(&ss, NULL);
+#endif
+    k_par_chunk(p);
+    free(k_out.p); k_out.p = NULL;
+#ifndef TENAXO_NO_SIGNALS
+    if (ss.ss_sp) { stack_t off = { .ss_flags = SS_DISABLE }; sigaltstack(&off, NULL); free(ss.ss_sp); }
+#endif
+    return NULL;
+}
+#endif
+static void k_par_run(void (*run)(void *, int64_t), void *ctx, int64_t n) {
+    kpar p = { run, ctx, n, 0, 0, 0 };
+    int64_t nt = 1;
+#ifndef __wasi__
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    nt = cpus < 1 ? 1 : cpus > 64 ? 64 : cpus;
+    if (nt > (n + 63) / 64) nt = (n + 63) / 64;
+#endif
+    if (nt <= 1) { k_par_chunk(&p); return; }
+#ifndef __wasi__
+    size_t left = TENAXO_MEM_LIMIT > k_mem_used ? TENAXO_MEM_LIMIT - k_mem_used : 0;
+    p.budget = left / (size_t)(nt + 1);
+    pthread_t th[64]; pthread_attr_t at; int64_t made = 0;
+    pthread_attr_init(&at);
+    p.stack = k_stack_size > ((size_t)8 << 20) ? k_stack_size : ((size_t)8 << 20);
+    pthread_attr_setstacksize(&at, p.stack);
+    for (int64_t t = 0; t < nt - 1; t++) { if (pthread_create(&th[made], &at, k_par_worker, &p) == 0) made++; }
+    pthread_attr_destroy(&at);
+    size_t mine = k_mem_used;                     /* el hilo principal trabaja también, con su parte */
+    k_mem_used = TENAXO_MEM_LIMIT - p.budget > mine ? TENAXO_MEM_LIMIT - p.budget : mine;
+    k_par_chunk(&p);
+    k_mem_used = mine;
+    for (int64_t t = 0; t < made; t++) pthread_join(th[t], NULL);
+#endif
+}
+"""
+# (v0.5) extern fn: conversiones entre los valores de Tenaxo y los de C (solo en programas con extern fn)
+PRELUDE_FFI = r"""
+#define K_FFI 1
+static char *k_ffi_cstr(ktext t) {
+    if (t.n > 0 && memchr(t.p, 0, (size_t)t.n)) k_panic(0, "extern fn: el texto contiene un byte nulo (C no lo puede recibir)");
+    char *s = malloc((size_t)t.n + 1);
+    if (!s) k_panic(0, "memoria agotada");
+    if (t.n) memcpy(s, t.p, (size_t)t.n);
+    s[t.n] = 0;
+    return s;
+}
+static ktext k_ffi_text(const char *r, const char *fn) {
+    char m[160];
+    if (!r) { snprintf(m, sizeof m, "extern fn %s: devolvió NULL", fn); k_panic(0, m); }
+    size_t n = strnlen(r, (size_t)1 << 30);
+    if (n >= ((size_t)1 << 30) || !k_utf8_valid((const unsigned char *)r, (int64_t)n)) {
+        snprintf(m, sizeof m, "extern fn %s: devolvió un texto que no es UTF-8 válido", fn); k_panic(0, m);
+    }
+    return k_copy((const unsigned char *)r, (int64_t)n);
+}
+static kdec k_ffi_dec(double r, const char *fn) {
+    char m[160];
+    if (!(r == r) || r > 1.7e26 || r < -1.7e26) { snprintf(m, sizeof m, "extern fn %s: devolvió un número que no cabe en Dec", fn); k_panic(0, m); }
+    double x = r * 1e12;
+    return (kdec)(x < 0 ? x - 0.5 : x + 0.5);
+}
+"""
 PRELUDE_PARSE = r"""
 static M_Int_E k_byte_at(ktext t, int64_t i) {
     if (i < 0 || i >= t.n) return (M_Int_E){ .has = false };
@@ -6230,8 +6581,9 @@ class Module:
 
 
 class ModCtx:
-    def __init__(self, idx, own, aliases, program_io):
+    def __init__(self, idx, own, aliases, program_io, types=frozenset()):
         self.idx, self.own, self.aliases, self.program_io = idx, own, aliases, program_io
+        self.types = types      # #2: los nombres escritos de los struct y enum del módulo (un parámetro de tipo no puede ser uno)
 
 
 class SymTable:
@@ -6579,7 +6931,8 @@ def link_program(src, path, root=None, key=None):
                 for vn, vt in d["variants"]:
                     m.own[vn] = fresh(vn, m)
             MOD_ALIASES[m.idx] = [a for a, _, _ in m.imports]
-            ctx = ModCtx(m.idx, m.own, {a: c for a, c, _ in m.imports}, io0)
+            ctx = ModCtx(m.idx, m.own, {a: c for a, c, _ in m.imports}, io0,
+                         frozenset(d["name"] for d in m.decls if d["kind"] in ("struct", "enum")))
             its = [it for it in Parser(m.toks, ctx, m.table).program() if it["k"] != "import" and (it["k"] != "test" or m.idx == 0)]
             if m.table.err is not None:     # (no debería llegar aquí: el análisis completo habría fallado antes)
                 raise m.table.err
@@ -7160,6 +7513,8 @@ class Formatter:
                 self.last_src = vtok.line
             self.flush(it["cl"], 4)
             self.close_block(0, hidx, it["cl"])
+        elif k == "fn" and it.get("extern"):
+            self.put("extern fn " + it["name"] + "(" + self.params(it["params"]) + ")" + (" -> " + fmt_type(it["ret"]) if it["ret"] is not None else ""))
         elif k in ("fn", "test"):
             if k == "fn":
                 tp = "[" + ", ".join(t.val for t in it["tparams"]) + "]" if it["tparams"] else ""
@@ -7288,14 +7643,16 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
     if tests == "ignore":
         items = [it for it in items if it["k"] != "test"]
     g = Gen(items, files=[m.key for m in mods] if len(mods) > 1 else None,   # (la clave del principal no llega al C: ver Gen.gen)
-            test_mode=None if tests == "ignore" else tests)
-    csrc = g.gen()
+            test_mode=None if tests == "ignore" else tests,
+            line_files=[os.path.abspath(m.path) for m in mods] if DEBUG_INFO else None)
+    csrc = tr_c(g.gen())
     LAST_IO = g.io
     LAST_TESTS = [(t["name"], t["tok"].line) for t in g.tests]
     return csrc
 
 
 LAST_IO = False     # ¿el último programa compilado declara `use io`?
+DEBUG_INFO = False  # (v0.5) --debug-info: el C lleva #line con las rutas del .tnax (solo entonces llega una ruta al C)
 
 
 CFLAGS = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",
@@ -7321,6 +7678,131 @@ BIG_C_LINES = 20_000
 COMPILER_MEM = 1 << 30  # límite de memoria del propio compilador
 COMPILER_CPU = 120      # segundos de CPU del propio compilador (K025)
 EXIT_ENV = 69          # código de salida: el equipo no permite compilar o ejecutar (K903): falta gcc, carpeta temporal llena o noexec...
+
+
+# ---------------------------------------------------------------- idioma de los mensajes (v0.5)
+# Los mensajes del compilador se escriben en español en el código; en inglés se traducen AL MOSTRARLOS (solo cuando hay algo que
+# decir: un programa sin errores no pasa por aquí, así que compilar no es más lento). Idioma: --lang=en|es, si no TENAXO_LANG, si
+# no el locale (LC_ALL, LC_MESSAGES, LANG): «es…» → español; cualquier otro → inglés. El C de un programa en inglés lleva sus
+# mensajes de ejecución en inglés (el idioma queda fijado al compilar; la caché distingue los dos porque el C es distinto).
+LANG = None
+
+
+def lang():
+    global LANG
+    if LANG is None:
+        v = os.environ.get("TENAXO_LANG", "")
+        if v not in ("en", "es"):
+            v = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "")
+            v = "es" if v.lower().startswith("es") else "en"
+        LANG = v
+    return LANG
+
+
+HELP_EN = """Tenaxo v""" + VERSION + """ - compiler from Tenaxo to C (hardened native binary).
+
+Usage:
+  tenaxo.py run   file.tnax [--allow CAP]... [-- ARG...]   compile and run (CAP: read, write, stderr, args, clock,
+                                       net, net:HOST, read:DIR, write:DIR; ARG... are the program arguments, visible only with --allow args)
+  tenaxo.py build file.tnax [-o x]       compile to a native binary
+  tenaxo.py check file.tnax [--json]     only check (for humans or AIs)
+  tenaxo.py c     file.tnax              show the generated C
+  tenaxo.py fmt   file.tnax [--check] [--write]   format (stdout; --check: exit 1 if it would change; --write: atomic)
+  tenaxo.py test  file.tnax [--allow CAP]... [--filter=TEXT] [--jobs=N]   run the `test fn`s (one process per test; N at a time)
+  tenaxo.py check|test DIR/lib/m.tnax --root DIR   the file is a module of project DIR: its `import`s are looked up from DIR
+Options: --sanitize (ASan+UBSan, for testing), --mem-limit=MB (16..1024, default 1024; only run, build and test),
+          --debug (with run, build and test: show gcc's output if the generated C fails, and gcc warnings that are not errors), --json (all subcommands),
+          --fast (run, build and test: compile without optimizing, faster while developing),
+          --wasm (build: WebAssembly WASI with clang, e.g. node, wasmtime or the browser; no `use io` yet),
+          --lang=en|es (language of the messages; default: TENAXO_LANG, else the locale: Spanish for es_*, English otherwise)
+Environment: TENAXO_CC=gcc|clang (C compiler; gcc by default), TENAXO_NO_CACHE=1 (do not use the binary cache in ~/.cache/tenaxo),
+          TENAXO_LANG=en|es
+Exit codes: 0 ok; 1 compile error or failed test; 2 wrong usage; 3 internal Tenaxo failure; 69 something missing on the machine (K903: gcc,
+          temporary folder); 70 runtime error; 74 could not write the output; 75 program killed by a signal; 128+N signal N to tenaxo.py. SPEC §6.
+"""
+_TR = None
+# tools/bundle.py pone aquí src/i18n_en.json (compacto): {"m": mensajes del compilador, "c": literales del C de ejecución}
+_TR_DATA = r"""{"c":{"  derecha: ":"  right: ","K082: el índice %lld corta un carácter UTF-8 por la mitad":"K082: index %lld splits a UTF-8 character in half","K083: rango [%lld..%lld] fuera del texto (tamaño %lld bytes)":"K083: range [%lld..%lld] outside the text (size %lld bytes)","K088: main devolvió %lld: el código de salida debe estar entre 0 y 63":"K088: main returned %lld: the exit code must be between 0 and 63","K090: capacidad denegada: el programa no recibió --allow args":"K090: capability denied: the program did not get --allow args","K090: capacidad denegada: el programa no recibió --allow clock":"K090: capability denied: the program did not get --allow clock","K090: capacidad denegada: el programa no recibió --allow net:HOST":"K090: capability denied: the program did not get --allow net:HOST","K090: capacidad denegada: el programa no recibió --allow read":"K090: capability denied: the program did not get --allow read","K090: capacidad denegada: el programa no recibió --allow read:DIR":"K090: capability denied: the program did not get --allow read:DIR","K090: capacidad denegada: el programa no recibió --allow stderr":"K090: capability denied: the program did not get --allow stderr","K090: capacidad denegada: el programa no recibió --allow write":"K090: capability denied: the program did not get --allow write","K090: capacidad denegada: el programa no recibió --allow write:DIR":"K090: capability denied: the program did not get --allow write:DIR","K091: ruta no permitida: contiene '..'":"K091: path not allowed: contains '..'","K091: ruta no permitida: contiene un byte nulo":"K091: path not allowed: contains a NUL byte","K091: ruta no permitida: demasiado larga (máx. 4096 bytes)":"K091: path not allowed: too long (max. 4096 bytes)","K091: ruta no permitida: es absoluta":"K091: path not allowed: it is absolute","K091: ruta no permitida: no nombra un archivo":"K091: path not allowed: does not name a file","K091: ruta no permitida: no nombra un archivo (termina en '/')":"K091: path not allowed: does not name a file (ends in '/')","K091: ruta no permitida: vacía":"K091: path not allowed: empty","K092: archivo demasiado grande":"K092: file too large","K092: archivo demasiado grande (máx. 64 MiB)":"K092: file too large (max. 64 MiB)","K092: el archivo o una carpeta de la ruta no existe":"K092: the file or a folder in the path does not exist","K092: el archivo tiene varios enlaces duros: no se escribe":"K092: the file has several hard links: not written","K092: enlace simbólico no permitido en la ruta":"K092: symbolic link not allowed in the path","K092: error de E/S (código %d)":"K092: I/O error (code %d)","K092: es una carpeta, no un archivo":"K092: it is a folder, not a file","K092: no cabe en la memoria del programa":"K092: does not fit in the program memory","K092: no es un archivo regular":"K092: not a regular file","K092: no se pudo crear el archivo temporal de escritura (32 nombres ocupados)":"K092: could not create the temporary file for writing (32 names taken)","K092: no se puede abrir el archivo con seguridad: falta /proc (o no es procfs)":"K092: cannot open the file safely: /proc is missing (or is not procfs)","K092: permiso denegado":"K092: permission denied","K092: sistema de archivos de solo lectura":"K092: read-only file system","K092: un componente de la ruta no es una carpeta (o es un enlace simbólico)":"K092: a path component is not a folder (or is a symbolic link)","K093: el archivo no es UTF-8 válido":"K093: the file is not valid UTF-8","K093: la línea no es UTF-8 válido; se descartó":"K093: the line is not valid UTF-8; discarded","K093: la respuesta no es UTF-8 válido":"K093: the response is not valid UTF-8","K093: un argumento no es UTF-8 válido":"K093: an argument is not valid UTF-8","K094: error al leer la entrada":"K094: error reading the input","K094: línea de entrada demasiado larga (máx. 16 MiB); se descartó":"K094: input line too long (max. 16 MiB); discarded","K095: no se pudo escribir en la salida de error":"K095: could not write to the error output","K096: no se pudo leer el reloj":"K096: could not read the clock","K097: URL no válida":"K097: invalid URL","K097: URL o tipo de contenido no válidos":"K097: invalid URL or content type","K097: no se pudo iniciar libcurl":"K097: could not start libcurl","K097: respuesta demasiado grande (máx. 16 MiB)":"K097: response too large (max. 16 MiB)","argumento no reconocido":"unrecognized argument","capacidad denegada para el host ":"capability denied for host ","capacidad no válida":"invalid capability","demasiados --allow net:HOST (máx. 16):":"too many --allow net:HOST (max. 16):","desbordamiento en * (Dec)":"overflow in * (Dec)","desbordamiento en * (Int)":"overflow in * (Int)","desbordamiento en + (Dec)":"overflow in + (Dec)","desbordamiento en + (Int)":"overflow in + (Int)","desbordamiento en - (Dec)":"overflow in - (Dec)","desbordamiento en - (Int)":"overflow in - (Int)","desbordamiento en / (Dec)":"overflow in / (Dec)","desbordamiento en / (Int)":"overflow in / (Int)","desbordamiento en round()":"overflow in round()","división por cero":"division by zero","error al leer la entrada":"error reading the input","error interno de formato":"internal format error","extern fn %s: devolvió NULL":"extern fn %s: returned NULL","extern fn %s: devolvió un número que no cabe en Dec":"extern fn %s: returned a number that does not fit in Dec","extern fn %s: devolvió un texto que no es UTF-8 válido":"extern fn %s: returned text that is not valid UTF-8","extern fn: el texto contiene un byte nulo (C no lo puede recibir)":"extern fn: the text contains a NUL byte (C cannot receive it)","falta el directorio en":"missing directory in","falta el valor de":"missing value for","host no válido (solo letras, cifras, '.' y '-') en":"invalid host (only letters, digits, '.' and '-') in","host no válido en":"invalid host in","izquierda: ":"left: ","lista demasiado grande":"list too large","línea de entrada demasiado larga (máx. 16 MiB)":"input line too long (max. 16 MiB)","memoria agotada":"out of memory","memoria agotada (límite de Tenaxo)":"out of memory (Tenaxo limit)","módulo por cero":"modulo by zero","no se puede abrir el directorio capa":"cannot open the capability directory","solo se admite un directorio capa por tipo de acceso:":"only one capability directory per access kind:","tenaxo: error al escribir la salida\\n":"tenaxo: error writing the output\\n","tenaxo: error en %s, línea %d: %s\\n":"tenaxo: error in %s, line %d: %s\\n","tenaxo: error en línea %d: %s\\n":"tenaxo: error at line %d: %s\\n","tenaxo: error: desbordamiento de pila (recursión demasiado profunda)\\n":"tenaxo: error: stack overflow (recursion too deep)\\n","tenaxo: error: fallo de memoria inesperado (bug de Tenaxo, por favor repórtalo)\\n":"tenaxo: error: unexpected memory fault (a Tenaxo bug, please report it)\\n","texto demasiado grande":"text too large","índice %lld fuera de la lista (tamaño %lld)":"index %lld out of the list (size %lld)","índice %lld fuera de la lista (tamaño %lld); set() no añade al final, usa push()":"index %lld out of the list (size %lld); set() does not append, use push()"},"m":{"          (salida truncada en ":"          (output truncated at ","          (salida truncada en {0}: {1} bytes escritos; solo se conserva el principio y el final)":"          (output truncated at {0}: {1} bytes written; only the beginning and end are kept)","          inundó la salida (más de ":"          flooded the output (more than ","          inundó la salida (más de {0} MiB en un flujo): se detuvo el test":"          flooded the output (more than {0} MiB in one stream): test stopped","          no terminó en ":"          did not finish in ","          no terminó en {0} s":"          did not finish in {0} s","          terminó con el código ":"          exited with code ","          terminó por la señal ":"          was terminated by signal ","          terminó por la señal {0}":"          terminated by signal {0}","  (usa _ para ignorar un valor)":"  (use _ to ignore a value)","  FALLO   {0}":"  FAIL    {0}","  PÁNICO  {0}":"  PANIC   {0}","  ayuda: {0}":"  help: {0}"," (--write crea un temporal ahí y lo renombra); dale permiso de escritura (chmod u+w) o usa tenaxo fmt sin --write":" (--write creates a temporary there and renames it); grant write permission (chmod u+w) or use tenaxo fmt without --write"," (al usar la función genérica '":" (when using the generic function '"," (no es `pub`)":" (it is not `pub`)"," (todos los casos son obligatorios)":" (all cases are required)"," MiB en un flujo): se detuvo el test":" MiB in one stream): the test was stopped"," a la firma":" to the signature"," admite un solo archivo; las capacidades van con --allow)":" accepts a single file; capabilities go with --allow)"," argumentos y recibió ":" arguments but got "," bytes entre todos los módulos":" bytes across all modules"," bytes escritos; solo se conserva el principio y el final)":" bytes written; only the beginning and the end are kept)"," bytes por valor (máximo ":" bytes by value (maximum "," con ":" with "," con '":" with '"," contiene un Ctx":" contains a Ctx"," corta un carácter UTF-8 por la mitad":" cuts a UTF-8 character in half"," crece más de ":" grows by more than "," de tenaxo.py); por favor, repórtalo":" of tenaxo.py); please report it"," debe ser Text, no ":" must be Text, not "," donde se esperaba ":" where "," en todos los caminos":" on all paths"," falló":" failed"," lleva un solo valor":" carries a single value"," módulos)":" modules)"," necesita que la función devuelva ":" requires the function to return "," necesita su tipo interior: ":" needs its inner type: "," necesita un nombre: ":" needs a name: "," niveles de bloques/expresiones)":" levels of blocks/expressions)"," no declara '":" does not declare '"," no es válido: usa gcc o clang (un nombre, no una ruta)":" is not valid: use gcc or clang (a name, not a path)"," no está dentro de esa carpeta":" is not inside that folder"," no lleva valores: escribe ":" takes no values: write "," no tiene campos":" has no fields"," no tiene el campo '":" has no field '"," no tiene variantes":" has no variants"," nombres (enlace duro): un módulo debe tener un solo nombre":" names (hard link): a module must have a single name"," para poder usar ":" to be able to use "," pero el valor es ":" but the value is "," piezas; máximo ":" pieces; maximum "," s de CPU)":" s of CPU)"," s de CPU, ":" s of CPU, "," s en total)":" s in total)"," si no lleva datos":" if it carries no data"," sin contexto de instancia":" without instance context"," sin paréntesis":" without parentheses"," tiene paréntesis vacíos":" has empty parentheses"," usa caracteres no permitidos (solo letras ASCII, cifras, _ . -; sin empezar por . o -)":" uses disallowed characters (only ASCII letters, digits, _ . -; must not start with . or -)"," valor(es) y el patrón nombra ":" value(s) and the pattern names "," valor(es) y recibió ":" value(s) but got "," valor(es): ":" value(s): "," y es ":" but it is "," y es `pub`: ":" declares and is `pub`: "," y llegó '":" but got '","' (Result) nunca se lee: el Err que recibe se perdería en silencio":"' (Result) is never read: the Err it receives would be silently lost","' (del módulo ":"' (from module ","' (máximo ":"' (maximum ","' cambió mientras se leía":"' changed while being read","' choca con una declaración de este archivo":"' conflicts with a declaration in this file","' como pure fn si no tiene efectos":"' as pure fn if it has no effects","' con ":"' with ","' con match o `?` antes de asignarla otra vez":"' with match or `?` before assigning it again","' con match o `?`, o quita el parámetro: una función que ignora un Result no lo puede recibir":"' with match or `?`, or drop the parameter: a function that ignores a Result cannot receive one","' de ":"' of ","' de '":"' of '","' en match (todos los casos son obligatorios)":"' in match (all cases are required)","' en match de ":"' in match of ","' en su nombre (--filter): no se ejecutó ninguno":"' in its name (--filter): none was run","' es ":"' is ","' es `pub` pero su firma usa el tipo privado '":"' is `pub` but its signature uses the private type '","' es demasiado grande (máximo ":"' is too large (maximum ","' es demasiado grande: ":"' is too large: ","' es el nombre de una función o variante y no puede usarse como variable":"' is the name of a function or variant and cannot be used as a variable","' es genérica: aquí no se sabe con qué tipos usarla":"' is generic: the types to use it with are not known here","' es inmutable (let)":"' is immutable (let)","' es privado en el módulo ":"' is private in module ","' es un módulo, no un valor":"' is a module, not a value","' es un módulo: quita su main o llámalo de otra forma":"' is a module: remove its main or call it another way","' es un módulo: se usa como ":"' is a module: it is used as ","' está repetido":"' is duplicated","' está reservado":"' is reserved","' está reservado dentro de un `test fn` y no puede usarse como nombre de variable":"' is reserved inside a `test fn` and cannot be used as a variable name","' está reservado y no puede usarse como nombre de variable":"' is reserved and cannot be used as a variable name","' no aparece en los parámetros de '":"' does not appear in the parameters of '","' no compara ":"' does not compare ","' no declara tipo de retorno":"' does not declare a return type","' no devuelve ":"' does not return ","' no encaja con ":"' does not match ","' no es UTF-8 válido (byte ":"' is not valid UTF-8 (byte ","' no es un archivo regular":"' is not a regular file","' no es un identificador":"' is not an identifier","' no es un tipo":"' is not a type","' no es una variante de ":"' is not a variant of ","' no existe":"' does not exist","' no opera ":"' does not operate on ","' no tiene campos":"' has no fields","' no tiene efecto con `":"' has no effect with `","' no válido (de 1 a 3 letras mayúsculas A-Z)":"' is invalid (1 to 3 uppercase letters A-Z)","' no válido para ":"' is not valid for ","' nunca se lee: un Err (capacidad denegada, fallo de E/S) se perdería en silencio":"' is never read: an Err (denied capability, I/O failure) would be silently lost","' repetido en ":"' duplicated in ","' repetido o ya es un tipo":"' is repeated or is already a type","' se declaró ":"' was declared as ","' se sobrescribe sin haberse leído: su Err se perdería en silencio":"' is overwritten without having been read: its Err would be silently lost","' solo compara números y Text, no ":"' only compares numbers and Text, not ","' y llegó '":"' but got '","' ya está declarada; Tenaxo no permite ocultar variables":"' is already declared; Tenaxo does not allow shadowing variables","' ya está importado en este archivo":"' is already imported in this file","' ya existe en este módulo":"' already exists in this module","' ya existe o es interna":"' already exists or is internal","' ya existe o está reservado":"' already exists or is reserved","' ya lo usa otro import de este archivo":"' is already used by another import in this file","'%' no está definido para Dec":"'%' is not defined for Dec","', que es var (mutable)":"', which is var (mutable)","', que no es pure":"', which is not pure","'-' necesita Int o Dec, no ":"'-' needs Int or Dec, not ","'-' necesita Int o Dec, no {0}":"'-' needs Int or Dec, not {0}","': /proc no está disponible (se necesita para abrir sin riesgo el archivo ya comprobado)":"': /proc is not available (needed to safely open the already-verified file)","': con los tipos deducidos, ":"': with the deduced types, ","': es un enlace simbólico; los enlaces simbólicos no se siguen":"': it is a symbolic link; symbolic links are not followed","': los tipos deducidos le añaden más de ":"': the deduced types add more than ","': se esperaba ":"': expected ","': su firma con los tipos deducidos pasa de ":"': its signature with the deduced types exceeds ","'?' sobre {0} necesita que la función devuelva {1}[...] (devuelve {2})":"'?' on {0} requires the function to return {1}[...] (it returns {2})","'?' solo se usa con Maybe o Result, no con ":"'?' is only used with Maybe or Result, not with ","'?' solo se usa con Maybe o Result, no con {0}":"'?' is used only with Maybe or Result, not with {0}","'not' necesita Bool, no ":"'not' needs Bool, not ","'not' necesita Bool, no {0}":"'not' requires Bool, not {0}","'{0}' cambió mientras se leía":"'{0}' changed while being read","'{0}' debe devolver {1}":"'{0}' must return {1}","'{0}' devuelve {1}, no {2}":"'{0}' returns {1}, not {2}","'{0}' es `pub` pero su firma usa el tipo privado '{1}'":"'{0}' is `pub` but its signature uses the private type '{1}'","'{0}' es el nombre de una función o variante y no puede usarse como variable":"'{0}' is a function or variant name and cannot be used as a variable","'{0}' es genérica: aquí no se sabe con qué tipos usarla":"'{0}' is generic: the types to instantiate it with are not known here","'{0}' es inmutable (let)":"'{0}' is immutable (let)","'{0}' es privado en el módulo {1} (no es `pub`)":"'{0}' is private in module {1} (not `pub`)","'{0}' es un módulo, no un valor":"'{0}' is a module, not a value","'{0}' es un módulo: quita su main o llámalo de otra forma":"'{0}' is a module: remove its main or call it by another name","'{0}' es {1}, no se le puede asignar {2}":"'{0}' is {1}; {2} cannot be assigned to it","'{0}' espera {1} argumentos y recibió {2}":"'{0}' expects {1} arguments but received {2}","'{0}' está reservado dentro de un `test fn` y no puede usarse como nombre de variable":"'{0}' is reserved inside a `test fn` and cannot be used as a variable name","'{0}' está reservado y no puede usarse como nombre de variable":"'{0}' is reserved and cannot be used as a variable name","'{0}' necesita Bool a ambos lados (derecha: {1})":"'{0}' requires Bool on both sides (right: {1})","'{0}' necesita Bool a ambos lados (izquierda: {1})":"'{0}' requires Bool on both sides (left: {1})","'{0}' no compara {1}":"'{0}' does not compare {1}","'{0}' no declara tipo de retorno":"'{0}' does not declare a return type","'{0}' no devuelve {1} en todos los caminos":"'{0}' does not return {1} on all paths","'{0}' no encaja con {1}":"'{0}' does not match {1}","'{0}' no es un archivo regular":"'{0}' is not a regular file","'{0}' no es una variante de {1}":"'{0}' is not a variant of {1}","'{0}' no opera {1}":"'{0}' does not operate on {1}","'{0}' no puede ser el nombre de una extern fn (es de los que usa el C que genera Tenaxo)":"'{0}' cannot be the name of an extern fn (it is one of the names the generated C uses)","'{0}' no tiene campos":"'{0}' has no fields","'{0}' se declaró {1} pero el valor es {2}":"'{0}' was declared {1} but the value is {2}","'{0}' solo compara números y Text, no {1}":"'{0}' only compares numbers and Text, not {1}","'{0}' ya está declarada; Tenaxo no permite ocultar variables":"'{0}' is already declared; Tenaxo does not allow shadowing variables","'{0}' ya está importado en este archivo":"'{0}' is already imported in this file","'{0}.{1}' (del módulo {2}) es {3}, no una variante de enum":"'{0}.{1}' (from module {2}) is {3}, not an enum variant","'{0}.{1}' no es un tipo":"'{0}.{1}' is not a type","() funciones de tipo pure fn(...)":"() functions of type pure fn(...)","() lee un Text, no ":"() reads a Text, not ","() necesita el Ctx como primer valor, no ":"() needs the Ctx as the first value, not ","() trabaja con Map, no ":"() works with Map, not ","() trabaja con listas":"() works with lists","() trabaja con listas, no ":"() works with lists, not ","(): el valor ":"(): the value ","(): la función debe ser ":"(): the function must be ","(texto: Text, i: Int), no ":"(text: Text, i: Int), not ",") del archivo: no se reescribe (ejecuta tenaxo fmt --write con el mismo usuario o como root)":") of the file: not rewritten (run tenaxo fmt --write as the same user or as root)",") es ":") is ",") o añade su carpeta (ruta absoluta) a PATH":") or add its folder (absolute path) to PATH","): se recibió ":"): received ","); dale permiso de escritura (chmod u+w) o usa tenaxo fmt sin --write":"); grant write permission (chmod u+w) or use tenaxo fmt without --write","); no se modificó nada":"); nothing was modified",", línea ":", line ",", no ":", not ",", no se le puede asignar ":", it cannot be assigned ",", no una variante de enum":", not an enum variant",".nombre para lo que exporta ":".name for what module exports ",".nombre para lo que exporta el módulo":".name for what the module exports",": Tenaxo lo necesita para compilar; instálalo (p. ej. apt install ":": Tenaxo needs it to compile; install it (e.g. apt install ",": es de solo lectura (modo ":": it is read-only (mode ",": es el fuente de un módulo":": it is the source of a module",": la carpeta temporal no permite ejecutar (¿montada con noexec?); indica otra con TMPDIR":": the temporary folder does not allow execution (mounted with noexec?); set another one with TMPDIR",": no hay permiso de escritura en la carpeta ":": no write permission on the folder ",": se esperaba ":": expected ","; indica otra con la variable TMPDIR":"; set another one with the TMPDIR variable","; libera espacio o indica otra con TMPDIR":"; free up space or set another one with TMPDIR","DIR por ejecución":"DIR per run","Dec admite como máximo ":"Dec supports at most ","Dec admite como máximo {0} decimales":"Dec supports at most {0} decimal places","Map con clave ":"Map with key ","None (un Maybe sin valor)":"None (a Maybe with no value)","None no lleva valor":"None takes no value","Tenaxo deduce los tipos a partir de los argumentos":"Tenaxo infers the types from the arguments","Tenaxo no tiene `elif`: escribe `} else if cond {` (el `else` va tras la `}`). ":"Tenaxo has no `elif`: write `} else if cond {` (the `else` goes after the `}`). ","Tenaxo no tiene operadores de bits":"Tenaxo has no bitwise operators","Tenaxo no usa `$`":"Tenaxo does not use `$`","Tenaxo no usa `;`: una instrucción por línea":"Tenaxo does not use `;`: one statement per line","Tenaxo no usa `@`":"Tenaxo does not use `@`","Tenaxo solo acepta letras ASCII, números, operadores y texto entre comillas":"Tenaxo only accepts ASCII letters, numbers, operators and quoted strings","Tenaxo solo usa comentarios de línea '//' hasta el final de la línea":"Tenaxo only uses line comments '//' until the end of the line","] fuera del texto (tamaño ":"] outside the text (size ","_ solo es una variable si se declara con let, var o como parámetro; en un patrón o en un for descarta el valor: ponle otro nombre para leerlo":"_ is only a variable if declared with let, var or as a parameter; in a pattern or in a for it discards the value: use another name to read it","` (solo `run`, `build` y `test` compilan el binario)":"` (only `run`, `build` and `test` compile the binary)","`main` solo existe en el módulo principal":"`main` only exists in the main module","`main` solo existe en el módulo principal: un módulo no puede referirse a él":"`main` exists only in the main module: a module cannot refer to it","`pub` no va delante de `extern fn`":"`pub` does not go before `extern fn`","`pub` no va delante de `import`":"`pub` does not go before `import`","`pub` no va delante de `test fn`":"`pub` does not go before `test fn`","`pub` no va delante de `use`":"`pub` does not go before `use`","`pub` va delante de fn, pure fn, struct o enum":"`pub` goes before fn, pure fn, struct or enum","`use io` repetido":"duplicate `use io`","`use io` solo se declara en el módulo principal: un módulo recibe `Ctx` como parámetro":"`use io` is declared only in the main module: a module receives `Ctx` as a parameter","anidamiento de bloques demasiado profundo (máximo ":"block nesting too deep (maximum ","anidamiento de bloques demasiado profundo (máximo {0})":"block nesting too deep (maximum {0})","anidamiento demasiado profundo (máximo ":"nesting too deep (maximum ","anidamiento demasiado profundo (máximo {0} niveles de bloques/expresiones)":"nesting too deep (maximum {0} levels of blocks/expressions)","archivo demasiado grande (máximo ":"file too large (maximum ","archivo demasiado grande (máximo {0} bytes)":"file too large (maximum {0} bytes)","asegúrate de que cada rama termina con return":"make sure every branch ends with a return","assert solo vale directamente dentro de un `test fn` (no dentro de una lambda)":"assert is only valid directly inside a `test fn` (not inside a lambda)","assert() necesita un Bool y recibió ":"assert() needs a Bool and received ","assert() necesita un Bool y recibió {0}":"assert() requires a Bool but got {0}","assert_eq compara {0} con {1}":"assert_eq compares {0} with {1}","assert_eq no compara ":"assert_eq does not compare ","assert_eq no compara {0}":"assert_eq does not compare {0}","assert_eq solo vale directamente dentro de un `test fn` (no dentro de una lambda)":"assert_eq is only valid directly inside a `test fn` (not inside a lambda)","añade --link=NOMBRE con la biblioteca que la define (p. ej. --link=m para sqrt o pow)":"add --link=NAME with the library that defines it (e.g. --link=m for sqrt or pow)","añade -> ":"add -> ","añade -> {0} a la firma":"add -> {0} to the signature","añade: fn main() { ... }":"add: fn main() { ... }","binario: {0}":"binary: {0}","bórralo":"remove it","cada variante tiene un nombre único en todo el programa":"each variant must have a unique name across the whole program","cadena de importaciones demasiado larga (máximo ":"import chain too long (maximum ","calcula el valor antes con let":"compute the value beforehand with let","cambia el alias con `as`":"change the alias with `as`","campo '{0}' repetido":"duplicate field '{0}'","campo '{0}' repetido en {1}":"duplicate field '{0}' in {1}","carácter no válido ":"invalid character ","carácter no válido {0}":"invalid character {0}","ciclo de importaciones: ":"import cycle: ","comentario '/* ... */' no existe en Tenaxo (o no está cerrado)":"comment '/* ... */' does not exist in Tenaxo (or is unterminated)","compara Int, Dec, Bool o Text (por ejemplo len(xs) o un campo)":"compare Int, Dec, Bool or Text (for example len(xs) or a field)","compara sus campos o elementos":"compare its fields or elements instead","con `use io`, main recibe un único parámetro Ctx, devuelve nada o Int (código de salida) y no es pure":"with `use io`, main takes a single Ctx parameter, returns nothing or Int (exit code), and is not pure","contiene un byte NUL":"contains a NUL byte","contiene un byte nulo":"contains a null byte","convierte explícitamente: dec(x), int(x) o text(x)":"convert explicitly: dec(x), int(x) or text(x)","copia el archivo dentro del proyecto en vez de enlazarlo":"copy the file inside the project instead of linking it","copia el valor en un let antes de la lambda: let ":"copy the value into a let before the lambda: let ","copia el valor en un let antes de la lambda: let {0}2 = {1}":"copy the value into a let before the lambda: let {0}2 = {1}","cuota de disco agotada en la carpeta temporal; libera espacio o indica otra con TMPDIR":"disk quota exhausted in the temporary folder; free up space or set another one with TMPDIR","código inalcanzable: la instrucción anterior siempre sale con return":"unreachable code: the previous statement always exits with return","dec() convierte Int a Dec, no ":"dec() converts Int to Dec, not ","dec() convierte Int a Dec, no {0}":"dec() converts Int to Dec, not {0}","declara `use io` en el archivo principal y pasa `ctx: Ctx` a las funciones que hagan E/S":"declare `use io` in the main file and pass `ctx: Ctx` to functions doing I/O","declara el parámetro como pure fn(...) o quita 'pure'":"declare the parameter as pure fn(...) or remove 'pure'","declárala antes con let o var":"declare it first with let or var","decláralo con 'var' si debe cambiar":"declare it with 'var' if it must change","demasiadas instancias de funciones genéricas (máximo ":"too many generic function instances (maximum ","demasiadas instancias de funciones genéricas (máximo {0})":"too many generic function instances (maximum {0})","demasiado larga (máx. 4096 bytes)":"too long (max. 4096 bytes)","demasiados módulos (máximo ":"too many modules (maximum ","demasiados módulos (máximo {0})":"too many modules (maximum {0})","dentro de \\( ) va una sola expresión":"inside \\( ) goes a single expression","divide el archivo en módulos más pequeños":"split the file into smaller modules","divide el código en bloques y funciones más pequeñas":"split the code into smaller blocks and functions","divide el código en funciones más pequeñas":"split the code into smaller functions","divide el programa en funciones más pequeñas":"split the program into smaller functions","divídela en varias variables":"split it into several variables","divídelo en programas más pequeños":"split it into smaller programs","el AST cambia":"the AST changes","el Ctx llega por main(ctx: Ctx); pásalo a las funciones que hagan E/S":"the Ctx comes from main(ctx: Ctx); pass it to functions doing I/O","el Result de '":"the Result of '","el Result de '{0}' nunca se lee: un Err (capacidad denegada, fallo de E/S) se perdería en silencio":"the Result of '{0}' is never read: an Err (denied capability, I/O failure) would be silently lost","el Result de '{0}' se sobrescribe sin haberse leído: su Err se perdería en silencio":"the Result of '{0}' is overwritten without being read: its Err would be silently lost","el alias '":"the alias '","el alias '{0}' está reservado":"the alias '{0}' is reserved","el alias del módulo":"the module alias","el archivo cambió mientras se formateaba: no se escribe (vuelve a ejecutar tenaxo fmt)":"the file changed while formatting: not written (run tenaxo fmt again)","el archivo debe existir dentro de la carpeta raíz del proyecto":"the file must exist inside the project root folder","el archivo debe existir dentro de la carpeta raíz: la del archivo principal o, con `check` y `test`, la de --root DIR":"the file must exist inside the root folder: that of the main file or, with `check` and `test`, that of --root DIR","el archivo debe llevar la extensión .tnax":"the file must have the .tnax extension","el archivo desapareció mientras se formateaba: no se escribe":"the file disappeared while formatting: not written","el archivo no es UTF-8 válido (byte ":"the file is not valid UTF-8 (byte ","el archivo no es UTF-8 válido (byte {0})":"the file is not valid UTF-8 (byte {0})","el caso '":"case '","el caso '{0}' está repetido":"the case '{0}' is repeated","el componente ":"the component ","el enum ":"enum ","el enum {0} no tiene variantes":"enum {0} has no variants","el formateador no pudo garantizar que el programa no cambia (":"the formatter could not guarantee the program is unchanged (","el formateador no pudo garantizar que el programa no cambia ({0}); no se modificó nada":"the formatter could not guarantee that the program is unchanged ({0}); nothing was modified","el límite de tamaño de archivo del proceso (ulimit -f) es demasiado bajo para compilar":"the process file size limit (ulimit -f) is too low to compile","el módulo ":"the module ","el módulo '":"the module '","el módulo '{0}' es demasiado grande (máximo {1} bytes)":"the module '{0}' is too large (maximum {1} bytes)","el módulo '{0}' no es UTF-8 válido (byte {1})":"the module '{0}' is not valid UTF-8 (byte {1})","el módulo '{0}' tiene {1} nombres (enlace duro): un módulo debe tener un solo nombre":"the module '{0}' has {1} names (hard link): a module must have a single name","el módulo (solo existe 'io')":"the module (only 'io' exists)","el módulo {0} no declara '{1}'":"module {0} does not declare '{1}'","el nombre de la función":"the function name","el nombre de la variable":"the variable name","el nombre de módulo '":"the module name '","el nombre de módulo '{0}' choca con una declaración de este archivo":"the module name '{0}' clashes with a declaration in this file","el nombre de módulo '{0}' ya lo usa otro import de este archivo":"the module name '{0}' is already used by another import in this file","el nombre de un enum empieza por mayúscula":"an enum name starts with an uppercase letter","el nombre de un struct empieza por mayúscula":"a struct name starts with an uppercase letter","el nombre de una variante empieza por mayúscula":"a variant name starts with an uppercase letter","el nombre del campo":"the field name","el nombre del enum":"the enum name","el nombre del módulo '":"the module name '","el nombre del módulo '{0}' no es un identificador":"the module name '{0}' is not an identifier","el nombre del struct":"the struct name","el nombre del test":"the test name","el nombre del tipo":"the type name","el nombre del valor":"the value name","el nombre que exporta el módulo ":"the name exported by module ","el parámetro '":"the parameter '","el parámetro '{0}' (Result) nunca se lee: el Err que recibe se perdería en silencio":"the parameter '{0}' (Result) is never read: the Err it receives would be silently lost","el parámetro de tipo '":"type parameter '","el parámetro de tipo '{0}' no aparece en los parámetros de '{1}'":"the type parameter '{0}' does not appear in the parameters of '{1}'","el primero es siempre el Ctx":"the first one is always the Ctx","el programa completo pasa de ":"the whole program exceeds ","el programa completo pasa de {0} bytes entre todos los módulos":"the whole program exceeds {0} bytes across all modules","el programa es demasiado complejo para compilarlo dentro de los límites (":"the program is too complex to compile within the limits (","el programa es demasiado complejo para compilarlo dentro de los límites ({0} GiB)":"the program is too complex to compile within the limits ({0} GiB)","el programa es demasiado complejo para compilarlo dentro de los límites ({0} s de CPU)":"the program is too complex to compile within the limits ({0} s of CPU)","el programa es demasiado complejo para formatearlo dentro de los límites":"the program is too complex to format within the limits","el programa formateado pasaría del límite de piezas (K024: las comas finales de las listas partidas añaden piezas); no se modificó nada":"the formatted program would exceed the parts limit (K024: trailing commas of split lists add parts); nothing was modified","el resultado de esta expresión se pierde":"the result of this expression is discarded","el sistema no deja crear más procesos (ulimit -u)":"the system will not allow more processes (ulimit -u)","el struct ":"struct ","el struct '":"struct '","el struct '{0}' es demasiado grande: {1} bytes por valor (máximo {2})":"struct '{0}' is too large: {1} bytes per value (maximum {2})","el struct {0} no tiene campos":"struct {0} has no fields","el test '":"test '","el test '{0}' ya existe":"the test '{0}' already exists","el tipo":"the type","el tipo ":"the type ","el tipo '":"type '","el tipo '{0}' ya existe o está reservado":"the type '{0}' already exists or is reserved","el valor es un Maybe: léelo con match { Some(v) => ... None => ... } (o `?` en una fn que devuelva Maybe)":"the value is a Maybe: read it with match { Some(v) => ... None => ... } (or `?` in a fn that returns Maybe)","el valor es un Result: añade `?` detrás para propagar su Err (en una fn que devuelva Result) o léelo con match { Ok(v) => ... Err(e) => ... }":"the value is a Result: add `?` after it to propagate its Err (in a fn that returns Result) or read it with match { Ok(v) => ... Err(e) => ... }","el «o» lógico es `or` (no `||`)":"the logical \"or\" is `or` (not `||`)","el «y» lógico es `and` (no `&&`)":"the logical \"and\" is `and` (not `&&`)","el índice ":"the index ","el índice debe ser Int, no ":"the index must be Int, not ","el índice debe ser Int, no {0}":"the index must be Int, not {0}","el índice {0} corta un carácter UTF-8 por la mitad":"the index {0} splits a UTF-8 character in half","elige otro con `as`":"pick another one with `as`","elige otro nombre":"choose another name","en Tenaxo: ":"in Tenaxo: ","en el nivel superior solo hay 'fn', 'struct' y 'enum'":"at the top level there are only 'fn', 'struct' and 'enum'","envuélvela en una lambda con tipos: fn(x: Int) -> Int { return ":"wrap it in a lambda with types: fn(x: Int) -> Int { return ","envuélvela en una lambda con tipos: fn(x: Int) -> Int {{ return {0}(x) }}":"wrap it in a typed lambda: fn(x: Int) -> Int {{ return {0}(x) }}","error de ejecución (el programa no dejó mensaje)":"runtime error (the program left no message)","error interno K900 ({0}, línea {1} de tenaxo.py); por favor, repórtalo":"internal error K900 ({0}, line {1} of tenaxo.py); please report it","error interno K901 al compilar el C generado; por favor, repórtalo":"internal error K901 while compiling the generated C; please report it","es (o pasa por) un enlace simbólico o no es una carpeta; los enlaces simbólicos no se siguen":"is (or goes through) a symbolic link or is not a folder; symbolic links are not followed","es absoluta":"is absolute","es el propio archivo fuente":"is the source file itself","es un enlace simbólico (--write no los sigue)":"is a symbolic link (--write does not follow them)","es un enlace simbólico (no se siguen con --write)":"is a symbolic link (not followed with --write)","es una carpeta":"is a folder","escape de texto no válido '\\":"invalid string escape '\\","escape de texto no válido '\\{0}'":"invalid string escape '\\{0}'","escapes permitidos: \\n \\t \\r \\0 \\\\ \\\" y \\(expresión) para interpolar":"allowed escapes: \\n \\t \\r \\0 \\\\ \\\" and \\(expression) for interpolation","escribe con write_line(ctx, texto) y lee con read_line(ctx); el Ctx llega por main(ctx: Ctx)":"write with write_line(ctx, text) and read with read_line(ctx); the Ctx comes through main(ctx: Ctx)","escribe solo {0} si no lleva datos":"write just {0} if it carries no data","esta expresión no devuelve ningún valor":"this expression returns no value","está vacía":"is empty","existe y no es un archivo regular":"exists and is not a regular file","expresión demasiado larga (máximo ":"expression too long (maximum ","expresión demasiado larga (máximo {0} accesos seguidos)":"expression too long (maximum {0} consecutive accesses)","expresión demasiado larga (máximo {0} operaciones seguidas)":"expression too long (maximum {0} consecutive operations)","expresión demasiado profunda (máximo ":"expression too deep (maximum ","expresión demasiado profunda (máximo {0} niveles)":"expression too deep (maximum {0} levels)","expresión interna desconocida":"unknown internal expression","expresión no válida cerca de '":"invalid expression near '","expresión no válida cerca de '{0}'":"invalid expression near '{0}'","falta '}' para cerrar el bloque":"missing '}' to close the block","falta el campo '":"missing field '","falta el campo '{0}' de {1}":"missing field '{0}' of {1}","falta el caso '":"missing case '","falta el caso '{0}' en match (todos los casos son obligatorios)":"missing case '{0}' in match (all cases are mandatory)","falta el caso '{0}' en match de {1} (todos los casos son obligatorios)":"missing case '{0}' in match of {1} (all cases are mandatory)","falta el enlazador wasm-ld para --wasm (p. ej. apt install lld)":"the wasm-ld linker is missing for --wasm (e.g. apt install lld)","falta la función de entrada main()":"missing entry function main()","falta libcurl, que usan http_get/http_post (p. ej. apt install libcurl4-openssl-dev)":"libcurl is missing, used by http_get/http_post (e.g. apt install libcurl4-openssl-dev)","falta una biblioteca de gcc (con --sanitize: libasan y libubsan)":"a gcc library is missing (with --sanitize: libasan and libubsan)","falta wasi-libc para --wasm (p. ej. apt install wasi-libc)":"wasi-libc is missing for --wasm (e.g. apt install wasi-libc)","faltan las cabeceras de C del destino (con --wasm: apt install wasi-libc)":"missing the C headers for the target (with --wasm: apt install wasi-libc)","faltan las cabeceras de la libc (p. ej. apt install libc6-dev)":"missing the libc headers (e.g. apt install libc6-dev)","faltan las cabeceras de libcurl, que usan http_get/http_post (p. ej. apt install libcurl4-openssl-dev)":"missing the libcurl headers used by http_get/http_post (e.g. apt install libcurl4-openssl-dev)","faltan los archivos de desarrollo de la libc (p. ej. apt install libc6-dev)":"missing the libc development files (e.g. apt install libc6-dev)","faltan los builtins de clang para wasm32 (p. ej. apt install libclang-rt-dev-wasm32)":"missing the clang builtins for wasm32 (e.g. apt install libclang-rt-dev-wasm32)","fin de línea/archivo":"end of line/file","fmt: declaración desconocida ":"fmt: unknown declaration ","fmt: declaración desconocida {0}":"fmt: unknown declaration {0}","fmt: instrucción desconocida ":"fmt: unknown statement ","fmt: instrucción desconocida {0}":"fmt: unknown statement {0}","fmt: nodo desconocido {0}":"fmt: unknown node {0}","for x in ... recorre una List, no ":"for x in ... iterates over a List, not ","for x in ... recorre una List, no {0}":"for x in ... iterates over a List, not {0}","forma del tipo: fn(Int) -> Int":"type shape: fn(Int) -> Int","forma: extern fn sqrt(x: Dec) -> Dec":"form: extern fn sqrt(x: Dec) -> Dec","forma: fn main(ctx: Ctx) { ... } o fn main(ctx: Ctx) -> Int { ... }":"form: fn main(ctx: Ctx) { ... } or fn main(ctx: Ctx) -> Int { ... }","forma: for i in 0..10 { ... }  o  for x in lista { ... }":"shape: for i in 0..10 { ... }  or  for x in list { ... }","forma: import \"util.tnax\"  o  import \"lib/util.tnax\" as u":"form: import \"util.tnax\"  or  import \"lib/util.tnax\" as u","forma: pub fn nombre(...) { ... }":"form: pub fn name(...) { ... }","forma: test fn nombre(ctx: Ctx) { ... }  (las capacidades las concede `tenaxo test --allow ...`)":"form: test fn name(ctx: Ctx) { ... }  (capabilities are granted by `tenaxo test --allow ...`)","forma: use io":"form: use io","from_code(cp: Int), no from_code(":"from_code(cp: Int), not from_code(","from_code(cp: Int), no from_code({0})":"from_code(cp: Int), not from_code({0})","funciones, structs, enums y variantes comparten nombres: cada uno se declara una sola vez en el archivo":"functions, structs, enums and variants share names: each is declared only once in the file","gcc no pudo compilar: ":"gcc failed to compile: ","guárdalo con let o úsalo; Tenaxo no permite ignorar valores":"store it with let or use it; Tenaxo does not allow ignoring values","import necesita la ruta del módulo entre comillas, sin interpolación":"import needs the module path in quotes, without interpolation","import necesita un archivo principal en disco (la carpeta raíz del proyecto)":"import requires a main file on disk (the project root folder)","indica el tipo: ":"specify the type: ","indica el tipo: let m: Map[Text, Int] = {}":"state the type: let m: Map[Text, Int] = {}","indica el tipo: let r: Result[Int] = Err(\"...\")":"state the type: let r: Result[Int] = Err(\"...\")","indica el tipo: let x: Maybe[Int] = None":"state the type: let x: Maybe[Int] = None","indica el tipo: let xs: List[Int] = []":"state the type: let xs: List[Int] = []","int() convierte Dec a Int (trunca hacia cero), no ":"int() converts Dec to Int (truncates toward zero), not ","int() convierte Dec a Int (trunca hacia cero), no {0}":"int() converts Dec to Int (truncates toward zero), not {0}","interpolación sin cerrar (falta el ')' en esta línea)":"unterminated interpolation (missing ')' on this line)","la barra invertida solo vale dentro de un texto entre comillas":"the backslash is only valid inside a quoted string","la carpeta no existe":"the folder does not exist","la carpeta temporal es de solo lectura; indica otra con TMPDIR":"the temporary folder is read-only; set another one with TMPDIR","la clave de un Map debe ser Int o Text, no ":"a Map key must be Int or Text, not ","la clave de un Map debe ser Int o Text, no {0}":"a Map key must be Int or Text, not {0}","la clave de un Map debe ser Int o Text, no {0} (al usar la función genérica '{1}' con {2})":"a Map key must be Int or Text, not {0} (when using the generic function '{1}' with {2})","la clave de un Map debe ser Int o Text, no {0}{1}":"the key of a Map must be Int or Text, not {0}{1}","la condición de if debe ser Bool, no ":"the if condition must be Bool, not ","la condición de if debe ser Bool, no {0}":"the if condition must be Bool, not {0}","la condición de while debe ser Bool, no ":"the while condition must be Bool, not ","la condición de while debe ser Bool, no {0}":"the while condition must be Bool, not {0}","la función":"the function","la función '":"the function '","la función '{0}' no existe":"the function '{0}' does not exist","la función '{0}' ya existe o es interna":"the function '{0}' already exists or is internal","la función espera ":"the function expects ","la función espera {0} argumentos y recibió {1}":"the function expects {0} arguments but received {1}","la instalación de gcc está incompleta":"the gcc installation is incomplete","la instalación de gcc está incompleta (¿falta binutils?)":"the gcc installation is incomplete (is binutils missing?)","la lambda no devuelve ":"the lambda does not return ","la lambda no devuelve {0} en todos los caminos":"the lambda does not return {0} on all paths","la negación es `not x` y «distinto» es `!=`":"negation is `not x` and \"not equal\" is `!=`","la salida no se vuelve a leer":"the output is not read back","la variable '":"the variable '","la variable '{0}' no existe":"the variable '{0}' does not exist","la variable del bucle":"the loop variable","la variante":"the variant","la variante ":"the variant ","la variante '":"variant '","la variante '{0}' ya existe como nombre":"the variant '{0}' already exists as a name","la variante {0} lleva {1} valor(es) y recibió {2}":"variant {0} takes {1} value(s) but received {2}","la variante {0} lleva {1} valor(es): {2}({3})":"variant {0} takes {1} value(s): {2}({3})","la variante {0} no lleva valores: escribe {1} sin paréntesis":"variant {0} takes no values: write {1} without parentheses","la variante {0} tiene paréntesis vacíos":"variant {0} has empty parentheses","las comparaciones no se encadenan":"comparisons cannot be chained","las funciones de E/S necesitan declarar `use io` al principio":"I/O functions need to declare `use io` at the top","las rutas no salen de la carpeta del archivo principal":"paths do not leave the folder of the main file","las rutas son relativas a la carpeta del archivo principal":"paths are relative to the folder of the main file","las rutas son relativas al directorio capa (--allow read:DIR / write:DIR), sin '..' ni '/' inicial":"paths are relative to the sandbox directory (--allow read:DIR / write:DIR), with no '..' or leading '/'","len() mide Text, List o Map, no ":"len() measures Text, List or Map, not ","len() mide Text, List o Map, no {0}":"len() measures Text, List or Map, not {0}","llamada de cola con tipos C distintos":"tail call with different C types","lo que declara ":"what ","los campos y elementos no se modifican: crea un valor nuevo":"fields and elements are not mutated: create a new value","los comentarios cambian":"the comments change","los comentarios empiezan con `//`":"comments start with `//`","los datos de un enum se leen con match":"enum data is read with match","los dos valores deben ser del mismo tipo: dec(x), int(x) o text(x)":"the two values must be of the same type: dec(x), int(x) or text(x)","los límites de for deben ser Int":"for bounds must be Int","los límites de s[a..b] deben ser Int, no ":"the bounds of s[a..b] must be Int, not ","los límites de s[a..b] deben ser Int, no {0}":"the bounds of s[a..b] must be Int, not {0}","los módulos no pueden importarse en círculo; mueve lo común a un tercer módulo":"modules cannot import each other in a cycle; move the common parts to a third module","los textos van entre comillas dobles: \"así\"":"strings go in double quotes: \"like this\"","los tipos de las instancias de funciones genéricas son demasiado grandes en total (máximo ":"the types of generic function instances are too large in total (maximum ","los tipos de las instancias de funciones genéricas son demasiado grandes en total (máximo {0} partes)":"the types of generic function instances are too large in total (maximum {0} parts)","los índices de un Text son posiciones en bytes y deben caer entre dos caracteres":"Text indexes are byte positions and must fall between two characters","main() no recibe parámetros, devuelve nada o Int (código de salida) y no es pure":"main() takes no parameters, returns nothing or Int (exit code), and is not pure","marca '{0}' como pure fn si no tiene efectos":"mark '{0}' as pure fn if it has no effects","marca ese tipo `pub` o no lo uses en la interfaz pública":"mark that type `pub` or do not use it in the public interface","marca la función o la lambda como pure fn":"mark the function or the lambda as pure fn","match trabaja con Maybe, Result o un enum, no ":"match works with Maybe, Result or an enum, not ","match trabaja con Maybe, Result o un enum, no {0}":"match works with Maybe, Result or an enum, not {0}","mensaje de Err":"Err message","mira '{0}' con match o `?` antes de asignarla otra vez":"inspect '{0}' with match or `?` before assigning it again","mira '{0}' con match o `?`, o quita el parámetro: una función que ignora un Result no lo puede recibir":"inspect '{0}' with match or `?`, or drop the parameter: a function that ignores a Result cannot receive one","mira el resultado con match o con `?` (let n = ...?); no lo guardes en una variable que no uses":"inspect the result with match or `?` (let n = ...?); do not store it in an unused variable","monta /proc o ejecuta Tenaxo en un sistema Linux con procfs":"mount /proc or run Tenaxo on a Linux system with procfs","márcalo `pub` en ":"mark it `pub` in ","márcalo `pub` en {0} para poder usar {1}.{2}":"mark it `pub` in {0} to be able to use {1}.{2}","módulo desconocido '":"unknown module '","módulo desconocido '{0}' (solo existe 'io')":"unknown module '{0}' (only 'io' exists)","no es idempotente":"is not idempotent","no es un archivo regular":"is not a regular file","no es un nombre de archivo":"is not a file name","no es una carpeta":"is not a folder","no existe":"does not exist","no nombra un archivo":"does not name a file","no nombra un archivo (termina en '/')":"does not name a file (it ends in '/')","no puede tener componentes vacíos, '.' ni '..'":"cannot have empty components, '.' or '..'","no queda espacio en la carpeta temporal; libera espacio o indica otra con TMPDIR":"no space left in the temporary folder; free up space or set another one with TMPDIR","no se encuentra ":"not found: ","no se encuentra la función de C {0} al enlazar":"C function {0} not found when linking","no se pudo crear un archivo temporal":"could not create a temporary file","no se puede abrir la carpeta del proyecto: ":"cannot open the project folder: ","no se puede abrir la carpeta del proyecto: {0}":"cannot open the project folder: {0}","no se puede conservar el propietario (":"cannot preserve the owner (","no se puede crear una carpeta temporal: ":"cannot create a temporary folder: ","no se puede ejecutar el programa compilado en ":"cannot execute the compiled program in ","no se puede ejecutar gcc (":"cannot execute gcc (","no se puede escribir en la carpeta temporal ":"cannot write to the temporary folder ","no se puede leer":"cannot read","no se puede leer el archivo: ":"cannot read the file: ","no se puede leer el módulo '":"cannot read the module '","no se puede leer el módulo '{0}': /proc no está disponible (se necesita para abrir sin riesgo el archivo ya comprobado)":"cannot read the module '{0}': /proc is not available (needed to safely reopen the already verified file)","no se puede leer el módulo '{0}': es un enlace simbólico; los enlaces simbólicos no se siguen":"cannot read the module '{0}': it is a symbolic link; symbolic links are not followed","no se puede leer el módulo '{0}': {1}":"cannot read the module '{0}': {1}","no se puede llamar a un valor de tipo ":"cannot call a value of type ","no se puede llamar a un valor de tipo {0}":"cannot call a value of type {0}","no se puede mezclar ":"cannot mix ","no se puede mezclar {0} y {1} con '{2}'":"cannot mix {0} and {1} with '{2}'","no se puede saber dónde está (":"cannot determine where it is (","no se pueden deducir los tipos de '":"cannot deduce the types of '","no se pueden deducir los tipos de '{0}'":"cannot infer the types of '{0}'","no se sabe de qué tipo es esta lista vacía":"the type of this empty list is unknown","no se sabe de qué tipo es este Err":"the type of this Err is unknown","no se sabe de qué tipo es este Map vacío":"the type of this empty Map is unknown","no se sabe de qué tipo es este None":"the type of this None is unknown","número demasiado grande para Dec":"number too large for Dec","número demasiado grande para Int (64 bits)":"number too large for Int (64 bits)","par_map() necesita una función pure (se ejecuta en varios hilos a la vez)":"par_map() needs a pure function (it runs on several threads at once)","par_map() necesita una lambda o el nombre de una función (no una variable de tipo función)":"par_map() needs a lambda or the name of a function (not a variable of function type)","par_map() reparte listas de Int, Dec o Bool, no {0}":"par_map() splits lists of Int, Dec or Bool, not {0}","par_map() trabaja con listas, no {0}":"par_map() works on lists, not {0}","par_map(): la función debe devolver Int, Dec o Bool, no {0}":"par_map(): the function must return Int, Dec or Bool, not {0}","par_map(): la función debe ser pure fn({0}) -> Int, Dec o Bool, no {1}":"par_map(): the function must be pure fn({0}) -> Int, Dec or Bool, not {1}","par_map(): la lambda captura '{0}', que no es Int, Dec ni Bool":"par_map(): the lambda captures '{0}', which is not Int, Dec or Bool","para declarar usa un solo '=': ":"to declare use a single '=': ","para números usa: for i in 0..10":"for numbers use: for i in 0..10","para otros tipos usa map(); par_map no comparte valores con referencias entre hilos":"for other types use map(); par_map does not share reference-counted values between threads","para otros tipos usa sort_by(lista, fn(a: T, b: T) -> Bool { ... })":"for other types use sort_by(list, fn(a: T, b: T) -> Bool { ... })","para un Map usa: for k in keys(m)":"for a Map use: for k in keys(m)","parámetro '":"parameter '","parámetro '{0}' de '{1}': se esperaba {2} y es {3}":"parameter '{0}' of '{1}': expected {2} but got {3}","parámetro '{0}' repetido":"duplicate parameter '{0}'","parámetro de tipo '":"type parameter '","parámetro de tipo '{0}' no válido (de 1 a 3 letras mayúsculas A-Z)":"invalid type parameter '{0}' (1 to 3 uppercase letters A-Z)","parámetro de tipo '{0}' repetido o ya es un tipo":"type parameter '{0}' is repeated or is already a type","pasa a par_map una lambda que solo use sus parámetros y valores Int, Dec o Bool de fuera":"pass par_map a lambda that only uses its parameters and outside Int, Dec or Bool values","pasa el Ctx de main a las funciones que lo necesiten":"pass the Ctx from main to the functions that need it","patrón '":"pattern '","patrón '{0}' no válido para {1}":"invalid pattern '{0}' for {1}","pon un salto de línea antes de esta instrucción":"put a line break before this statement","programa demasiado grande ({0} piezas; máximo {1})":"program too large ({0} pieces; maximum {1})","programa demasiado grande para compilar dentro de los límites de gcc (":"program too large to compile within the gcc limits (","programa demasiado grande para compilar dentro de los límites de gcc ({0} GiB, {1} s de CPU, {2} s en total)":"program too large to compile within the gcc limits ({0} GiB, {1} s of CPU, {2} s in total)","quita 'pure' o pasa el valor como parámetro":"remove 'pure' or pass the value as a parameter","quita el `->`: el test pasa si no falla ningún assert":"remove the `->`: the test passes if no assert fails","rango [{0}..{1}] fuera del texto (tamaño {2} bytes)":"range [{0}..{1}] out of the text (size {2} bytes)","reporta este archivo como un error de `tenaxo fmt`":"report this file as a bug in `tenaxo fmt`","round(valor: Dec, decimales: Int)":"round(value: Dec, decimals: Int)","ruta de import no válida: ":"invalid import path: ","ruta de import no válida: no es UTF-8":"invalid import path: it is not UTF-8","ruta de import no válida: {0}":"invalid import path: {0}","ruta no permitida: ":"path not allowed: ","ruta no permitida: {0}":"path not allowed: {0}","rutas de proyecto como \"util.tnax\" o \"lib/util.tnax\"":"project paths like \"util.tnax\" or \"lib/util.tnax\"","se esperaba ":"expected ","se esperaba '":"expected '","se esperaba ')' al final de la interpolación y llegó '":"expected ')' at the end of the interpolation but got '","se esperaba ')' al final de la interpolación y llegó '{0}'":"expected ')' at the end of the interpolation but found '{0}'","se esperaba '{' y llegó '='":"expected '{' but found '='","se esperaba '{0}' y llegó '{1}'":"expected '{0}' but found '{1}'","se esperaba {0} y llegó '{1}'":"expected {0} but found '{1}'","sin permiso de escritura":"no write permission","sin permiso de escritura en la carpeta (el binario se escribe en un archivo nuevo y se coloca con rename)":"no write permission on the folder (the binary is written to a new file and moved with rename)","sin permiso de lectura":"without read permission","sin permiso de paso (x) en una carpeta de su ruta":"without traverse permission (x) on a folder in its path","solo se indexan listas, no ":"only lists are indexed, not ","solo se indexan listas, no {0}":"only lists are indexed, not {0}","solo se puede asignar a una variable entera":"you can only assign to a whole variable","solo se pueden usar como valor las funciones con -> Tipo":"only functions with -> Type can be used as a value","solo se recortan Text con s[a..b], no ":"only Text is sliced with s[a..b], not ","solo se recortan Text con s[a..b], no {0}":"only Text is sliced with s[a..b], not {0}","sort() ordena listas de Int, Dec o Text, no ":"sort() sorts lists of Int, Dec or Text, not ","sort() ordena listas de Int, Dec o Text, no {0}":"sort() sorts lists of Int, Dec or Text, not {0}","struct recursivo por valor: ":"recursive struct by value: ","struct recursivo por valor: {0}":"recursive struct by value: {0}","sus campos struct se guardan dentro: usa List[...] o un enum para guardar una referencia":"its struct fields are stored inline: use List[...] or an enum to store a reference","tenaxo: --allow necesita un valor: read, write, stderr, args, clock, read:DIR o write:DIR":"tenaxo: --allow needs a value: read, write, stderr, args, clock, read:DIR or write:DIR","tenaxo: --allow solo se usa con `run` y `test` (un binario construido recibe las capacidades al arrancar: ./programa --allow ...)":"tenaxo: --allow is only used with `run` and `test` (a built binary receives the capabilities at startup: ./program --allow ...)","tenaxo: --allow y los argumentos no tienen efecto con `fmt`":"tenaxo: --allow and the arguments have no effect with `fmt`","tenaxo: --check y --write no se combinan (--check no escribe nada)":"tenaxo: --check and --write do not combine (--check writes nothing)","tenaxo: --jobs necesita un número entre 1 y 64, no '":"tenaxo: --jobs needs a number between 1 and 64, not '","tenaxo: --jobs necesita un número entre 1 y 64, no '{0}'":"tenaxo: --jobs needs a number between 1 and 64, not '{0}'","tenaxo: --lang=en o --lang=es (una vez)":"tenaxo: use --lang=en or --lang=es (once)","tenaxo: --link=NOMBRE necesita --ffi y un nombre de biblioteca (letras, cifras, _ . + -), no '{0}'":"tenaxo: --link=NAME needs --ffi and a library name (letters, digits, _ . + -), not '{0}'","tenaxo: --mem-limit=MB debe estar entre 16 y 1024":"tenaxo: --mem-limit=MB must be between 16 and 1024","tenaxo: --root necesita la carpeta raíz del proyecto":"tenaxo: --root needs the project root folder","tenaxo: --root solo se usa con `check` y `test`":"tenaxo: --root is only used with `check` and `test`","tenaxo: --wasm no admite extern fn":"tenaxo: --wasm does not support extern fn","tenaxo: --wasm todavía no admite programas con `use io` (sí print y read_line)":"tenaxo: --wasm does not yet support programs with `use io` (print and read_line are supported)","tenaxo: --wasm y --sanitize no se combinan (ASan no existe en WebAssembly)":"tenaxo: --wasm and --sanitize do not combine (ASan does not exist in WebAssembly)","tenaxo: argumento no reconocido '":"tenaxo: unrecognized argument '","tenaxo: argumento no reconocido '{0}' (build admite solo -o RUTA)":"tenaxo: unrecognized argument '{0}' (build only accepts -o PATH)","tenaxo: argumento no reconocido '{0}' ({1} admite un solo archivo; las capacidades van con --allow)":"tenaxo: unrecognized argument '{0}' ({1} accepts a single file; capabilities go with --allow)","tenaxo: capacidad no válida '":"tenaxo: invalid capability '","tenaxo: capacidad no válida '{0}' (use: read, write, stderr, args, clock, net, net:HOST, read:DIR, write:DIR)":"tenaxo: invalid capability '{0}' (use: read, write, stderr, args, clock, net, net:HOST, read:DIR, write:DIR)","tenaxo: capacidad repetida en --allow":"tenaxo: repeated capability in --allow","tenaxo: el programa declara extern fn: llama a C sin las garantías de Tenaxo; compílalo con --ffi para aceptarlo (y --link=NOMBRE para cada biblioteca)":"tenaxo: the program declares extern fn: it calls C without Tenaxo's guarantees; compile it with --ffi to accept that (and --link=NAME for each library)","tenaxo: el programa no declara `use io`: --allow no tiene efecto en sus tests":"tenaxo: the program does not declare `use io`: --allow has no effect on its tests","tenaxo: el programa no declara `use io`: --allow y los argumentos no tienen efecto (los programas sin `use io` no reciben capacidades ni argumentos)":"tenaxo: the program does not declare `use io`: --allow and the arguments have no effect (programs without `use io` receive no capabilities or arguments)","tenaxo: el programa terminó por la señal ":"tenaxo: the program was terminated by signal ","tenaxo: el programa terminó por la señal {0}":"tenaxo: program terminated by signal {0}","tenaxo: error al escribir la salida":"tenaxo: error writing the output","tenaxo: falta la ruta del binario después de -o":"tenaxo: missing the binary path after -o","tenaxo: interrumpido por la señal ":"tenaxo: interrupted by signal ","tenaxo: interrumpido por la señal {0}":"tenaxo: interrupted by signal {0}","tenaxo: la opción '":"tenaxo: the option '","tenaxo: la opción '--link' no tiene efecto con `{0}` (solo `run`, `build` y `test` compilan el binario)":"tenaxo: the option '--link' has no effect with `{0}` (only `run`, `build` and `test` build the binary)","tenaxo: la opción '{0}' no tiene efecto con `{1}` (solo `run`, `build` y `test` compilan el binario)":"tenaxo: option '{0}' has no effect with `{1}` (only `run`, `build` and `test` compile the binary)","tenaxo: los argumentos del programa (después de `--`) solo se usan con `run` (un binario construido los recibe al arrancar: ./programa --allow args -- ARG...)":"tenaxo: program arguments (after `--`) are only used with `run` (a built binary receives them at startup: ./program --allow args -- ARG...)","tenaxo: ningún test contiene '":"tenaxo: no test contains '","tenaxo: ningún test contiene '{0}' en su nombre (--filter): no se ejecutó ninguno":"tenaxo: no test contains '{0}' in its name (--filter): none were run","tenaxo: no se encuentra la biblioteca estándar de Python (¿PYTHONHOME?); usa ./tenaxo.py o python3 -I tenaxo.py\n":"tenaxo: Python standard library not found (PYTHONHOME?); use ./tenaxo.py or python3 -I tenaxo.py\n","tenaxo: no se puede escribir ":"tenaxo: cannot write ","tenaxo: no se puede escribir el binario en ":"tenaxo: cannot write the binary to ","tenaxo: no se puede escribir el binario en {0}: es el fuente de un módulo":"tenaxo: cannot write binary to {0}: it is a module source file","tenaxo: no se puede escribir el binario en {0}: {1}":"tenaxo: cannot write binary to {0}: {1}","tenaxo: no se puede escribir {0}: {1}":"tenaxo: cannot write {0}: {1}","tenaxo: no se puede formatear ":"tenaxo: cannot format ","tenaxo: no se puede formatear {0}: {1}":"tenaxo: cannot format {0}: {1}","tenaxo: no se puede leer ":"tenaxo: cannot read ","tenaxo: no se puede leer {0}: {1}":"tenaxo: cannot read {0}: {1}","tenaxo: no se reescribe ":"tenaxo: not rewriting ","tenaxo: no se reescribe {0}: es de solo lectura (modo {1}); dale permiso de escritura (chmod u+w) o usa tenaxo fmt sin --write":"tenaxo: not rewriting {0}: it is read-only (mode {1}); grant write permission (chmod u+w) or use tenaxo fmt without --write","tenaxo: no se reescribe {0}: no hay permiso de escritura en la carpeta {1}":"tenaxo: not rewriting {0}: no write permission on directory {1}","tenaxo: no se reescribe {0}: no hay permiso de escritura en la carpeta {1} (--write crea un temporal ahí y lo renombra); dale permiso de escritura (chmod u+w) o usa tenaxo fmt sin --write":"tenaxo: not rewriting {0}: no write permission on directory {1} (--write creates a temp file there and renames it); grant write permission (chmod u+w) or use tenaxo fmt without --write","tenaxo: opción desconocida '":"tenaxo: unknown option '","tenaxo: opción desconocida '{0}'":"tenaxo: unknown option '{0}'","tenaxo: opción repetida '":"tenaxo: repeated option '","tenaxo: opción repetida '--root'":"tenaxo: repeated option '--root'","tenaxo: opción repetida '{0}'":"tenaxo: duplicate option '{0}'","tenaxo: solo se admite un directorio capa ":"tenaxo: only one capability directory ","tenaxo: solo se admite un directorio capa {0}DIR por ejecución":"tenaxo: only one {0}DIR layer directory per run is supported","tenaxo: un argumento contiene un byte nulo":"tenaxo: an argument contains a null byte","texto sin cerrar (falta la comilla final en esta línea)":"unterminated text (missing closing quote on this line)","textos con interpolación anidados a más de ":"strings with interpolation nested more than ","textos con interpolación anidados a más de {0} niveles":"interpolated strings nested more than {0} levels deep","tiene más de ":"has more than ","tipo demasiado anidado al usar la función genérica '":"type too deeply nested when calling generic function '","tipo demasiado anidado al usar la función genérica '{0}' (máximo {1} niveles)":"type too deeply nested when using the generic function '{0}' (maximum {1} levels)","tipo demasiado grande al usar la función genérica '":"type too large when calling generic function '","tipo demasiado grande al usar la función genérica '{0}' (máximo {1} partes)":"type too large when using the generic function '{0}' (maximum {1} parts)","tipo demasiado grande al usar la función genérica '{0}': su firma con los tipos deducidos pasa de {1} partes o {2} niveles":"type too large when using the generic function '{0}': its signature with the inferred types exceeds {1} parts or {2} levels","tipo demasiado grande dentro de la función genérica '":"type too large inside generic function '","tipo demasiado grande dentro de la función genérica '{0}': con los tipos deducidos, {1} crece más de {2} niveles o {3} partes":"type too large inside the generic function '{0}': with the inferred types, {1} grows beyond {2} levels or {3} parts","tipo demasiado grande dentro de la función genérica '{0}': los tipos deducidos le añaden más de {1} niveles o {2} partes":"type too large inside the generic function '{0}': the inferred types add more than {1} levels or {2} parts","tipo desconocido '":"unknown type '","tipo desconocido '{0}'":"unknown type '{0}'","tipos: Int, Dec, Bool, Text, List[T], Maybe[T], Result[T], Map[K, V], fn(...) -> T, un struct o un enum":"types: Int, Dec, Bool, Text, List[T], Maybe[T], Result[T], Map[K, V], fn(...) -> T, a struct or an enum","todas las claves del Map son del mismo tipo (":"all keys of the Map are of the same type (","todas las claves del Map son del mismo tipo ({0} y {1})":"all Map keys must be of the same type ({0} and {1})","todos los campos son obligatorios":"all fields are mandatory","todos los elementos de una lista son del mismo tipo (":"all elements of a list are of the same type (","todos los elementos de una lista son del mismo tipo ({0} y {1})":"all elements of a list must be of the same type ({0} and {1})","todos los valores del Map son del mismo tipo (":"all values of the Map are of the same type (","todos los valores del Map son del mismo tipo ({0} y {1})":"all Map values must be of the same type ({0} and {1})","un Ctx es opaco: no se puede convertir a texto, tampoco dentro de otro valor":"a Ctx is opaque: it cannot be converted to text, not even inside another value","un Ctx es opaco: no se puede convertir a texto, tampoco dentro de otro valor (al usar la función genérica '":"a Ctx is opaque: it cannot be converted to text, not even inside another value (when using the generic function '","un Ctx es opaco: no se puede convertir a texto, tampoco dentro de otro valor (al usar la función genérica '{0}' con {1})":"a Ctx is opaque: it cannot be converted to text, not even inside another value (when using the generic function '{0}' with {1})","un Ctx es opaco: no tiene campos":"a Ctx is opaque: it has no fields","un Ctx no se construye: lo recibe main":"a Ctx is not constructed: main receives it","un campo":"a field","un enum":"an enum","un nombre":"a name","un parámetro":"a parameter","un parámetro de tipo":"a type parameter","un patrón (Some, None, Ok, Err o una variante)":"a pattern (Some, None, Ok, Err or a variant)","un patrón de otro módulo es modulo.Variante: usa una variante `pub` de un enum de ":"a pattern from another module is module.Variant: use a `pub` variant of an enum from ","un patrón de otro módulo es modulo.Variante: usa una variante `pub` de un enum de {0}":"a pattern from another module is module.Variant: use a `pub` variant of an enum from {0}","un programa con `use io` no tiene ":"a program with `use io` does not have ","un programa con `use io` no tiene {0}() sin Ctx":"a program with `use io` has no {0}() without Ctx","un struct":"a struct","un test no devuelve valor":"a test returns no value","un test no recibe parámetros (con `use io`, solo `ctx: Ctx`)":"a test takes no parameters (with `use io`, only `ctx: Ctx`)","un test no recibe parámetros; con `use io` puede recibir solo `ctx: Ctx`":"a test takes no parameters; with `use io` it can receive only `ctx: Ctx`","un tipo":"a type","una extern fn no puede ser genérica":"an extern fn cannot be generic","una extern fn no tiene cuerpo: termina tras su firma":"an extern fn has no body: it ends after its signature","una extern fn solo devuelve Int, Bool, Dec o Text, no {0}":"an extern fn can only return Int, Bool, Dec or Text, not {0}","una extern fn solo recibe Int, Bool, Dec o Text (el parámetro '{0}' es {1})":"an extern fn only takes Int, Bool, Dec or Text (parameter '{0}' is {1})","una extern fn solo se usa en su módulo: envuélvela en una pub fn":"an extern fn is only used in its own module: wrap it in a pub fn","una función":"a function","una función genérica que se llama a sí misma con un tipo cada vez mayor no termina":"a generic function calling itself with a growing type does not terminate","una instrucción por línea":"one statement per line","una lambda no puede capturar '":"a lambda cannot capture '","una lambda no puede capturar '{0}', que es var (mutable)":"a lambda cannot capture '{0}', which is var (mutable)","una pure fn no puede llamar a '":"a pure fn cannot call '","una pure fn no puede llamar a '{0}', que no es pure":"a pure fn cannot call '{0}', which is not pure","una pure fn no puede usar ":"a pure fn cannot use ","una pure fn no puede usar {0}()":"a pure fn cannot use {0}()","una pure fn solo puede llamar a funciones de tipo 'pure fn(...)'":"a pure fn can only call functions of type 'pure fn(...)'","una pure fn solo puede pasar a ":"a pure fn can only pass ","una pure fn solo puede pasar a {0}() funciones de tipo pure fn(...)":"a pure fn can only pass functions of type pure fn(...) to {0}()","una variable siempre empieza con valor: ":"a variable always starts with a value: ","una variante":"a variant","usa ":"use ","usa 'and': a < b and b < c":"use 'and': a < b and b < c","usa List[...] o un enum para guardar el mismo tipo dentro":"use List[...] or an enum to store the same type inside","usa `as` para distinguirlos: import \"":"use `as` to distinguish them: import \"","usa `as` para distinguirlos: import \"{0}\" as otro_nombre":"use `as` to distinguish them: import \"{0}\" as another_name","usa match para tratar el caso aquí":"use match to handle the case here","usa match, o haz que la función devuelva Result[...]":"use match, or make the function return Result[...]","usa otro nombre":"use another name","usa un alias: import \"":"use an alias: import \"","usa un alias: import \"{0}\" as nombre":"use an alias: import \"{0}\" as name","usa una comparación: assert(x == 3)":"use a comparison: assert(x == 3)","usa una mayúscula corta: fn id[T](x: T) -> T":"use a short uppercase: fn id[T](x: T) -> T","usa {0}.nombre para lo que exporta el módulo":"use {0}.name for what the module exports","usa {0}.nombre para lo que exporta {1}":"use {0}.name for what {1} exports","vacía":"empty","valor de ":"value of ","ya existe y no es un programa compilado; elige el nombre con -o RUTA (con -o se sustituye)":"already exists and is not a compiled program; choose the name with -o PATH (with -o it is replaced)","{0} '{1}' ya existe en este módulo":"{0} '{1}' already exists in this module","{0} lleva un solo valor":"{0} takes a single value","{0} lleva {1} valor(es) y el patrón nombra {2}":"{0} carries {1} value(s) and the pattern names {2}","{0} necesita un nombre: {1}(x)":"{0} needs a name: {1}(x)","{0} no tiene el campo '{1}'":"{0} has no field '{1}'","{0} pasados, {1} fallados":"{0} passed, {1} failed","{0}() lee un Text, no {1}":"{0}() reads a Text, not {1}","{0}() necesita el Ctx como primer valor, no {1}":"{0}() needs the Ctx as the first value, not {1}","{0}() recibe {1} valor(es) y recibió {2}":"{0}() takes {1} value(s) but received {2}","{0}() trabaja con Map, no {1}":"{0}() works on a Map, not {1}","{0}() trabaja con listas, no {1}":"{0}() works with lists, not {1}","{0}(): el valor {1} debe ser Text, no {2}":"{0}(): the value {1} must be Text, not {2}","{0}(): la función debe ser {1}, no {2}":"{0}(): the function must be {1}, not {2}","{0}(texto: Text, i: Int), no {1}({2}, {3})":"{0}(text: Text, i: Int), not {1}({2}, {3})","{0}: necesita formato (tenaxo fmt {1} --write)":"{0}: needs formatting (tenaxo fmt {1} --write)","{0}: se esperaba {1} y es {2}":"{0}: expected {1} but it is {2}","¿querías asignar? '==' compara y su resultado se pierde: para asignar usa un solo '=' (nombre = valor). ":"Did you mean to assign? '==' compares and its result is lost: to assign use a single '=' (name = value). ","¿quisiste comparar con '=='? '=' solo asigna a una variable y no se usa dentro de una condición":"did you mean to compare with '=='? '=' only assigns to a variable and is not used inside a condition","¿quisiste decir ":"did you mean ","índice":"index"}}"""
+
+
+def _tr_tables():
+    global _TR
+    if _TR is None:
+        data = json.loads(_TR_DATA)
+        exact, tmpl, frag = data["m"], [], []
+        for es, en in exact.items():
+            if re.search(r"(?<!\{)\{\d+\}", es):
+                parts = re.split(r"(?<!\{)\{(\d+)\}", es.replace("{{", "\0").replace("}}", "\1"))
+                lit = lambda t: re.escape(t.replace("\0", "{").replace("\1", "}"))
+                rx = "".join(lit(p) if i % 2 == 0 else "(.*?)" for i, p in enumerate(parts))
+                nlit = sum(len(p) for p in parts[::2])
+                tmpl.append((nlit, re.compile(rx, re.S), es, en, parts[0] != "" and parts[-1] != "" and nlit >= 8))
+            elif len(es) >= 4:
+                frag.append((es, en))
+        tmpl.sort(key=lambda x: -x[0])
+        frag.sort(key=lambda x: -len(x[0]))
+        _TR = (exact, tmpl, frag, data["c"])
+    return _TR
+
+
+def _fill(en, groups):
+    out = en.replace("{{", "\0").replace("}}", "\1")
+    out = re.sub(r"\{(\d+)\}", lambda m: groups[int(m.group(1))] if int(m.group(1)) < len(groups) else m.group(0), out)
+    return out.replace("\0", "{").replace("\1", "}")
+
+
+def tr(s, depth=0):
+    """Texto de un mensaje en el idioma elegido (en español, tal cual)."""
+    if not s or not isinstance(s, str) or lang() == "es":
+        return s
+    exact, tmpl, frag, _ = _tr_tables()
+    if s in exact:
+        return exact[s]
+    for _, rx, es, en, _inner in tmpl:
+        m = rx.fullmatch(s)
+        if m:
+            g = [tr(x, depth + 1) if depth < 3 else x for x in m.groups()]
+            return _fill(en, g)
+    if depth:
+        return s
+    for _, rx, es, en, inner in tmpl:
+        if inner:
+            s = rx.sub(lambda m: _fill(en, [tr(x, 1) for x in m.groups()]), s)
+    for es, en in frag:
+        if es in s:
+            s = s.replace(es, en)
+    return s
+
+
+def tr_line(s):
+    """Una línea ya compuesta (stderr de Tenaxo): solo plantillas completas; nada de lo que va en los huecos (rutas, nombres)
+    se toca salvo que sea a su vez un mensaje conocido."""
+    if not s or lang() == "es":
+        return s
+    exact, tmpl, _, _ = _tr_tables()
+    if s in exact:
+        return exact[s]
+    for _, rx, es, en, _inner in tmpl:
+        m = rx.fullmatch(s)
+        if m:
+            return _fill(en, [exact.get(x, x) for x in m.groups()])
+    return s
+
+
+_TR_C = None
+
+
+def tr_c(csrc):
+    """C de un programa con los mensajes de ejecución en el idioma elegido: cada literal C que es un mensaje conocido, entero.
+    Una sola pasada (sin las tablas de mensajes del compilador, que solo se preparan si hay un error que mostrar)."""
+    global _TR_C
+    if lang() == "es":
+        return csrc
+    if _TR_C is None:
+        tab = json.loads(_TR_DATA)["c"]
+        _TR_C = (tab, re.compile(r'"(' + "|".join(re.escape(k) for k in sorted(tab, key=len, reverse=True)) + r')"'))
+    tab, rx = _TR_C
+    return rx.sub(lambda m: '"' + tab[m.group(1)] + '"', csrc)
 
 
 class EnvProblem(Exception):
@@ -7669,11 +8151,11 @@ GCC_ENV_ERRORS = [
 
 # (v0.4) --wasm: WebAssembly WASI (wasm32-wasi) con clang y wasi-libc. Sin endurecimiento de ELF (no aplica); la pila va
 # primero en la memoria: un desbordamiento es un trap de la máquina, nunca escribe sobre los datos.
-WASM_FLAGS = ["--target=wasm32-wasi", "-Wno-unknown-warning-option", "-Wno-unknown-attributes", "-Wl,--stack-first",
+WASM_FLAGS = ["--target=wasm32-wasi", "-mtail-call", "-Wno-unknown-warning-option", "-Wno-unknown-attributes", "-Wl,--stack-first",
               "-Wl,-z,stack-size=8388608"]
 
 
-def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False):
+def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False, links=()):
     """Compila `csrc` en la carpeta temporal privada `d`: prog.c -> prog. Ninguna ruta del usuario llega a gcc: su carpeta actual es `d`
     y sus argumentos son fijos (opciones de CFLAGS, `prog.c`, `prog`). Lanza EnvProblem si el fallo es del equipo."""
     gcc = find_gcc() if not wasm else find_clang_wasm()
@@ -7689,6 +8171,9 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False):
         # (v0.4) --fast: sin optimizar (compila antes). _FORTIFY_SOURCE necesita optimización: se quita; el resto del
         # endurecimiento (protector de pila, PIE, relro) y todas las comprobaciones de Tenaxo siguen igual.
         flags = [f for f in flags if f not in ("-O2", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3")] + ["-O0"]
+    if debug_info:
+        # (v0.5) --debug-info: para gdb/lldb, sin optimizar y con información de depuración (las líneas son las del .tnax)
+        flags = [f for f in flags if f not in ("-O2", "-O0", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3")] + ["-O0", "-g3", "-fno-omit-frame-pointer"]
     if csrc.count("\n") > BIG_C_LINES:
         flags = [f if f != "-O2" else "-O1" for f in flags]   # funciones enormes: optimización más ligera
     if mem_mb:
@@ -7702,7 +8187,7 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False):
     key = None
     if cdir:
         try:
-            key = _cache_key(gcc, flags, csrc)
+            key = _cache_key(gcc, flags + ["-l" + x for x in links], csrc)
         except OSError:
             cdir = None
     if cdir and _cache_get(cdir, key, os.path.join(d, "prog")):
@@ -7720,7 +8205,9 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False):
                          "TMPDIR") from None
     while True:
         try:
-            p = spawn([gcc, *flags, "-o", "prog", "prog.c", *(["-lcurl"] if "\n#define K_USES_HTTP 1\n" in csrc else [])], True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
+            p = spawn([gcc, *flags, "-o", "prog", "prog.c", *(["-lcurl"] if "\n#define K_USES_HTTP 1\n" in csrc else []),
+                       *("-l" + x for x in links), *(["-pthread"] if "#define K_THREADS 1\n" in csrc and not wasm else [])],
+                      True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=limits)
         except (OSError, subprocess.SubprocessError) as e:
             raise EnvProblem(f"no se puede ejecutar gcc ({safe_path(gcc)}): {getattr(e, 'strerror', None) or e}") from None
@@ -7926,7 +8413,7 @@ def report(e, path, as_json):
     line = e.line
     if line >> 24 and (line >> 24) < len(MODPATHS):     # H7: la línea lleva el índice del módulo en que ocurrió el error
         path, line = MODPATHS[line >> 24], line & 0xFFFFFF
-    msg, hint = show(e.msg), show(e.hint)
+    msg, hint = show(tr(e.msg)), show(tr(e.hint))
     if path_idx_nonmain(e) or len(MODPATHS) > 1:
         # (H8 m3) en un programa con módulos NINGÚN mensaje cita más de 40 caracteres seguidos de un identificador (tipos,
         # funciones, variantes, campos incluidos) ni de un texto entre comillas: lo que viene de un módulo no se copia entero
@@ -7943,14 +8430,14 @@ def report(e, path, as_json):
     else:
         print(f"{safe_path(path)}:{line}:{e.col}: error {e.code}: {safe(msg)}", file=sys.stderr)
         if hint:
-            print(f"  ayuda: {safe(hint)}", file=sys.stderr)
+            print(f"  {'ayuda' if lang() == 'es' else 'help'}: {safe(hint)}", file=sys.stderr)
 
 
 def report_fault(code, msg, path, as_json, **extra):
     """Fallo que no es del programa (K900 y K901: error de Tenaxo; K903: del equipo): con --json también sale una línea JSON (o6)."""
     if as_json:
-        print_json({"ok": False, "file": raw_path(path), "code": code, "message": msg, **extra})
-    print(f"tenaxo: {safe(msg)}", file=sys.stderr)
+        print_json({"ok": False, "file": raw_path(path), "code": code, "message": tr(msg), **extra})
+    print(f"tenaxo: {safe(tr(msg))}", file=sys.stderr)
 
 
 def unreadable(path, why, as_json):
@@ -8343,7 +8830,7 @@ def run_tests(binary, path, allows, filt, jobs=1):
         trunc = [(n_, tot[k]) for n_, k in (("stdout", "out"), ("stderr", "err")) if tot[k] > TEST_OUT_CAP]
         if rc == 0:
             ok += 1
-            print(f"  ok      {name}")
+            print(tr_line(f"  ok      {name}"))
             continue
         bad += 1
         if rc == 72 and rec_lines:
@@ -8351,34 +8838,44 @@ def run_tests(binary, path, allows, filt, jobs=1):
             ln = rec[0] if rec and rec[0].isdigit() else "?"
             what = rec[1] if len(rec) > 1 else "assert"
             detail = rec[2] if len(rec) > 2 else ""
-            print(f"  FALLO   {name}")
-            print(f"          {sp}:{ln}: {show_line(what)}" + (f": {show_line(detail)}" if detail else " falló"))
+            print(tr_line(f"  FALLO   {name}"))
+            print(f"          {sp}:{ln}: {show_line(tr(what))}" + (f": {show_line(tr(detail))}" if detail else (" falló" if lang() == "es" else " failed")))
         elif rc == 70:
-            print(f"  PÁNICO  {name}")
-            print(f"          {show_line(diag or 'error de ejecución (el programa no dejó mensaje)')}")
+            print(tr_line(f"  PÁNICO  {name}"))
+            print(tr_line(f"          {show_line(diag or tr('error de ejecución (el programa no dejó mensaje)'))}"))
         elif rc == -999:
-            print(f"  FALLO   {name}")
-            print(f"          no terminó en {TEST_TIMEOUT} s")
+            print(tr_line(f"  FALLO   {name}"))
+            print(tr_line(f"          no terminó en {TEST_TIMEOUT} s"))
         elif rc == -998:
-            print(f"  FALLO   {name}")
-            print(f"          inundó la salida (más de {TEST_OUT_HARD >> 20} MiB en un flujo): se detuvo el test")
+            print(tr_line(f"  FALLO   {name}"))
+            print(tr_line(f"          inundó la salida (más de {TEST_OUT_HARD >> 20} MiB en un flujo): se detuvo el test"))
         elif rc < 0:
-            print(f"  FALLO   {name}")
-            print(f"          terminó por la señal {-rc}")
+            print(tr_line(f"  FALLO   {name}"))
+            print(tr_line(f"          terminó por la señal {-rc}"))
         else:
-            print(f"  FALLO   {name}")
+            print(tr_line(f"  FALLO   {name}"))
             print(f"          terminó con el código {rc}" + (f": {show_line(diag)}" if diag else ""))
         if out_b.strip():
             for ln_ in out_b.decode("utf-8", "replace").rstrip("\n").split("\n")[:10]:      # solo \n separa líneas (un \r se escapa al mostrarlo)
-                print(f"          | {show_line(ln_)}")
+                print(tr_line(f"          | {show_line(ln_)}"))
         for n_, t_ in trunc:
-            print(f"          (salida truncada en {n_}: {t_} bytes escritos; solo se conserva el principio y el final)")
-    print(f"{ok} pasados, {bad} fallados")
+            print(tr_line(f"          (salida truncada en {n_}: {t_} bytes escritos; solo se conserva el principio y el final)"))
+    print(tr_line(f"{ok} pasados, {bad} fallados"))
     sys.stdout.flush()
     return 0 if bad == 0 else 1
 
 
 def main(argv):
+    # (v0.5) --lang=en|es (antes de `--`): idioma de los mensajes; gana a TENAXO_LANG y al locale
+    global LANG
+    cut = argv.index("--") if "--" in argv else len(argv)
+    langs = [a for a in argv[1:cut] if a.startswith("--lang")]
+    if langs:
+        if len(langs) > 1 or langs[0] not in ("--lang=en", "--lang=es"):
+            print(tr("tenaxo: --lang=en o --lang=es (una vez)"), file=sys.stderr)
+            return 2
+        LANG = langs[0][7:]
+        argv = [a for k, a in enumerate(argv) if not (k < cut and a.startswith("--lang"))]
     # --allow CAP / --allow=CAP (se repite): capacidades de E/S del programa (solo con `run`; ver SPEC §5b)
     rest, allows, roots, i, prog_args = [], [], [], 1, None
     while i < len(argv):
@@ -8411,7 +8908,7 @@ def main(argv):
     flag_list = [a for a in rest if a.startswith("--")]
     flags = set(flag_list)
     if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test"):
-        print(__doc__)
+        print(__doc__ if lang() == "es" else HELP_EN)
         return 2
     if any("\0" in a for a in argv):        # (imposible desde un shell; sí desde quien llame a main() como biblioteca)
         print("tenaxo: un argumento contiene un byte nulo", file=sys.stderr)
@@ -8428,7 +8925,7 @@ def main(argv):
             return 2
     # (m5) nada desconocido se ignora: una errata como --alow=write no puede dar un programa «sin permisos» en silencio
     for f in flag_list:
-        if not (f in ("--json", "--sanitize", "--debug", "--fast") or f.startswith("--mem-limit=") or (cmd == "build" and f == "--wasm")
+        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
                 or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and f.startswith(("--filter=", "--jobs=")))):
             print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
             return 2
@@ -8438,6 +8935,15 @@ def main(argv):
     seen = set()
     for f in flag_list:
         opt = f.split("=", 1)[0]
+        if opt == "--link":         # (v0.5) --link=NOMBRE (se repite): -lNOMBRE para las extern fn; solo con --ffi
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}", f[7:]) or "--ffi" not in flag_list:
+                print(f"tenaxo: --link=NOMBRE necesita --ffi y un nombre de biblioteca (letras, cifras, _ . + -), no '{safe_path(f[7:][:40])}'",
+                      file=sys.stderr)
+                return 2
+            if args[0] not in ("run", "build", "test"):
+                print(f"tenaxo: la opción '--link' no tiene efecto con `{args[0]}` (solo `run`, `build` y `test` compilan el binario)", file=sys.stderr)
+                return 2
+            continue
         if opt in seen:
             print(f"tenaxo: opción repetida '{safe_path(opt)}'", file=sys.stderr)
             return 2
@@ -8513,6 +9019,8 @@ def main(argv):
             src = fh.read(MAX_SOURCE_BYTES + 1)
         old = _limit_self()
         try:
+            global DEBUG_INFO
+            DEBUG_INFO = "--debug-info" in flags and cmd in ("run", "build", "test")
             csrc = compile_src(src, path, tests={"test": "run", "check": "check"}.get(cmd, "ignore"), root=root, key=key)
         finally:
             _restore_self(old)
@@ -8548,6 +9056,13 @@ def main(argv):
         return 0
     if cmd == "test" and allows and not LAST_IO:
         print("tenaxo: el programa no declara `use io`: --allow no tiene efecto en sus tests", file=sys.stderr)
+        return 2
+    if "\n#define K_FFI 1\n" in csrc and "--ffi" not in flags:
+        print("tenaxo: el programa declara extern fn: llama a C sin las garantías de Tenaxo; compílalo con --ffi para aceptarlo"
+              " (y --link=NOMBRE para cada biblioteca)", file=sys.stderr)
+        return 2
+    if "\n#define K_FFI 1\n" in csrc and "--wasm" in flags:
+        print("tenaxo: --wasm no admite extern fn", file=sys.stderr)
         return 2
     if cmd == "run" and (allows or prog_args) and not LAST_IO:
         print("tenaxo: el programa no declara `use io`: --allow y los argumentos no tienen efecto (los programas sin "
@@ -8596,7 +9111,8 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
     try:
         if cmd != "build" and os.statvfs(d).f_flag & getattr(os, "ST_NOEXEC", 0):
             raise cannot_exec(PermissionError(), binary)       # se sabe antes de compilar
-        r = build_c(csrc, d, sanitize=sanitize, mem_mb=mem_mb, fast="--fast" in flags, wasm="--wasm" in flags)
+        r = build_c(csrc, d, sanitize=sanitize, mem_mb=mem_mb, fast="--fast" in flags, wasm="--wasm" in flags,
+                    debug_info="--debug-info" in flags, links=[f[7:] for f in flags if f.startswith("--link=")])
         if r.returncode:
             limit_hit = ("out of memory", "virtual memory", "Killed signal", "terminated program", "CPU time limit",
                          "cannot allocate memory", "Cannot allocate memory", "memory exhausted",
@@ -8606,6 +9122,11 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
                 report(TenaxoError("K902", "programa demasiado grande para compilar dentro de los límites de gcc "
                                  f"({gm >> 30} GiB, {gc} s de CPU, {gw} s en total)", 1, 1, "divide el programa en funciones más pequeñas"),
                        path, as_json)
+                return 1
+            if "\n#define K_FFI 1\n" in csrc and "undefined reference to" in r.stderr:
+                miss = sorted(set(re.findall(r"undefined reference to [`'\u2018]([A-Za-z_][A-Za-z0-9_]*)", r.stderr)))[:5]
+                report(TenaxoError("K098", f"no se encuentra la función de C {', '.join(miss) or '?'} al enlazar", 1, 1,
+                                   "añade --link=NOMBRE con la biblioteca que la define (p. ej. --link=m para sqrt o pow)"), path, as_json)
                 return 1
             report_fault("K901", "error interno K901 al compilar el C generado; por favor, repórtalo", path, as_json)
             if "--debug" in flags:
@@ -8690,6 +9211,10 @@ class Err(Out):
         self._tty = True
 
     def flush(self):
+        if lang() == "en" and self._b:
+            # (v0.5) cada línea completa que es un mensaje conocido sale en inglés (ver tr_line)
+            txt = self._b.decode("utf-8", "surrogateescape").split("\n")
+            self._b = bytearray("\n".join(tr_line(x) for x in txt).encode("utf-8", "surrogateescape"))
         data, self._b = memoryview(bytes(self._b)), bytearray()
         try:
             while data:
@@ -8757,3 +9282,6 @@ if __name__ == "__main__":
         GCC_CPU = int(os.environ["TENAXO_TEST_GCC_CPU"])
     STRICT_C = os.environ.get("TENAXO_TEST_STRICT_C") == "1"   # solo para la batería de pruebas (SPEC §5.6)
     sys.exit(entry(sys.argv))
+'''
+_TENAXO_LINE = 138
+_boot(globals())

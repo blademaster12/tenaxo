@@ -1,0 +1,7 @@
+fn agrupa[K, V](m: Map[K, List[V]], x: V) -> Int {
+    return len(m)
+}
+
+fn main() {
+    print(agrupa({"a": []}, 1))
+}

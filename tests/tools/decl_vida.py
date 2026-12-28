@@ -49,7 +49,9 @@ class Check:
                 ref[id(s)] = me.uid(g, s["name"])
             return st0(g, s)
         G.declare, G.stmt = declare, stmt
-        G.gen_fn = lambda g, f, sub, cname: body(g, f["params"], f["body"], lambda: fn0(g, f, sub, cname))
+        # (v0.5) una extern fn no tiene cuerpo ni declara variables: no hay nada que comparar
+        G.gen_fn = lambda g, f, sub, cname: (fn0(g, f, sub, cname) if f.get("extern")
+                                             else body(g, f["params"], f["body"], lambda: fn0(g, f, sub, cname)))
         G.lambda_ = lambda g, e: body(g, e["params"], e["body"], lambda: lam0(g, e))
 
     @staticmethod

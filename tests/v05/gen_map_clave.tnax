@@ -1,0 +1,7 @@
+fn uno[K](k: K) -> Map[K, Int] {
+    return {k: 1}
+}
+
+fn main() {
+    print(uno("x"), uno(5))
+}

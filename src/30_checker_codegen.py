@@ -3,6 +3,8 @@ IMPURE_BUILTINS = {"print", "read_line"}
 BUILTINS = {"print", "read_line", "text", "dec", "int", "len", "get", "push", "set", "parse_int",
             "parse_dec", "round", "Some", "Ok", "Err",
             "put", "remove", "has", "keys", "values", "map", "filter", "fold", "sort", "sort_by", "byte_at", "char_len",
+            # v0.5: map en paralelo (varios hilos) para funciones puras sobre Int/Dec/Bool
+            "par_map",
             # v0.4: el carácter de un punto de código (para decodificar \uXXXX, p. ej. en std/json.tnax)
             "from_code",
             # H5b: biblioteca de texto (puras)
@@ -499,7 +501,8 @@ class Gen:
     Cada subexpresión con trabajo se guarda en un temporal en su propia línea de C, en orden de
     izquierda a derecha: el orden de evaluación es el del código Tenaxo y el C no anida expresiones."""
 
-    def __init__(self, items, files=None, test_mode=None):
+    def __init__(self, items, files=None, test_mode=None, line_files=None):
+        self.line_files = line_files     # (v0.5) --debug-info: ruta de cada archivo (índice del módulo) para las directivas #line
         self.test_mode = test_mode      # (H8) None: sin tests; "check": se comprueban los `test fn`; "run": además se genera el ejecutor de tests
         self.tests = [it for it in items if it["k"] == "test"] if test_mode else []
         items = [it for it in items if it["k"] != "test"]
@@ -509,7 +512,8 @@ class Gen:
         self.mangle_memo = {}
         self.reach_memo, self.reach_order = {}, [0]
         self.tmp = 0
-        self.uses_io = self.uses_parse = self.uses_from_code = False
+        self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = self.uses_threads = False
+        self.lambda_caps = {}           # (v0.5) id(nodo lambda) -> lo que captura (par_map lo mira)
         self.upd = None                 # x = push(x, ...) en curso: [id del nodo x, variable C, ¿ya hecha?]; ver own_update
         self.live = Liveness()          # análisis de último uso (cesión de List/Map)
         self.tail_node = None           # id de la llamada en 'return f(...)' (llamada de cola)
@@ -1479,6 +1483,13 @@ class Gen:
                 if all(self.unify(pt, x, sub) for (_, pt, _), x in zip(f["params"], w[1])):
                     return ("Fn", w[1], subst(f["ret"], sub), w[3])
         elif (k, w[0]) in (("list", "List"), ("map", "Map")) or (k == "call" and (e["name"], w[0]) in (("Some", "Maybe"), ("Ok", "Result"))):
+            if k == "map" and e["pairs"] and has_var(w[1], True):
+                # #2: la clave de un literal de Map con valores sin tipo propio ({"a": []}) dice K aunque los valores no
+                # digan V (solo literales: sin evaluar nada dos veces)
+                kk = e["pairs"][0][0]["k"]
+                kt = "Int" if kk == "int" else "Text" if kk in ("str", "interp") else None
+                if kt and all(p_[0]["k"] in (("int",) if kt == "Int" else ("str", "interp")) for p_ in e["pairs"]):
+                    w = ("Map", kt, w[2])
             v = w[-1]
             for x in e["items"] if k == "list" else e["args"] if k == "call" else [y for _, y in e["pairs"]]:
                 v = self.fill(x, v)
@@ -1551,7 +1562,9 @@ class Gen:
 
         def key(i):
             keys.append(self.ex(pairs[i][0], kw))
-            if keys[i][1] not in ("Int", "Text"):
+            kt_ = keys[i][1]
+            if kt_ not in ("Int", "Text") and not (isinstance(kt_, tuple) and kt_[0] == "Var"):
+                # #2: una clave de tipo T (opaco) vale como en put(m, k, v); al instanciar, T es ya Int, Text u otro (K080)
                 self.err("K080", f"la clave de un Map debe ser Int o Text, no {tstr(keys[i][1])}", pairs[i][0]["tok"])
         vals = self.siblings([v for _, v in pairs], vw, key)
         for (ke, ve), (_, kt), (_, vt) in zip(pairs, keys, vals):
@@ -1761,6 +1774,7 @@ class Gen:
             self.emit("__builtin_unreachable();")
         self.out.append("}")
         caps = lam["caps"]
+        self.lambda_caps[id(e)] = caps  # (v0.5) par_map mira lo que captura la lambda
         if caps:
             self.out.insert(1, f"    struct kenv_{N} *k_env = (struct kenv_{N} *)k_env_o;")
         body = "\n".join(self.out)
@@ -1999,6 +2013,8 @@ class Gen:
             return self.own_or_copy(args[0], c, t, f"{m}_put%s({c}, {kc}, {vc})", post)
         if n in ("map", "filter", "fold", "sort", "sort_by"):
             return self.hof(n, args, tok, L, arity)
+        if n == "par_map":
+            return self.par_map(args, tok, L, arity)
         if n in ("get", "push", "set"):
             arity({"get": 2, "push": 2, "set": 3}[n])
             c, t = (self.read_ex if n == "get" else self.ex)(args[0])
@@ -2249,7 +2265,29 @@ class Gen:
                     fin.append(c)
             for z in post:
                 self.emit("    " + z)
-            self.emit(f"    return {cname}({', '.join(fin)});")
+            # (#10) solo si ningún argumento es un valor prestado con referencias (Text, Maybe/Result de algo con referencias…):
+            # ese se suelta en el cleanup del cuerpo, que ahora va ANTES de la llamada. Con uno así, el C de siempre (la llamada
+            # dentro del cuerpo: no es de cola, como documenta SPEC §4).
+            borrowed = any(not owned_type(pt) and self.managed(pt) for pt in ptypes)
+            if "tails" in self.fn and not self.dry and not borrowed:
+                # #10: la llamada se hace FUERA del bloque del cuerpo. Los argumentos van a variables simples
+                # declaradas al principio de la función (sin cleanup) y 'goto' sale del bloque: gcc y clang
+                # ejecutan ahí el cleanup de todos los locales, y tras la etiqueta no queda ninguno en ámbito,
+                # así que 'return g(...)' es una llamada de cola real con gcc 11-16 y clang (recursión mutua
+                # profunda sin crecer la pila). Sin cleanup pendiente el resultado es el mismo C de antes.
+                k = len(self.fn["tails"])
+                vs = []
+                for j, (c, pt) in enumerate(zip(fin, ptypes)):
+                    v = f"kt{k}_{j}"
+                    self.fn["tail_decls"].append(f"    {self.ctype(pt)} {v};")
+                    self.emit(f"    {v} = {c};")
+                    vs.append(v)
+                self.emit(f"    goto k_tail{k};")
+                same = (self.ctype(ret) == self.ctype(self.fn["ret"]) and len(ptypes) == len(self.fn["params"])
+                        and all(self.ctype(a) == self.ctype(b) for a, (_, b, _) in zip(ptypes, self.fn["params"])))
+                self.fn["tails"].append(f"  k_tail{k}: ; {'K_MUSTTAIL ' if same else ''}return {cname}({', '.join(vs)});")
+            else:
+                self.emit(f"    return {cname}({', '.join(fin)});")
             self.emit("}")
             return TAIL, ret
         callc = f"{cname}({', '.join(atoms)})"
@@ -2318,6 +2356,52 @@ class Gen:
         if n == "fold":
             (ic,), post = self.take([(args[1], init[0], rt)])       # el acumulador entra con su referencia y fold es su dueño
             return self.make(rt, f"{name}({c}, {ic}, {fc})", post), rt
+        return self.temp(rt, f"{name}({c}, {fc})", own=True), rt
+
+    def par_map(self, args, tok, L, arity):
+        """(v0.5) par_map(xs, f): lo mismo que map(xs, f), repartido entre los núcleos. Para que los hilos no compartan nada que
+        cambie (los contadores de referencias no son atómicos), los elementos y lo que devuelve f son Int, Dec o Bool, f es pura y,
+        si es una lambda, solo captura valores Int, Dec o Bool. Así cada hilo solo lee la lista y escribe su casilla del resultado."""
+        arity(2)
+        c, t = self.ex(args[0])
+        SC = ("Int", "Dec", "Bool")
+        if not (isinstance(t, tuple) and t[0] == "List"):
+            self.err("K042", f"par_map() trabaja con listas, no {tstr(t)}", tok)
+        A = t[1]
+        if A not in SC:
+            self.err("K099", f"par_map() reparte listas de Int, Dec o Bool, no {tstr(t)}", tok,
+                     "para otros tipos usa map(); par_map no comparte valores con referencias entre hilos")
+        fa = args[1]
+        fc, ft = self.ex(fa, ("Fn", (A,), None, True))
+        if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1 and assignable(ft, ("Fn", (A,), ft[2], True))):
+            self.err("K046", f"par_map(): la función debe ser pure fn({tstr(A)}) -> Int, Dec o Bool, no {tstr(ft)}", fa["tok"])
+        if not ft[3]:
+            self.err("K099", "par_map() necesita una función pure (se ejecuta en varios hilos a la vez)", fa["tok"],
+                     "marca la función o la lambda como pure fn")
+        if ft[2] not in SC:
+            self.err("K099", f"par_map(): la función debe devolver Int, Dec o Bool, no {tstr(ft[2])}", fa["tok"])
+        if fa["k"] == "lambda":
+            bad = [n_ for n_, cp in self.lambda_caps.get(id(fa), {}).items() if cp["type"] not in SC]
+            if bad:
+                self.err("K099", f"par_map(): la lambda captura '{bad[0]}', que no es Int, Dec ni Bool", fa["tok"],
+                         "pasa a par_map una lambda que solo use sus parámetros y valores Int, Dec o Bool de fuera")
+        elif not (fa["k"] == "var" and fa["name"] in self.fns and not self.exists(fa["name"])):
+            self.err("K099", "par_map() necesita una lambda o el nombre de una función (no una variable de tipo función)", fa["tok"])
+        self.uses_threads = True
+        lm, fm = self.ctype(t), self.ctype(ft)
+        rt = ("List", ft[2])
+        rm = self.ctype(rt)
+        name = f"k_par_map_{lm}_{fm}"
+
+        def code():
+            return f"""struct {name}_c {{ {lm} xs; {fm} f; {rm} r; }};
+static void {name}_one(void *ctx, int64_t i) {{ struct {name}_c *c = (struct {name}_c *)ctx; c->r.b->data[k_sz(i)] = c->f.fn(c->f.env, c->xs.b->data[k_sz(i)]); }}
+static {rm} {name}({lm} xs, {fm} f) {{
+    struct {name}_c c = {{ xs, f, {rm}_grow(({rm}){{0}}, xs.len) }};
+    if (xs.len) {{ k_par_run({name}_one, &c, xs.len); c.r.b->used = xs.len; c.r.len = xs.len; }}
+    return c.r;
+}}"""
+        self.add_extra(name, code)
         return self.temp(rt, f"{name}({c}, {fc})", own=True), rt
 
     def add_extra(self, name, mk):
@@ -2482,6 +2566,10 @@ class Gen:
 
     def stmt(self, s):
         k, tok = s["k"], s["tok"]
+        if self.line_files and not self.dry:
+            # (v0.5) --debug-info: cada instrucción lleva su línea del .tnax; gdb/lldb paran y avanzan en el código Tenaxo
+            f_ = self.line_files[tok.line >> 24] if (tok.line >> 24) < len(self.line_files) else self.line_files[0]
+            self.out.append(f"#line {tok.line & 0xFFFFFF} {c_lit(f_)}")
         if k == "let":
             want = self.ty(s["type"]) if s["type"] is not None else None
             mark = self.stmt_open()
@@ -3087,14 +3175,61 @@ class Gen:
         self.check_sites()
 
     # ----- generación final
+    def gen_extern(self, f, cname):
+        """(v0.5) extern fn: una función de C llamada con la ABI de C. El símbolo es el nombre escrito; el prototipo se declara con
+        otro identificador (k_x_<nombre>, ligado al símbolo con __asm__) para no chocar con las cabeceras que ya incluye el C.
+        Int <-> int64_t, Bool <-> int, Dec <-> double (redondeo al 12.º decimal; NaN/infinito/fuera de rango: error 70),
+        Text -> const char * (copia terminada en NUL, liberada tras la llamada; un byte nulo dentro: error 70) y
+        const char * -> Text (se copia; NULL o no UTF-8: error 70; el puntero no se libera)."""
+        tok, name = f["tok"], f.get("plain", f["name"])
+        CT = {"Int": "int64_t", "Bool": "int", "Dec": "double", "Text": "const char *"}
+        for pn, pt, ptok in f["params"]:
+            if pt not in CT:
+                self.err("K098", f"una extern fn solo recibe Int, Bool, Dec o Text (el parámetro '{pn}' es {tstr(pt)})", ptok)
+        if f["ret"] is not None and f["ret"] not in CT:
+            self.err("K098", f"una extern fn solo devuelve Int, Bool, Dec o Text, no {tstr(f['ret'])}", tok)
+        if re.match(r"(k|kt|kb|f|fl|fa|fi\d*|ft\d*|[A-Z]\w*)_|main$|f[it]\d", name):
+            self.err("K098", f"'{name}' no puede ser el nombre de una extern fn (es de los que usa el C que genera Tenaxo)", tok)
+        self.uses_ffi = True
+        rc = "void" if f["ret"] is None else self.ctype(f["ret"])
+        ps = [(n, t) for n, t, _ in f["params"]]
+        sig = f"static {rc} {cname}(" + (", ".join(f"{self.ctype(t)} v_{n}" for n, t in ps) or "void") + ")"
+        proto = (f"extern {'void' if f['ret'] is None else CT[f['ret']]} k_x_{name}(" + (", ".join(CT[t] for _, t in ps) or "void")
+                 + f") __asm__({c_lit(name)});")
+        body, args, frees = [proto, sig + " {"], [], []
+        for n, t in ps:
+            if t == "Text":
+                body.append(f"    char *a_{n} = k_ffi_cstr(v_{n});")
+                args.append(f"a_{n}")
+                frees.append(f"free(a_{n});")
+            elif t == "Dec":
+                args.append(f"((double)(v_{n}) / 1e12)")
+            elif t == "Bool":
+                args.append(f"(v_{n} ? 1 : 0)")
+            else:
+                args.append(f"v_{n}")
+        call = f"k_x_{name}({', '.join(args)})"
+        if f["ret"] is None:
+            body.append(f"    {call};")
+            body += ["    " + x for x in frees]
+        else:
+            body.append(f"    {CT[f['ret']]} r = {call};")
+            body += ["    " + x for x in frees]
+            conv = {"Int": "r", "Bool": "r != 0", "Dec": f"k_ffi_dec(r, {c_lit(name)})", "Text": f"k_ffi_text(r, {c_lit(name)})"}
+            body.append(f"    return {conv[f['ret']]};")
+        body.append("}")
+        return sig + ";", "\n".join(body)
+
     def gen_fn(self, f, sub, cname):
+        if f.get("extern"):
+            return self.gen_extern(f, cname)
         self.sub, self.tvars = sub, f["tvars"]
         params = [(n, subst(t, sub), tk) for n, t, tk in f["params"]]
         ret = subst(f["ret"], sub)
         rc = "void" if ret is None else self.ctype(ret)
         sig = f"static {rc} {cname}(" + (", ".join(f"{self.ctype(t)} {self.pname(n, t)}" for n, t, _ in params) or "void") + ")"
         self.fn = {"name": f["name"], "pure": f["pure"], "ret": ret, "cname": cname, "params": params,
-                   "selftail": False}
+                   "selftail": False, "tails": [], "tail_decls": []}
         self.out, self.scopes, self.ind, self.lam = [sig + " {"], [{}], 1, None
         for n, t, ptok in params:
             if n in RESERVED or (self.io and n in IO_FNS):
@@ -3122,6 +3257,12 @@ class Gen:
                    for n, t, _ in params if self.managed(t) and not owned_type(t)]
             self.out[1:1] = pre + ["  k_top: ;", "    {"]
             self.out.append("    }")
+        if self.fn["tails"]:
+            # #10: el cuerpo entero (también el prólogo y los k_hold_*) en un bloque; las llamadas de cola a
+            # otras funciones saltan a su etiqueta, fuera del bloque, después del cleanup
+            self.out[1:1] = self.fn["tail_decls"] + ["    {"]
+            self.out.append("    }")
+            self.out.extend(self.fn["tails"])
         self.out.append("}")
         return sig + ";", "\n".join(self.out)
 
@@ -3173,7 +3314,8 @@ class Gen:
         for e in self.enums.values():
             self.need(("Enum", e["name"]))
         extra = (PRELUDE_IO if self.uses_io else "") + (PRELUDE_PARSE if self.uses_parse else "") + (
-            PRELUDE_FROM_CODE if self.uses_from_code else "") + self.text_prelude()
+            PRELUDE_FROM_CODE if self.uses_from_code else "") + (PRELUDE_FFI if self.uses_ffi else "") + (
+            PRELUDE_THREADS if self.uses_threads else "") + self.text_prelude()
         tdefs = self.type_defs()
         if self.test_fns:
             extra += PRELUDE_TEST
@@ -3198,7 +3340,7 @@ class Gen:
         # el nombre del archivo principal NUNCA pasa al C (la entrada 0 nunca se imprime: k_panic solo nombra módulos con índice > 0);
         # las rutas de los módulos son claves K026 y aun así van por el escapador único (c_name_lit -> c_lit si no son del alfabeto seguro)
         modfiles = ("#define K_MODFILES " + ", ".join(c_name_lit(f if i else "") for i, f in enumerate(self.files)) + "\n") if self.files else ""
-        return (modfiles + (PRELUDE_TESTRUN if self.test_mode == "run" else PRELUDE) + tdefs + extra + "\n" + "\n".join(self.env_defs) + "\n" + "\n".join(protos)
+        return (modfiles + ("#define K_THREADS 1\n" if self.uses_threads else "") + (PRELUDE_TESTRUN if self.test_mode == "run" else PRELUDE) + tdefs + extra + "\n" + "\n".join(self.env_defs) + "\n" + "\n".join(protos)
                 + "\n" + "\n\n".join(self.extra.values()) + "\n\n" + "\n\n".join(bodies) + main_c)
 
     def text_prelude(self):

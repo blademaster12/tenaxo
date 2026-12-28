@@ -1,0 +1,456 @@
+// Pruebas de std/strings.tnax.
+//   cd /root/kilo-work/v05 && TENAXO_LANG=en ./tenaxo.py test tests/v05/std/strings_test.tnax --root .
+// El oráculo es el módulo str de Python; el fuzz diferencial está en strings_oracle.py.
+//
+// Nota sobre las listas: assert_eq solo compara Int/Dec/Bool/Text (K033), así que las listas
+// se comprueban con len(xs) y con los elementos sueltos.
+
+import "std/strings.tnax"
+
+// ---- count
+
+test fn count_normal() {
+    assert_eq(strings.count("banana", "a"), 3)
+    assert_eq(strings.count("banana", "na"), 2)
+    assert_eq(strings.count("abcabc", "abc"), 2)
+    assert_eq(strings.count("aaaa", "aa"), 2)
+}
+
+test fn count_no_solapado() {
+    // Python: "aaa".count("aa") == 1 (las apariciones no se solapan).
+    assert_eq(strings.count("aaa", "aa"), 1)
+    assert_eq(strings.count("aaaa", "aa"), 2)
+    assert_eq(strings.count("aaaaa", "aa"), 2)
+}
+
+test fn count_subcadena_vacia() {
+    // Una subcadena vacía aparece len(t)+1 veces.
+    assert_eq(strings.count("", ""), 1)
+    assert_eq(strings.count("a", ""), 2)
+    assert_eq(strings.count("abc", ""), 4)
+    assert_eq(strings.count("ñ€𝄞", ""), 4)
+}
+
+test fn count_sin_apariciones() {
+    assert_eq(strings.count("banana", "z"), 0)
+    assert_eq(strings.count("", "a"), 0)
+    assert_eq(strings.count("abc", "abcd"), 0)
+}
+
+// ---- index_of
+
+test fn index_of_normal() {
+    match strings.index_of("banana", "na") {
+        Some(i) => { assert_eq(i, 2) }
+        None => { assert(false) }
+    }
+    match strings.index_of("banana", "a") {
+        Some(i) => { assert_eq(i, 1) }
+        None => { assert(false) }
+    }
+}
+
+test fn index_of_inexistente_es_none() {
+    match strings.index_of("banana", "z") {
+        Some(i) => { assert(false) }
+        None => { assert(true) }
+    }
+    match strings.index_of("", "a") {
+        Some(i) => { assert(false) }
+        None => { assert(true) }
+    }
+}
+
+test fn index_of_subcadena_vacia_es_cero() {
+    match strings.index_of("banana", "") {
+        Some(i) => { assert_eq(i, 0) }
+        None => { assert(false) }
+    }
+}
+
+test fn index_of_devuelve_bytes() {
+    // "ñ" ocupa 2 bytes: el índice es en bytes, no en caracteres.
+    match strings.index_of("añb", "b") {
+        Some(i) => { assert_eq(i, 3) }
+        None => { assert(false) }
+    }
+    match strings.index_of("añb", "ñ") {
+        Some(i) => { assert_eq(i, 1) }
+        None => { assert(false) }
+    }
+}
+
+// ---- last_index_of
+
+test fn last_index_of_normal() {
+    match strings.last_index_of("banana", "na") {
+        Some(i) => { assert_eq(i, 4) }
+        None => { assert(false) }
+    }
+    match strings.last_index_of("abcabc", "abc") {
+        Some(i) => { assert_eq(i, 3) }
+        None => { assert(false) }
+    }
+}
+
+test fn last_index_of_subcadena_vacia_es_el_final() {
+    // como str.rfind(""): la última aparición de "" está al final del texto.
+    match strings.last_index_of("abc", "") {
+        Some(i) => { assert_eq(i, 3) }
+        None => { assert(false) }
+    }
+    match strings.last_index_of("", "") {
+        Some(i) => { assert_eq(i, 0) }
+        None => { assert(false) }
+    }
+}
+
+test fn last_index_of_inexistente_es_none() {
+    match strings.last_index_of("banana", "z") {
+        Some(i) => { assert(false) }
+        None => { assert(true) }
+    }
+}
+
+test fn last_index_of_devuelve_bytes() {
+    match strings.last_index_of("a€b€c", "€") {
+        Some(i) => { assert_eq(i, 5) }
+        None => { assert(false) }
+    }
+}
+
+// ---- reverse
+
+test fn reverse_normal() {
+    assert_eq(strings.reverse("abc"), "cba")
+    assert_eq(strings.reverse("hola mundo"), "odnum aloh")
+}
+
+test fn reverse_vacio() {
+    assert_eq(strings.reverse(""), "")
+}
+
+test fn reverse_por_caracteres_utf8() {
+    // Invierte por caracteres, no por bytes: "ñ€" -> "€ñ".
+    assert_eq(strings.reverse("ñ€"), "€ñ")
+    assert_eq(strings.reverse("a𝄞b"), "b𝄞a")
+    assert_eq(strings.reverse("ññ"), "ññ")
+}
+
+// ---- is_digit_str
+
+test fn is_digit_str_normal() {
+    assert_eq(strings.is_digit_str("123"), true)
+    assert_eq(strings.is_digit_str("0"), true)
+    assert_eq(strings.is_digit_str("007"), true)
+}
+
+test fn is_digit_str_no_es() {
+    assert_eq(strings.is_digit_str("12a"), false)
+    assert_eq(strings.is_digit_str("a"), false)
+    assert_eq(strings.is_digit_str(" 1"), false)
+    assert_eq(strings.is_digit_str("1 "), false)
+    assert_eq(strings.is_digit_str("-1"), false)
+}
+
+test fn is_digit_str_vacio_es_falso() {
+    assert_eq(strings.is_digit_str(""), false)
+}
+
+// ---- is_alpha_ascii
+
+test fn is_alpha_ascii_normal() {
+    assert_eq(strings.is_alpha_ascii("abc"), true)
+    assert_eq(strings.is_alpha_ascii("AbC"), true)
+    assert_eq(strings.is_alpha_ascii("Z"), true)
+}
+
+test fn is_alpha_ascii_no_es() {
+    assert_eq(strings.is_alpha_ascii("ab1"), false)
+    assert_eq(strings.is_alpha_ascii("a b"), false)
+    assert_eq(strings.is_alpha_ascii("ñ"), false)
+    assert_eq(strings.is_alpha_ascii("_"), false)
+}
+
+test fn is_alpha_ascii_vacio_es_falso() {
+    assert_eq(strings.is_alpha_ascii(""), false)
+}
+
+// ---- is_space_str
+
+test fn is_space_str_normal() {
+    assert_eq(strings.is_space_str(" "), true)
+    assert_eq(strings.is_space_str("   "), true)
+    assert_eq(strings.is_space_str("\t"), true)
+    assert_eq(strings.is_space_str("\n"), true)
+    assert_eq(strings.is_space_str(" \t\n"), true)
+}
+
+test fn is_space_str_no_es() {
+    assert_eq(strings.is_space_str("a"), false)
+    assert_eq(strings.is_space_str(" a "), false)
+    assert_eq(strings.is_space_str(""), false)
+}
+
+test fn is_space_str_vacio_es_falso() {
+    assert_eq(strings.is_space_str(""), false)
+}
+
+// ---- title_ascii
+
+test fn title_ascii_normal() {
+    assert_eq(strings.title_ascii("hello world"), "Hello World")
+    assert_eq(strings.title_ascii("HELLO"), "Hello")
+    assert_eq(strings.title_ascii("hELLO wORLD"), "Hello World")
+}
+
+test fn title_ascii_palabras_separadas() {
+    assert_eq(strings.title_ascii("a-b c"), "A-B C")
+    assert_eq(strings.title_ascii("  hola"), "  Hola")
+}
+
+test fn title_ascii_vacio() {
+    assert_eq(strings.title_ascii(""), "")
+}
+
+// ---- capitalize_ascii
+
+test fn capitalize_ascii_normal() {
+    assert_eq(strings.capitalize_ascii("hello"), "Hello")
+    assert_eq(strings.capitalize_ascii("HELLO"), "Hello")
+    assert_eq(strings.capitalize_ascii("hELLO"), "Hello")
+}
+
+test fn capitalize_ascii_sin_letra_inicial() {
+    assert_eq(strings.capitalize_ascii("  hola"), "  hola")
+    assert_eq(strings.capitalize_ascii("1abc"), "1abc")
+}
+
+test fn capitalize_ascii_vacio() {
+    assert_eq(strings.capitalize_ascii(""), "")
+}
+
+// ---- center
+
+test fn center_normal() {
+    assert_eq(strings.center("abc", 7, "*"), "**abc**")
+    assert_eq(strings.center("abc", 7, "-"), "--abc--")
+    assert_eq(strings.center("ab", 6, "."), "..ab..")
+}
+
+test fn center_reparte_el_sobrante_como_python() {
+    // str.center de Python: el sobrante va a la izquierda solo si extra y ancho son impares.
+    assert_eq(strings.center("abc", 6, "-"), "-abc--")
+    assert_eq(strings.center("abc", 4, "-"), "abc-")
+    assert_eq(strings.center("ab", 5, "-"), "--ab-")
+    assert_eq(strings.center("ñ,", 5, "x"), "xxñ,x")
+    assert_eq(strings.center("ñ,", 4, "x"), "xñ,x")
+}
+
+test fn center_no_trunca() {
+    // Si el ancho es menor o igual que el texto, no se toca.
+    assert_eq(strings.center("abc", 3, "*"), "abc")
+    assert_eq(strings.center("abc", 2, "*"), "abc")
+    assert_eq(strings.center("abc", 0, "*"), "abc")
+}
+
+test fn center_con_relleno_vacio_usa_espacio() {
+    assert_eq(strings.center("abc", 7, ""), "  abc  ")
+}
+
+test fn center_cuenta_caracteres_no_bytes() {
+    // "ñ" son 2 bytes pero 1 carácter: el ancho se cuenta en caracteres.
+    assert_eq(strings.center("ñ", 3, "*"), "*ñ*")
+    assert_eq(strings.center("ñ€", 4, "*"), "*ñ€*")
+}
+
+test fn center_vacio() {
+    assert_eq(strings.center("", 4, "*"), "****")
+    assert_eq(strings.center("", 0, "*"), "")
+}
+
+// ---- wrap
+
+test fn wrap_normal() {
+    let r = strings.wrap("hello world", 5)
+    assert_eq(len(r), 2)
+    assert_eq(r[0], "hello")
+    assert_eq(r[1], "world")
+}
+
+test fn wrap_corta_palabras_largas() {
+    let r = strings.wrap("abcdefgh", 3)
+    assert_eq(len(r), 3)
+    assert_eq(r[0], "abc")
+    assert_eq(r[1], "def")
+    assert_eq(r[2], "gh")
+}
+
+test fn wrap_ancho_cero_o_negativo_devuelve_lista_vacia() {
+    assert_eq(len(strings.wrap("hola", 0)), 0)
+    assert_eq(len(strings.wrap("hola", -1)), 0)
+}
+
+test fn wrap_texto_vacio() {
+    assert_eq(len(strings.wrap("", 5)), 0)
+}
+
+test fn wrap_no_deja_espacios_al_redondear() {
+    let r = strings.wrap("uno dos tres", 8)
+    assert_eq(len(r), 2)
+    assert_eq(r[0], "uno dos")
+    assert_eq(r[1], "tres")
+}
+
+test fn wrap_cuenta_caracteres_no_bytes() {
+    // "ñ€𝄞" son 6 bytes pero 3 caracteres: cabe en un ancho de 4.
+    let r = strings.wrap("ñ€𝄞 x", 4)
+    assert_eq(len(r), 2)
+    assert_eq(r[0], "ñ€𝄞")
+    assert_eq(r[1], "x")
+}
+
+// ---- levenshtein
+
+test fn levenshtein_normal() {
+    assert_eq(strings.levenshtein("kitten", "sitting"), 3)
+    assert_eq(strings.levenshtein("abc", "abd"), 1)
+    assert_eq(strings.levenshtein("abc", "abc"), 0)
+}
+
+test fn levenshtein_insercion_y_borrado() {
+    assert_eq(strings.levenshtein("", "abc"), 3)
+    assert_eq(strings.levenshtein("abc", ""), 3)
+    assert_eq(strings.levenshtein("abc", "ab"), 1)
+    assert_eq(strings.levenshtein("ab", "abc"), 1)
+}
+
+test fn levenshtein_cuenta_caracteres() {
+    // "ñ" es un carácter: borrarlo cuesta 1, no 2.
+    assert_eq(strings.levenshtein("ñ", ""), 1)
+    assert_eq(strings.levenshtein("ñ", "a"), 1)
+    assert_eq(strings.levenshtein("ñ€", "€ñ"), 2)
+}
+
+// ---- remove_prefix
+
+test fn remove_prefix_normal() {
+    assert_eq(strings.remove_prefix("banana", "ban"), "ana")
+    assert_eq(strings.remove_prefix("banana", "ana"), "banana")
+}
+
+test fn remove_prefix_no_coincide() {
+    assert_eq(strings.remove_prefix("banana", "xyz"), "banana")
+    assert_eq(strings.remove_prefix("banana", ""), "banana")
+}
+
+test fn remove_prefix_vacio() {
+    assert_eq(strings.remove_prefix("", "a"), "")
+}
+
+// ---- remove_suffix
+
+test fn remove_suffix_normal() {
+    assert_eq(strings.remove_suffix("banana", "ana"), "ban")
+    assert_eq(strings.remove_suffix("banana", "ban"), "banana")
+}
+
+test fn remove_suffix_no_coincide() {
+    assert_eq(strings.remove_suffix("banana", "xyz"), "banana")
+    assert_eq(strings.remove_suffix("banana", ""), "banana")
+}
+
+test fn remove_suffix_vacio() {
+    assert_eq(strings.remove_suffix("", "a"), "")
+}
+
+// ---- zfill
+
+test fn zfill_normal() {
+    assert_eq(strings.zfill("42", 5), "00042")
+    assert_eq(strings.zfill("42", 2), "42")
+    assert_eq(strings.zfill("", 3), "000")
+}
+
+test fn zfill_conserva_el_signo() {
+    assert_eq(strings.zfill("-42", 5), "-0042")
+    assert_eq(strings.zfill("+42", 5), "+0042")
+    assert_eq(strings.zfill("-42", 2), "-42")
+}
+
+// ---- lines
+
+test fn lines_normal() {
+    let r = strings.lines("a\nb\nc")
+    assert_eq(len(r), 3)
+    assert_eq(r[0], "a")
+    assert_eq(r[1], "b")
+    assert_eq(r[2], "c")
+}
+
+test fn lines_reconoce_los_tres_fin_de_linea() {
+    let r = strings.lines("a\nb\r\nc\rd")
+    assert_eq(len(r), 4)
+    assert_eq(r[0], "a")
+    assert_eq(r[1], "b")
+    assert_eq(r[2], "c")
+    assert_eq(r[3], "d")
+}
+
+test fn lines_vacia_y_bordes() {
+    assert_eq(len(strings.lines("")), 0)
+    let r = strings.lines("\n")
+    assert_eq(len(r), 1)
+    assert_eq(r[0], "")
+    let r2 = strings.lines("a\n")
+    assert_eq(len(r2), 1)
+    assert_eq(r2[0], "a")
+}
+
+test fn lines_conserva_las_lineas_vacias_interiores() {
+    let r = strings.lines("a\n\nb")
+    assert_eq(len(r), 3)
+    assert_eq(r[0], "a")
+    assert_eq(r[1], "")
+    assert_eq(r[2], "b")
+}
+
+// ---- words
+
+test fn words_normal() {
+    let r = strings.words("uno dos tres")
+    assert_eq(len(r), 3)
+    assert_eq(r[0], "uno")
+    assert_eq(r[1], "dos")
+    assert_eq(r[2], "tres")
+}
+
+test fn words_separa_por_rachas_de_espacios() {
+    let r = strings.words("  uno   dos  ")
+    assert_eq(len(r), 2)
+    assert_eq(r[0], "uno")
+    assert_eq(r[1], "dos")
+}
+
+test fn words_vacio() {
+    assert_eq(len(strings.words("")), 0)
+    assert_eq(len(strings.words("   ")), 0)
+    assert_eq(len(strings.words("\t\n ")), 0)
+}
+
+// ---- common_prefix
+
+test fn common_prefix_normal() {
+    assert_eq(strings.common_prefix("banana", "bandana"), "ban")
+    assert_eq(strings.common_prefix("abc", "abc"), "abc")
+}
+
+test fn common_prefix_sin_prefijo() {
+    assert_eq(strings.common_prefix("abc", "xyz"), "")
+    assert_eq(strings.common_prefix("", "abc"), "")
+    assert_eq(strings.common_prefix("abc", ""), "")
+}
+
+test fn common_prefix_es_el_mas_corto() {
+    assert_eq(strings.common_prefix("ab", "abcd"), "ab")
+}

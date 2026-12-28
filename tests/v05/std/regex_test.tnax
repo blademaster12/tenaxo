@@ -1,0 +1,164 @@
+import "std/regex.tnax"
+
+fn rx(p: Text) -> regex.Regex {
+    match regex.compile(p) {
+        Ok(r) => {
+            return r
+        }
+        Err(e) => {
+            print(e)
+            return rx("^$")
+        }
+    }
+}
+
+fn compila(p: Text) -> Bool {
+    match regex.compile(p) {
+        Ok(_) => {
+            return true
+        }
+        Err(_) => {
+            return false
+        }
+    }
+}
+
+test fn literal() {
+    assert(regex.is_match(rx("ab"), "xxaby"))
+    assert(not regex.is_match(rx("ab"), "a b"))
+}
+
+test fn punto_no_casa_salto() {
+    assert(regex.is_match(rx("a.c"), "abc"))
+    assert(not regex.is_match(rx("a.c"), "a\nc"))
+}
+
+test fn estrella_codiciosa() {
+    assert_eq(text(regex.find_re(rx("a*"), "aaab")), "'Some([0, 3])'")
+}
+
+test fn mas_y_opcional() {
+    assert_eq(text(regex.find_re(rx("ba+"), "xbaa")), "'Some([1, 4])'")
+    assert_eq(text(regex.find_re(rx("colou?r"), "color")), "'Some([0, 5])'")
+}
+
+test fn alternativa_en_orden() {
+    assert_eq(text(regex.find_re(rx("a|ab"), "ab")), "'Some([0, 1])'")
+    assert_eq(text(regex.find_re(rx("ab|a"), "ab")), "'Some([0, 2])'")
+}
+
+test fn retroceso_simulado() {
+    assert_eq(text(regex.find_re(rx("(a|ab)(c|bcd)"), "abcd")), "'Some([0, 4])'")
+}
+
+test fn mas_a_la_izquierda() {
+    assert_eq(text(regex.find_re(rx("b+|a"), "xab")), "'Some([1, 2])'")
+}
+
+test fn repeticiones() {
+    let r = rx("^a{2,3}$")
+    assert(not regex.is_match(r, "a"))
+    assert(regex.is_match(r, "aa"))
+    assert(regex.is_match(r, "aaa"))
+    assert(not regex.is_match(r, "aaaa"))
+    assert(regex.full_match(rx("(ab){2}"), "abab"))
+    assert(regex.full_match(rx("a{2,}"), "aaaaa"))
+}
+
+test fn clases() {
+    assert(regex.full_match(rx("[a-c0-9_]+"), "ab9_c"))
+    assert(not regex.is_match(rx("[^a-z]"), "abc"))
+    assert(regex.full_match(rx("[]a]+"), "]a]"))
+    assert(regex.full_match(rx("[a-]+"), "a-a"))
+}
+
+test fn escapes_de_clase() {
+    assert(regex.full_match(rx("\\d+\\s\\w+"), "42 ab_1"))
+    assert(regex.full_match(rx("\\D\\W\\S"), "a-b"))
+    assert(regex.full_match(rx("[\\d.]+"), "3.14"))
+}
+
+test fn metacaracteres_escapados() {
+    assert(regex.full_match(rx("a\\.b\\*\\(\\)"), "a.b*()"))
+    assert(not regex.full_match(rx("a\\.b"), "axb"))
+}
+
+test fn anclas() {
+    assert(regex.is_match(rx("^ab"), "abc"))
+    assert(not regex.is_match(rx("^b"), "ab"))
+    assert(regex.is_match(rx("b$"), "ab"))
+    assert(regex.is_match(rx("b$"), "ab\n"))
+    assert(not regex.is_match(rx("a$"), "ab"))
+}
+
+test fn full_match_exige_todo() {
+    assert(regex.full_match(rx("a|ab"), "ab"))
+    assert(not regex.full_match(rx("a"), "ab"))
+    assert(regex.full_match(rx(""), ""))
+}
+
+test fn find_all_sin_solaparse() {
+    assert_eq(text(regex.find_all_re(rx("aa"), "aaaaa")), "'[[0, 2], [2, 4]]'")
+}
+
+test fn find_all_vacias_como_python() {
+    assert_eq(text(regex.find_all_re(rx("x*"), "axb")), "'[[0, 0], [1, 2], [2, 2], [3, 3]]'")
+    assert_eq(text(regex.find_all_re(rx(".*"), "ab")), "'[[0, 2], [2, 2]]'")
+}
+
+test fn replace_all() {
+    assert_eq(regex.replace_all_re(rx("[0-9]+"), "a1b22c", "#"), "a#b#c")
+    assert_eq(regex.replace_all_re(rx("x*"), "axb", "-"), "-a--b-")
+}
+
+test fn split() {
+    assert_eq(text(regex.split_re(rx(",\\s*"), "a, b,c")), "'[\"a\", \"b\", \"c\"]'")
+    assert_eq(len(regex.split_re(rx("z"), "abc")), 1)
+}
+
+test fn sin_coincidencia() {
+    assert_eq(text(regex.find_re(rx("z"), "abc")), "'None'")
+    assert_eq(len(regex.find_all_re(rx("z"), "abc")), 0)
+}
+
+test fn tiempo_lineal() {
+    assert(not regex.is_match(rx("(a*)*b"), repeat("a", 3000)))
+    assert(not regex.is_match(rx("(a|aa)+c"), repeat("a", 3000)))
+}
+
+test fn errores_de_compilacion() {
+    assert(not compila("("))
+    assert(not compila(")"))
+    assert(not compila("[a"))
+    assert(not compila("a**"))
+    assert(not compila("*a"))
+    assert(not compila("a{3,2}"))
+    assert(not compila("\\q"))
+    assert(not compila("a+?"))
+    assert(not compila("(?=a)"))
+    assert(not compila("[b-a]"))
+}
+
+test fn grupos_profundos() {
+    assert(compila(repeat("(", 100) + "a" + repeat(")", 100)))
+    assert(not compila(repeat("(", 101) + "a" + repeat(")", 101)))
+}
+
+test fn grupo_sin_captura() {
+    assert(regex.full_match(rx("(?:ab)+"), "ababab"))
+}
+
+test fn alternativa_vacia() {
+    assert_eq(text(regex.find_re(rx("(|a)b"), "ab")), "'Some([0, 2])'")
+}
+
+test fn bytes_no_ascii() {
+    assert(regex.full_match(rx("(?:ñ)+"), "ññ"))
+    assert(not regex.full_match(rx("ñ+"), "ññ"))
+    assert_eq(text(regex.find_re(rx("ñ"), "añ")), "'Some([1, 3])'")
+}
+
+test fn texto_vacio() {
+    assert(regex.is_match(rx("a*"), ""))
+    assert(not regex.is_match(rx("a"), ""))
+}

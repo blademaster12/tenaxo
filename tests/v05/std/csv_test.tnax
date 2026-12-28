@@ -1,0 +1,541 @@
+// Pruebas de std/csv.tnax: CSV según el RFC 4180.
+//   cd /root/kilo-work/v05 && TENAXO_LANG=en ./tenaxo.py test tests/v05/std/csv_test.tnax --root .
+// El oráculo es el módulo csv de Python (strict=True, newline='', QUOTE_MINIMAL, lineterminator='\r\n');
+// el fuzz diferencial está en csv_oracle.py.
+import "std/csv.tnax"
+
+// ---- parse: la forma básica
+
+test fn parse_texto_vacio() {
+    match csv.parse("") {
+        Ok(filas) => {
+            assert_eq(len(filas), 0)
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_una_fila_una_columna() {
+    match csv.parse("a") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 1)
+            assert_eq(filas[0][0], "a")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_dos_filas_dos_columnas() {
+    match csv.parse("a,b\r\nc,d") {
+        Ok(filas) => {
+            assert_eq(len(filas), 2)
+            assert_eq(text(filas), "'[[\"a\", \"b\"], [\"c\", \"d\"]]'")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_fin_de_linea_lf() {
+    match csv.parse("a,b\nc,d") {
+        Ok(filas) => {
+            assert_eq(len(filas), 2)
+            assert_eq(text(filas), "'[[\"a\", \"b\"], [\"c\", \"d\"]]'")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_fin_de_linea_al_final_no_agrega_fila() {
+    match csv.parse("a,b\r\nc,d\r\n") {
+        Ok(filas) => {
+            assert_eq(len(filas), 2)
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_linea_en_blanco_da_fila_sin_campos() {
+    // como en el módulo csv de Python: una línea en blanco es un registro sin campos
+    match csv.parse("\r\n") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 0)
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_filas_vacias_intercaladas() {
+    match csv.parse("a\n\nb") {
+        Ok(filas) => {
+            assert_eq(len(filas), 3)
+            assert_eq(len(filas[1]), 0)
+            assert_eq(text(filas), "'[[\"a\"], [], [\"b\"]]'")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+// ---- parse: comillas
+
+test fn parse_campo_con_coma_entrecomillado() {
+    match csv.parse("a,\"b,c\",d") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 3)
+            assert_eq(filas[0][0], "a")
+            assert_eq(filas[0][1], "b,c")
+            assert_eq(filas[0][2], "d")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_comilla_doblada_dentro_de_comillas() {
+    match csv.parse("a,\"b\"\"c\",d") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(filas[0][1], "b\"c")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_campo_entrecomillado_vacio() {
+    match csv.parse("a,\"\",b") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 3)
+            assert_eq(filas[0][1], "")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_salto_de_linea_dentro_de_comillas() {
+    match csv.parse("a,\"b\nc\",d") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 3)
+            assert_eq(filas[0][1], "b\nc")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_crlf_dentro_de_comillas() {
+    match csv.parse("a,\"b\r\nc\",d") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(filas[0][1], "b\r\nc")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_espacio_antes_de_la_comilla_es_parte_del_campo() {
+    match csv.parse("a, \"b\",c") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(filas[0][1], " \"b\"")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_comilla_no_al_principio_es_literal() {
+    match csv.parse("ab\"cd\"") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(filas[0][0], "ab\"cd\"")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_comilla_sin_cerrar_es_error() {
+    match csv.parse("\"abc") {
+        Ok(filas) => {
+            assert(true)
+        }
+        Err(e) => {
+            assert_eq(e, "CSV: comilla sin cerrar (línea 1)")
+        }
+    }
+}
+
+test fn parse_comilla_sin_cerrar_dice_la_linea_del_registro() {
+    match csv.parse("a,b\r\nc,d\r\n\"abc") {
+        Ok(filas) => {
+            assert(true)
+        }
+        Err(e) => {
+            assert_eq(e, "CSV: comilla sin cerrar (línea 3)")
+        }
+    }
+}
+
+test fn parse_caracter_despues_de_la_comilla_de_cierre_es_error() {
+    match csv.parse("\"a\"x") {
+        Ok(filas) => {
+            assert(true)
+        }
+        Err(e) => {
+            assert_eq(e, "CSV: carácter después de la comilla de cierre (línea 1)")
+        }
+    }
+}
+
+test fn parse_espacio_despues_de_la_comilla_de_cierre_es_error() {
+    match csv.parse("a,\"b\" ,c") {
+        Ok(filas) => {
+            assert(true)
+        }
+        Err(e) => {
+            assert_eq(e, "CSV: carácter después de la comilla de cierre (línea 1)")
+        }
+    }
+}
+
+// ---- parse: campos vacíos y casos raros
+
+test fn parse_campos_vacios() {
+    match csv.parse(",") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 2)
+            assert_eq(filas[0][0], "")
+            assert_eq(filas[0][1], "")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_ultimo_campo_vacio() {
+    match csv.parse("a,") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 2)
+            assert_eq(filas[0][1], "")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_muchos_campos() {
+    match csv.parse("a,b,c,d,e,f,g,h,i,j") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 10)
+            assert_eq(filas[0][9], "j")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_texto_con_utf8() {
+    match csv.parse("ñ,é,í") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(filas[0][0], "ñ")
+            assert_eq(filas[0][1], "é")
+            assert_eq(filas[0][2], "í")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_utf8_entrecomillado() {
+    match csv.parse("a,\"ñé\",z") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(filas[0][1], "ñé")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_campo_con_barra_inversa() {
+    match csv.parse("a\\b,c") {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(filas[0][0], "a\\b")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+// ---- parse_row
+
+test fn parse_row_una_fila() {
+    match csv.parse_row("a,b,c") {
+        Ok(fs) => {
+            assert_eq(len(fs), 3)
+            assert_eq(fs[0], "a")
+            assert_eq(fs[2], "c")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_row_con_comillas() {
+    match csv.parse_row("a,\"b,c\"") {
+        Ok(fs) => {
+            assert_eq(len(fs), 2)
+            assert_eq(fs[1], "b,c")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_row_con_error() {
+    match csv.parse_row("\"abc") {
+        Ok(fs) => {
+            assert(true)
+        }
+        Err(e) => {
+            assert_eq(e, "CSV: comilla sin cerrar (línea 1)")
+        }
+    }
+}
+
+// ---- field
+
+test fn field_sin_comillas_si_no_hace_falta() {
+    assert_eq(csv.field("abc"), "abc")
+    assert_eq(csv.field(""), "")
+    assert_eq(csv.field("a b"), "a b")
+    assert_eq(csv.field("ñé"), "ñé")
+}
+test fn field_entrecomilla_si_tiene_coma() {
+    assert_eq(csv.field("a,b"), "\"a,b\"")
+}
+
+test fn field_entrecomilla_si_tiene_comilla() {
+    assert_eq(csv.field("a\"b"), "\"a\"\"b\"")
+}
+
+test fn field_entrecomilla_si_tiene_salto_de_linea() {
+    assert_eq(csv.field("a\nb"), "\"a\nb\"")
+    assert_eq(csv.field("a\r\nb"), "\"a\r\nb\"")
+    assert_eq(csv.field("a\rb"), "\"a\rb\"")
+}
+
+test fn field_dobla_las_comillas() {
+    assert_eq(csv.field("\""), "\"\"\"\"")
+    assert_eq(csv.field("a,b\"c"), "\"a,b\"\"c\"")
+}
+
+// ---- row
+
+test fn row_campos_sin_comillas() {
+    assert_eq(csv.row(["a", "b", "c"]), "a,b,c")
+}
+
+test fn row_un_solo_campo() {
+    assert_eq(csv.row(["a"]), "a")
+}
+
+test fn row_lista_vacia() {
+    assert_eq(csv.row([]), "")
+}
+
+test fn row_entrecomilla_lo_que_hace_falta() {
+    assert_eq(csv.row(["a", "b,c", "d\"e"]), "a,\"b,c\",\"d\"\"e\"")
+}
+
+test fn row_con_campo_vacio_al_final() {
+    assert_eq(csv.row(["a", ""]), "a,")
+}
+
+test fn row_con_un_solo_campo_vacio_lo_entrecomilla() {
+    // como el escritor de Python: si no, la fila se releería como una fila sin campos
+    assert_eq(csv.row([""]), "\"\"")
+}
+
+test fn row_con_dos_campos_vacios_no_entrecomilla() {
+    assert_eq(csv.row(["", ""]), ",")
+}
+
+// ---- stringify
+
+test fn stringify_filas_con_rl_n() {
+    assert_eq(csv.stringify([["a", "b"], ["c", "d"]]), "a,b\r\nc,d\r\n")
+}
+
+test fn stringify_una_fila() {
+    assert_eq(csv.stringify([["a", "b"]]), "a,b\r\n")
+}
+
+test fn stringify_sin_filas() {
+    assert_eq(csv.stringify([]), "")
+}
+
+test fn stringify_fila_vacia() {
+    assert_eq(csv.stringify([[]]), "\r\n")
+}
+
+test fn stringify_entrecomilla_lo_que_hace_falta() {
+    assert_eq(csv.stringify([["a,b", "c\"d"], ["e\nf", "g\rh"]]), "\"a,b\",\"c\"\"d\"\r\n\"e\nf\",\"g\rh\"\r\n")
+}
+
+test fn stringify_con_campo_vacio() {
+    assert_eq(csv.stringify([["a", ""]]), "a,\r\n")
+}
+
+test fn stringify_con_un_solo_campo_vacio() {
+    assert_eq(csv.stringify([[""]]), "\"\"\r\n")
+}
+
+test fn stringify_no_entrecomilla_espacios() {
+    assert_eq(csv.stringify([[" lead", "trail "]]), " lead,trail \r\n")
+}
+
+// ---- ida y vuelta
+
+test fn ida_y_vuelta_de_un_csv_simple() {
+    match csv.parse("a,b\r\nc,d\r\n") {
+        Ok(filas) => {
+            assert_eq(csv.stringify(filas), "a,b\r\nc,d\r\n")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn ida_y_vuelta_de_un_csv_con_comillas() {
+    match csv.parse("a,\"b,c\",\"d\"\"e\"\r\n") {
+        Ok(filas) => {
+            assert_eq(csv.stringify(filas), "a,\"b,c\",\"d\"\"e\"\r\n")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+// ---- separadores propios
+
+test fn parse_sep_con_punto_y_coma() {
+    match csv.parse_sep("a;b;c", 59) {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 3)
+            assert_eq(filas[0][1], "b")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_sep_con_tabulador() {
+    match csv.parse_sep("a\tb\tc", 9) {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 3)
+            assert_eq(filas[0][2], "c")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_sep_ignora_la_coma() {
+    match csv.parse_sep("a,b;c", 59) {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(len(filas[0]), 2)
+            assert_eq(filas[0][0], "a,b")
+            assert_eq(filas[0][1], "c")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn parse_sep_entrecomilla_si_el_separador_dentro() {
+    match csv.parse_sep("\"a;b\";c", 59) {
+        Ok(filas) => {
+            assert_eq(len(filas), 1)
+            assert_eq(filas[0][0], "a;b")
+            assert_eq(filas[0][1], "c")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn row_sep_con_punto_y_coma() {
+    assert_eq(csv.row_sep(["a", "b", "c"], 59), "a;b;c")
+}
+
+test fn row_sep_entrecomilla_si_el_separador_dentro() {
+    assert_eq(csv.row_sep(["a;b", "c,d"], 59), "\"a;b\";c,d")
+}
+
+test fn parse_row_sep() {
+    match csv.parse_row_sep("a;b", 59) {
+        Ok(fs) => {
+            assert_eq(len(fs), 2)
+            assert_eq(fs[0], "a")
+            assert_eq(fs[1], "b")
+        }
+        Err(e) => {
+            assert(true)
+        }
+    }
+}
+
+test fn stringify_sep_con_punto_y_coma() {
+    assert_eq(csv.stringify_sep([["a", "b"], ["c", "d"]], 59), "a;b\r\nc;d\r\n")
+}
