@@ -2,6 +2,14 @@
 
 The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 
+## Unreleased
+
+New
+- `docs/SPEC.en.md`: the specification in English.
+
+Fixed
+- `tnpkg remove std/NAME` now works, and removes `deps/std/` with the last module (#7).
+
 ## 0.5.0 — 2026-12-28
 
 New
