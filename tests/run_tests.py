@@ -6554,6 +6554,32 @@ def v05_lang():
     check("v05/lang/bad", r.returncode == 2, repr(r.stderr[-200:]))
 
 
+def v05_debug_info():
+    """v0.5: --debug-info: el binario lleva las líneas del .tnax (gdb para en fibonacci.tnax:9 si hay gdb); sin la opción, el C
+    no lleva ninguna ruta (como siempre)."""
+    import shutil as _sh
+    src = os.path.join(ROOT, "ejemplos", "fibonacci.tnax")
+    r = run(["c", src])
+    check("v05/debug-info/c-sin-rutas", r.returncode == 0 and b"#line" not in r.stdout and b"fibonacci" not in r.stdout, repr(r.stderr[-200:]))
+    tmp = tempfile.mkdtemp(prefix="tenaxo-dbg-")
+    exe = os.path.join(tmp, "fib")
+    r = run(["build", "--debug-info", src, "-o", exe])
+    check("v05/debug-info/build", r.returncode == 0, repr(r.stderr[-300:]))
+    if r.returncode:
+        return
+    r = subprocess.run([exe], capture_output=True, timeout=60)
+    check("v05/debug-info/salida", r.returncode == 0 and r.stdout.endswith(b"fib 92 = 7540113804746346429\n"), repr(r.stdout[-200:]))
+    if _sh.which("gdb"):
+        g = subprocess.run(["gdb", "-q", "-batch", "-ex", "break fibonacci.tnax:9", "-ex", "run", "-ex", "print v_b", exe],
+                           capture_output=True, timeout=120)
+        out = g.stdout.decode(errors="replace")
+        check("v05/debug-info/gdb", "fibonacci.tnax:9" in out and "$1 = 1" in out, repr(out[-400:]))
+    else:
+        print("  (v05/debug-info/gdb omitido: no hay gdb)")
+    r = run(["check", "--debug-info", src])
+    check("v05/debug-info/solo-compilando", r.returncode == 2, repr(r.stderr[-200:]))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6643,6 +6669,7 @@ SUITE = [
     ("v05_generics", v05_generics),
     ("v05_tail", v05_tail),
     ("v05_lang", v05_lang),
+    ("v05_debug_info", v05_debug_info),
 ]
 
 

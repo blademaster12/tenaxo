@@ -1762,7 +1762,8 @@ class Gen:
     Cada subexpresión con trabajo se guarda en un temporal en su propia línea de C, en orden de
     izquierda a derecha: el orden de evaluación es el del código Tenaxo y el C no anida expresiones."""
 
-    def __init__(self, items, files=None, test_mode=None):
+    def __init__(self, items, files=None, test_mode=None, line_files=None):
+        self.line_files = line_files     # (v0.5) --debug-info: ruta de cada archivo (índice del módulo) para las directivas #line
         self.test_mode = test_mode      # (H8) None: sin tests; "check": se comprueban los `test fn`; "run": además se genera el ejecutor de tests
         self.tests = [it for it in items if it["k"] == "test"] if test_mode else []
         items = [it for it in items if it["k"] != "test"]
@@ -3772,6 +3773,10 @@ class Gen:
 
     def stmt(self, s):
         k, tok = s["k"], s["tok"]
+        if self.line_files and not self.dry:
+            # (v0.5) --debug-info: cada instrucción lleva su línea del .tnax; gdb/lldb paran y avanzan en el código Tenaxo
+            f_ = self.line_files[tok.line >> 24] if (tok.line >> 24) < len(self.line_files) else self.line_files[0]
+            self.out.append(f"#line {tok.line & 0xFFFFFF} {c_lit(f_)}")
         if k == "let":
             want = self.ty(s["type"]) if s["type"] is not None else None
             mark = self.stmt_open()
@@ -7418,7 +7423,8 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
     if tests == "ignore":
         items = [it for it in items if it["k"] != "test"]
     g = Gen(items, files=[m.key for m in mods] if len(mods) > 1 else None,   # (la clave del principal no llega al C: ver Gen.gen)
-            test_mode=None if tests == "ignore" else tests)
+            test_mode=None if tests == "ignore" else tests,
+            line_files=[os.path.abspath(m.path) for m in mods] if DEBUG_INFO else None)
     csrc = tr_c(g.gen())
     LAST_IO = g.io
     LAST_TESTS = [(t["name"], t["tok"].line) for t in g.tests]
@@ -7426,6 +7432,7 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
 
 
 LAST_IO = False     # ¿el último programa compilado declara `use io`?
+DEBUG_INFO = False  # (v0.5) --debug-info: el C lleva #line con las rutas del .tnax (solo entonces llega una ruta al C)
 
 
 CFLAGS = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",
@@ -7927,7 +7934,7 @@ WASM_FLAGS = ["--target=wasm32-wasi", "-mtail-call", "-Wno-unknown-warning-optio
               "-Wl,-z,stack-size=8388608"]
 
 
-def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False):
+def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False):
     """Compila `csrc` en la carpeta temporal privada `d`: prog.c -> prog. Ninguna ruta del usuario llega a gcc: su carpeta actual es `d`
     y sus argumentos son fijos (opciones de CFLAGS, `prog.c`, `prog`). Lanza EnvProblem si el fallo es del equipo."""
     gcc = find_gcc() if not wasm else find_clang_wasm()
@@ -7943,6 +7950,9 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False):
         # (v0.4) --fast: sin optimizar (compila antes). _FORTIFY_SOURCE necesita optimización: se quita; el resto del
         # endurecimiento (protector de pila, PIE, relro) y todas las comprobaciones de Tenaxo siguen igual.
         flags = [f for f in flags if f not in ("-O2", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3")] + ["-O0"]
+    if debug_info:
+        # (v0.5) --debug-info: para gdb/lldb, sin optimizar y con información de depuración (las líneas son las del .tnax)
+        flags = [f for f in flags if f not in ("-O2", "-O0", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3")] + ["-O0", "-g3", "-fno-omit-frame-pointer"]
     if csrc.count("\n") > BIG_C_LINES:
         flags = [f if f != "-O2" else "-O1" for f in flags]   # funciones enormes: optimización más ligera
     if mem_mb:
@@ -8692,7 +8702,7 @@ def main(argv):
             return 2
     # (m5) nada desconocido se ignora: una errata como --alow=write no puede dar un programa «sin permisos» en silencio
     for f in flag_list:
-        if not (f in ("--json", "--sanitize", "--debug", "--fast") or f.startswith("--mem-limit=") or (cmd == "build" and f == "--wasm")
+        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info") or f.startswith("--mem-limit=") or (cmd == "build" and f == "--wasm")
                 or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and f.startswith(("--filter=", "--jobs=")))):
             print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
             return 2
@@ -8777,6 +8787,8 @@ def main(argv):
             src = fh.read(MAX_SOURCE_BYTES + 1)
         old = _limit_self()
         try:
+            global DEBUG_INFO
+            DEBUG_INFO = "--debug-info" in flags and cmd in ("run", "build", "test")
             csrc = compile_src(src, path, tests={"test": "run", "check": "check"}.get(cmd, "ignore"), root=root, key=key)
         finally:
             _restore_self(old)
@@ -8860,7 +8872,8 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
     try:
         if cmd != "build" and os.statvfs(d).f_flag & getattr(os, "ST_NOEXEC", 0):
             raise cannot_exec(PermissionError(), binary)       # se sabe antes de compilar
-        r = build_c(csrc, d, sanitize=sanitize, mem_mb=mem_mb, fast="--fast" in flags, wasm="--wasm" in flags)
+        r = build_c(csrc, d, sanitize=sanitize, mem_mb=mem_mb, fast="--fast" in flags, wasm="--wasm" in flags,
+                    debug_info="--debug-info" in flags)
         if r.returncode:
             limit_hit = ("out of memory", "virtual memory", "Killed signal", "terminated program", "CPU time limit",
                          "cannot allocate memory", "Cannot allocate memory", "memory exhausted",

@@ -658,7 +658,8 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
     if tests == "ignore":
         items = [it for it in items if it["k"] != "test"]
     g = Gen(items, files=[m.key for m in mods] if len(mods) > 1 else None,   # (la clave del principal no llega al C: ver Gen.gen)
-            test_mode=None if tests == "ignore" else tests)
+            test_mode=None if tests == "ignore" else tests,
+            line_files=[os.path.abspath(m.path) for m in mods] if DEBUG_INFO else None)
     csrc = tr_c(g.gen())
     LAST_IO = g.io
     LAST_TESTS = [(t["name"], t["tok"].line) for t in g.tests]
@@ -666,6 +667,7 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
 
 
 LAST_IO = False     # ¿el último programa compilado declara `use io`?
+DEBUG_INFO = False  # (v0.5) --debug-info: el C lleva #line con las rutas del .tnax (solo entonces llega una ruta al C)
 
 
 CFLAGS = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",

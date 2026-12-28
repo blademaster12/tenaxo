@@ -499,7 +499,8 @@ class Gen:
     Cada subexpresión con trabajo se guarda en un temporal en su propia línea de C, en orden de
     izquierda a derecha: el orden de evaluación es el del código Tenaxo y el C no anida expresiones."""
 
-    def __init__(self, items, files=None, test_mode=None):
+    def __init__(self, items, files=None, test_mode=None, line_files=None):
+        self.line_files = line_files     # (v0.5) --debug-info: ruta de cada archivo (índice del módulo) para las directivas #line
         self.test_mode = test_mode      # (H8) None: sin tests; "check": se comprueban los `test fn`; "run": además se genera el ejecutor de tests
         self.tests = [it for it in items if it["k"] == "test"] if test_mode else []
         items = [it for it in items if it["k"] != "test"]
@@ -2509,6 +2510,10 @@ class Gen:
 
     def stmt(self, s):
         k, tok = s["k"], s["tok"]
+        if self.line_files and not self.dry:
+            # (v0.5) --debug-info: cada instrucción lleva su línea del .tnax; gdb/lldb paran y avanzan en el código Tenaxo
+            f_ = self.line_files[tok.line >> 24] if (tok.line >> 24) < len(self.line_files) else self.line_files[0]
+            self.out.append(f"#line {tok.line & 0xFFFFFF} {c_lit(f_)}")
         if k == "let":
             want = self.ty(s["type"]) if s["type"] is not None else None
             mark = self.stmt_open()
