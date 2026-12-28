@@ -59,6 +59,7 @@ def _std_only():
 if __name__ == "__main__":      # antes de la primera importación que no es interna del intérprete
     _std_only()
 
+# ----8<---- (v0.5) tools/bundle.py: lo que sigue va dentro de _TENAXO_SRC (ver _boot) ----8<----
 import json, os, re, subprocess, tempfile
 
 VERSION = "0.4.0"

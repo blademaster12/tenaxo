@@ -15,10 +15,24 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+MARK = b"# ----8<---- (v0.5) tools/bundle.py:"
+BOOT = b"\n\n" + open(os.path.join(ROOT, "src", "boot.py"), "rb").read() + b"\n"
+
+
 def build():
+    """tenaxo.py = la cabecera de 00_head.py (hasta la marca ----8<----) + _boot + el resto del código dentro de un literal
+    _TENAXO_SRC = r'''...''' que _boot compila (o toma ya compilado de la caché). Ver _boot en tenaxo.py."""
     d = os.path.join(ROOT, "src")
     names = sorted(n for n in os.listdir(d) if n.endswith(".py") and n[:2].isdigit())
-    return b"".join(open(os.path.join(d, n), "rb").read() for n in names)
+    whole = b"".join(open(os.path.join(d, n), "rb").read() for n in names)
+    i = whole.index(MARK)
+    i = whole.index(b"\n", i) + 1
+    head, rest = whole[:i], whole[i:]
+    if b"'''" in rest or rest.endswith(b"\\"):
+        raise SystemExit("tools/bundle.py: the code after the mark cannot contain three single quotes in a row")
+    pre = head + BOOT + b"_TENAXO_SRC = r'''\n"
+    line = pre.count(b"\n") + 1
+    return pre + rest + b"'''\n_TENAXO_LINE = " + str(line).encode() + b"\n_boot(globals())\n"
 
 
 def main(argv):
