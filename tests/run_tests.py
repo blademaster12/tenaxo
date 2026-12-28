@@ -6521,7 +6521,13 @@ def v05_tail():
     """v0.5 (#10): recursión mutua de cola con 10^6 niveles: no crece la pila con gcc, con clang (si hay)."""
     import shutil as _sh
     path = os.path.join(ROOT, "tests", "rendimiento", "r2_mutua_struct_1m.tnax")
+    import platform as _pf
     for cc in ["gcc"] + (["clang"] if _sh.which("clang") else []):
+        if cc == "gcc" and _pf.machine() in ("aarch64", "arm64"):
+            v = subprocess.run(["gcc", "-dumpversion"], capture_output=True, text=True).stdout.strip().split(".")[0]
+            if v.isdigit() and int(v) < 15:
+                print(f"  (v05/tail/gcc omitido: gcc {v} en arm64 no hace esta llamada de cola; ver SPEC §4)")
+                continue
         r = subprocess.run([*TENAXO, "run", path], capture_output=True, timeout=300, env=dict(os.environ, TENAXO_CC=cc))
         check(f"v05/tail/{cc}", r.returncode == 0 and r.stdout == b"1000000 100\n", repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
     if _sh.which("clang"):
@@ -6589,7 +6595,11 @@ def v05_ffi():
     check("v05/ffi/run", r.returncode == 0 and r.stdout == b"1.414214 1024.0\n6 7 true\nok\n", repr((r.returncode, r.stdout, r.stderr[-300:])))
     r = subprocess.run([*TENAXO, "run", src], capture_output=True, env=env, timeout=120)
     check("v05/ffi/sin-ffi", r.returncode == 2 and b"--ffi" in r.stderr, repr(r.stderr[-300:]))
-    r = subprocess.run([*TENAXO, "run", "--ffi", src], capture_output=True, env=env, timeout=120)
+    tmp0 = tempfile.mkdtemp(prefix="tenaxo-ffi-")
+    miss = os.path.join(tmp0, "falta.tnax")
+    with open(miss, "w") as fh:
+        fh.write("extern fn tnx_no_existe_en_ninguna_parte(x: Int) -> Int\nfn main() {\n    print(tnx_no_existe_en_ninguna_parte(1))\n}\n")
+    r = subprocess.run([*TENAXO, "run", "--ffi", miss], capture_output=True, env=env, timeout=120)
     check("v05/ffi/falta-link", r.returncode == 1 and b"K098" in r.stderr and b"--link=" in r.stderr, repr(r.stderr[-300:]))
     r = run(["check", src])
     check("v05/ffi/check", r.returncode == 0, repr(r.stderr[-300:]))
