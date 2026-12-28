@@ -344,7 +344,7 @@ GCC_ENV_ERRORS = [
 
 # (v0.4) --wasm: WebAssembly WASI (wasm32-wasi) con clang y wasi-libc. Sin endurecimiento de ELF (no aplica); la pila va
 # primero en la memoria: un desbordamiento es un trap de la máquina, nunca escribe sobre los datos.
-WASM_FLAGS = ["--target=wasm32-wasi", "-Wno-unknown-warning-option", "-Wno-unknown-attributes", "-Wl,--stack-first",
+WASM_FLAGS = ["--target=wasm32-wasi", "-mtail-call", "-Wno-unknown-warning-option", "-Wno-unknown-attributes", "-Wl,--stack-first",
               "-Wl,-z,stack-size=8388608"]
 
 

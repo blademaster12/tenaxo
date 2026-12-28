@@ -4840,7 +4840,7 @@ static int64_t k_live = 0;        /* objetos vivos */
 /* #10: llamada de cola entre dos funciones con la misma firma C (fuera de todo cleanup). Con clang es obligatoria: sin
    ella, LLVM no la hace porque los locales con cleanup dan su dirección. gcc la hace solo con -O2 (su musttail falla
    con ASan): la decide su optimizador */
-#if defined(__clang__) && defined(__has_attribute) && !defined(__wasi__)
+#if defined(__clang__) && defined(__has_attribute) && (!defined(__wasi__) || defined(__wasm_tail_call__))
 #if __has_attribute(musttail)
 #define K_MUSTTAIL __attribute__((musttail))
 #endif
@@ -7704,7 +7704,7 @@ GCC_ENV_ERRORS = [
 
 # (v0.4) --wasm: WebAssembly WASI (wasm32-wasi) con clang y wasi-libc. Sin endurecimiento de ELF (no aplica); la pila va
 # primero en la memoria: un desbordamiento es un trap de la máquina, nunca escribe sobre los datos.
-WASM_FLAGS = ["--target=wasm32-wasi", "-Wno-unknown-warning-option", "-Wno-unknown-attributes", "-Wl,--stack-first",
+WASM_FLAGS = ["--target=wasm32-wasi", "-mtail-call", "-Wno-unknown-warning-option", "-Wno-unknown-attributes", "-Wl,--stack-first",
               "-Wl,-z,stack-size=8388608"]
 
 
