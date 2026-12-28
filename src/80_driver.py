@@ -601,7 +601,7 @@ def report(e, path, as_json):
     line = e.line
     if line >> 24 and (line >> 24) < len(MODPATHS):     # H7: la línea lleva el índice del módulo en que ocurrió el error
         path, line = MODPATHS[line >> 24], line & 0xFFFFFF
-    msg, hint = show(e.msg), show(e.hint)
+    msg, hint = show(tr(e.msg)), show(tr(e.hint))
     if path_idx_nonmain(e) or len(MODPATHS) > 1:
         # (H8 m3) en un programa con módulos NINGÚN mensaje cita más de 40 caracteres seguidos de un identificador (tipos,
         # funciones, variantes, campos incluidos) ni de un texto entre comillas: lo que viene de un módulo no se copia entero
@@ -618,14 +618,14 @@ def report(e, path, as_json):
     else:
         print(f"{safe_path(path)}:{line}:{e.col}: error {e.code}: {safe(msg)}", file=sys.stderr)
         if hint:
-            print(f"  ayuda: {safe(hint)}", file=sys.stderr)
+            print(f"  {'ayuda' if lang() == 'es' else 'help'}: {safe(hint)}", file=sys.stderr)
 
 
 def report_fault(code, msg, path, as_json, **extra):
     """Fallo que no es del programa (K900 y K901: error de Tenaxo; K903: del equipo): con --json también sale una línea JSON (o6)."""
     if as_json:
-        print_json({"ok": False, "file": raw_path(path), "code": code, "message": msg, **extra})
-    print(f"tenaxo: {safe(msg)}", file=sys.stderr)
+        print_json({"ok": False, "file": raw_path(path), "code": code, "message": tr(msg), **extra})
+    print(f"tenaxo: {safe(tr(msg))}", file=sys.stderr)
 
 
 def unreadable(path, why, as_json):
@@ -1018,7 +1018,7 @@ def run_tests(binary, path, allows, filt, jobs=1):
         trunc = [(n_, tot[k]) for n_, k in (("stdout", "out"), ("stderr", "err")) if tot[k] > TEST_OUT_CAP]
         if rc == 0:
             ok += 1
-            print(f"  ok      {name}")
+            print(tr_line(f"  ok      {name}"))
             continue
         bad += 1
         if rc == 72 and rec_lines:
@@ -1026,34 +1026,44 @@ def run_tests(binary, path, allows, filt, jobs=1):
             ln = rec[0] if rec and rec[0].isdigit() else "?"
             what = rec[1] if len(rec) > 1 else "assert"
             detail = rec[2] if len(rec) > 2 else ""
-            print(f"  FALLO   {name}")
-            print(f"          {sp}:{ln}: {show_line(what)}" + (f": {show_line(detail)}" if detail else " falló"))
+            print(tr_line(f"  FALLO   {name}"))
+            print(f"          {sp}:{ln}: {show_line(tr(what))}" + (f": {show_line(tr(detail))}" if detail else (" falló" if lang() == "es" else " failed")))
         elif rc == 70:
-            print(f"  PÁNICO  {name}")
-            print(f"          {show_line(diag or 'error de ejecución (el programa no dejó mensaje)')}")
+            print(tr_line(f"  PÁNICO  {name}"))
+            print(tr_line(f"          {show_line(diag or tr('error de ejecución (el programa no dejó mensaje)'))}"))
         elif rc == -999:
-            print(f"  FALLO   {name}")
-            print(f"          no terminó en {TEST_TIMEOUT} s")
+            print(tr_line(f"  FALLO   {name}"))
+            print(tr_line(f"          no terminó en {TEST_TIMEOUT} s"))
         elif rc == -998:
-            print(f"  FALLO   {name}")
-            print(f"          inundó la salida (más de {TEST_OUT_HARD >> 20} MiB en un flujo): se detuvo el test")
+            print(tr_line(f"  FALLO   {name}"))
+            print(tr_line(f"          inundó la salida (más de {TEST_OUT_HARD >> 20} MiB en un flujo): se detuvo el test"))
         elif rc < 0:
-            print(f"  FALLO   {name}")
-            print(f"          terminó por la señal {-rc}")
+            print(tr_line(f"  FALLO   {name}"))
+            print(tr_line(f"          terminó por la señal {-rc}"))
         else:
-            print(f"  FALLO   {name}")
+            print(tr_line(f"  FALLO   {name}"))
             print(f"          terminó con el código {rc}" + (f": {show_line(diag)}" if diag else ""))
         if out_b.strip():
             for ln_ in out_b.decode("utf-8", "replace").rstrip("\n").split("\n")[:10]:      # solo \n separa líneas (un \r se escapa al mostrarlo)
-                print(f"          | {show_line(ln_)}")
+                print(tr_line(f"          | {show_line(ln_)}"))
         for n_, t_ in trunc:
-            print(f"          (salida truncada en {n_}: {t_} bytes escritos; solo se conserva el principio y el final)")
-    print(f"{ok} pasados, {bad} fallados")
+            print(tr_line(f"          (salida truncada en {n_}: {t_} bytes escritos; solo se conserva el principio y el final)"))
+    print(tr_line(f"{ok} pasados, {bad} fallados"))
     sys.stdout.flush()
     return 0 if bad == 0 else 1
 
 
 def main(argv):
+    # (v0.5) --lang=en|es (antes de `--`): idioma de los mensajes; gana a TENAXO_LANG y al locale
+    global LANG
+    cut = argv.index("--") if "--" in argv else len(argv)
+    langs = [a for a in argv[1:cut] if a.startswith("--lang")]
+    if langs:
+        if len(langs) > 1 or langs[0] not in ("--lang=en", "--lang=es"):
+            print("tenaxo: --lang=en o --lang=es (una vez)" if lang() == "es" else "tenaxo: use --lang=en or --lang=es (once)", file=sys.stderr)
+            return 2
+        LANG = langs[0][7:]
+        argv = [a for k, a in enumerate(argv) if not (k < cut and a.startswith("--lang"))]
     # --allow CAP / --allow=CAP (se repite): capacidades de E/S del programa (solo con `run`; ver SPEC §5b)
     rest, allows, roots, i, prog_args = [], [], [], 1, None
     while i < len(argv):
@@ -1086,7 +1096,7 @@ def main(argv):
     flag_list = [a for a in rest if a.startswith("--")]
     flags = set(flag_list)
     if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test"):
-        print(__doc__)
+        print(__doc__ if lang() == "es" else HELP_EN)
         return 2
     if any("\0" in a for a in argv):        # (imposible desde un shell; sí desde quien llame a main() como biblioteca)
         print("tenaxo: un argumento contiene un byte nulo", file=sys.stderr)
@@ -1365,6 +1375,10 @@ class Err(Out):
         self._tty = True
 
     def flush(self):
+        if lang() == "en" and self._b:
+            # (v0.5) cada línea completa que es un mensaje conocido sale en inglés (ver tr_line)
+            txt = self._b.decode("utf-8", "surrogateescape").split("\n")
+            self._b = bytearray("\n".join(tr_line(x) for x in txt).encode("utf-8", "surrogateescape"))
         data, self._b = memoryview(bytes(self._b)), bytearray()
         try:
             while data:

@@ -659,7 +659,7 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
         items = [it for it in items if it["k"] != "test"]
     g = Gen(items, files=[m.key for m in mods] if len(mods) > 1 else None,   # (la clave del principal no llega al C: ver Gen.gen)
             test_mode=None if tests == "ignore" else tests)
-    csrc = g.gen()
+    csrc = tr_c(g.gen())
     LAST_IO = g.io
     LAST_TESTS = [(t["name"], t["tok"].line) for t in g.tests]
     return csrc

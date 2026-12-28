@@ -69,6 +69,7 @@ for _sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
     signal.signal(_sig, lambda n, _f: sys.exit(128 + n))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("TENAXO_LANG", "es")     # (v0.5) los mensajes esperados están en español; v05_lang prueba el inglés
 # TENAXO_TEST_TARGET: probar otra copia de tenaxo.py (p. ej. una versión anterior, para ver qué pruebas la detectan)
 TENAXO = [sys.executable, os.environ.get("TENAXO_TEST_TARGET") or os.path.join(ROOT, "tenaxo.py")]
 ok = bad = 0
@@ -6528,6 +6529,31 @@ def v05_tail():
         check("v05/tail/clang-fast", r.returncode == 0 and r.stdout == b"1000000 100\n", repr((r.returncode, r.stderr[-300:])))
 
 
+def v05_lang():
+    """v0.5 (#1): mensajes en inglés con TENAXO_LANG=en, --lang o un locale que no es es_*; en español con es_* o --lang=es."""
+    en = dict(os.environ, TENAXO_LANG="en")
+    r = subprocess.run([*TENAXO, "check", os.path.join(ROOT, "tests/errores/K013_main_pure.tnax")], capture_output=True, env=en, timeout=60)
+    check("v05/lang/check-en", r.returncode == 1 and b"error K013: main() takes no parameters" in r.stderr, repr(r.stderr[-300:]))
+    r = subprocess.run([*TENAXO, "run", os.path.join(ROOT, "ejemplos/division_cero.tnax")], capture_output=True, env=en, timeout=120)
+    check("v05/lang/run-en", r.returncode == 70 and r.stderr == b"tenaxo: error at line 4: division by zero\n", repr(r.stderr[-300:]))
+    loc = {k: v for k, v in os.environ.items() if k not in ("TENAXO_LANG", "LC_ALL", "LC_MESSAGES", "LANG")}
+    for lc, want in (("C.UTF-8", b"division by zero"), ("es_ES.UTF-8", "división por cero".encode())):
+        r = subprocess.run([*TENAXO, "run", os.path.join(ROOT, "ejemplos/division_cero.tnax")], capture_output=True, env=dict(loc, LANG=lc), timeout=120)
+        check(f"v05/lang/locale-{lc}", r.returncode == 70 and want in r.stderr, repr(r.stderr[-300:]))
+    r = subprocess.run([*TENAXO, "--lang=en", "check", os.path.join(ROOT, "tests/errores/K013_main_pure.tnax"), "--json"], capture_output=True, timeout=60)
+    try:
+        j = json.loads(r.stdout)
+    except ValueError:
+        j = {}
+    check("v05/lang/json-en", j.get("code") == "K013" and j.get("message", "").startswith("main() takes"), repr(r.stdout[-300:]))
+    r = subprocess.run([*TENAXO, "test", os.path.join(ROOT, "tests/h8/falla.tnax"), "--lang=en"], capture_output=True, timeout=120)
+    check("v05/lang/test-en", r.returncode == 1 and r.stdout.endswith(b"1 passed, 2 failed\n") and b"PANIC" in r.stdout, repr(r.stdout[-300:]))
+    r = subprocess.run([*TENAXO, "--lang=en"], capture_output=True, timeout=60)
+    check("v05/lang/help-en", r.returncode == 2 and b"Usage:" in r.stdout, repr(r.stdout[:200]))
+    r = subprocess.run([*TENAXO, "--lang=fr", "check", "x.tnax"], capture_output=True, timeout=60)
+    check("v05/lang/bad", r.returncode == 2, repr(r.stderr[-200:]))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6616,6 +6642,7 @@ SUITE = [
     ("v04_jobs", v04_jobs),
     ("v05_generics", v05_generics),
     ("v05_tail", v05_tail),
+    ("v05_lang", v05_lang),
 ]
 
 
