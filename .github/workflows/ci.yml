@@ -52,6 +52,7 @@ jobs:
           python3 tools/lsp/test_lsp.py
           python3 tools/test_tnpkg.py | tail -2
           python3 tools/repl/test_repl.py
+          python3 tests/v05/tutorial_check.py
       - name: Standard library (tests and Python oracles)
         run: |
           rc=0

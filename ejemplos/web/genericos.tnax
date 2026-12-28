@@ -1,0 +1,57 @@
+// Generic functions, functions as values and lambdas.
+// A generic `fn f[T](x: T)` is checked once with an opaque `T` and generated
+// once per concrete type it is used with.
+
+struct Point {
+    x: Int
+    y: Int
+}
+
+// generic: works for any type, as long as it can be printed
+fn describe[T](v: T) -> Text {
+    return "value: \(v)"
+}
+
+// generic over a list: the compiler checks it once with an opaque `T`
+fn primero[T](xs: List[T]) -> Maybe[T] {
+    return get(xs, 0)
+}
+
+// generic with two type parameters and a callback
+fn map_both[T, U](xs: List[T], f: fn(T) -> U) -> List[U] {
+    return map(xs, f)
+}
+
+// a function that returns a function (a closure over `factor`)
+fn multiplicador(factor: Int) -> fn(Int) -> Int {
+    return fn(x: Int) -> Int { return x * factor }
+}
+
+// a generic function used as a value needs an expected type
+fn main() {
+    print(describe(42))
+    print(describe("hello"))
+    print(describe(3.5))
+    print(describe([1, 2, 3]))
+
+    print(map_both([1, 2, 3], fn(x: Int) -> Text { return "n\(x)" }))
+
+    let por10 = multiplicador(10)
+    let por3 = multiplicador(3)
+    print(por10(7), por3(7))
+
+    // a lambda that captures a `let` from the enclosing scope
+    let limite = 10
+    let grandes = filter([1, 5, 20, 50], fn(x: Int) -> Bool { return x > limite })
+    print(grandes)
+
+    // the same generic function works with a struct
+    print(primero([Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]))
+
+    print(primero(["a", "b"]))
+    print(primero([1.5, 2.5]))
+
+    // fold with a generic accumulator
+    let total = fold([1, 2, 3, 4], 0, fn(a: Int, b: Int) -> Int { return a + b })
+    print("total:", total)
+}

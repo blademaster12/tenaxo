@@ -1,0 +1,26 @@
+// FizzBuzz: the classic interview warm-up.
+// `if / else if / else` has no value, so each branch prints on its own.
+
+fn fizzbuzz(n: Int) -> Text {
+    if n % 15 == 0 {
+        return "FizzBuzz"
+    }
+    if n % 3 == 0 {
+        return "Fizz"
+    }
+    if n % 5 == 0 {
+        return "Buzz"
+    }
+    return text(n)
+}
+
+fn main() {
+    for n in 1..16 {
+        print(fizzbuzz(n))
+    }
+    print("---")
+    // the same thing in one line, with a list of labels
+    for n in 1..6 {
+        print("\(n): \(fizzbuzz(n))")
+    }
+}

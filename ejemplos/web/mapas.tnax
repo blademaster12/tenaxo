@@ -1,0 +1,42 @@
+// Counting words of a fixed text with a Map[Text, Int].
+// A Map is immutable: `put` returns a new map, which we keep in a `var`.
+
+fn contar(texto: Text) -> Map[Text, Int] {
+    var m: Map[Text, Int] = {}
+    for palabra in split(texto, " ") {
+        let limpia = trim(palabra)
+        if len(limpia) > 0 {
+            match get(m, limpia) {
+                Some(n) => { m = put(m, limpia, n + 1) }
+                None => { m = put(m, limpia, 1) }
+            }
+        }
+    }
+    return m
+}
+
+fn main() {
+    let texto = "el gato come el raton y el gato duerme el gato ronronea"
+    let m = contar(texto)
+    print("distinct words:", len(m))
+    for k in keys(m) {
+        match get(m, k) {
+            Some(n) => { print(k, "=", n) }
+            None => { print(k, "= 0") }
+        }
+    }
+    print("most frequent:", fold(keys(m), "", fn(a: Text, b: Text) -> Text {
+        match get(m, b) {
+            Some(n) => {
+                match get(m, a) {
+                    Some(na) => {
+                        if n > na { return b }
+                        return a
+                    }
+                    None => { return b }
+                }
+            }
+            None => { return a }
+        }
+    }))
+}

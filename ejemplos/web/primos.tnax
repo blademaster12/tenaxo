@@ -1,0 +1,44 @@
+// Sieve of Eratosthenes: which numbers below 100 are prime.
+// Lists are immutable, so `push` returns a new list that we keep in a `var`.
+
+fn primos_hasta(n: Int) -> List[Int] {
+    // flags[i] is true when i still looks like a prime candidate
+    var flags: List[Bool] = []
+    var i = 0
+    while i <= n {
+        flags = push(flags, true)
+        i = i + 1
+    }
+    // 0 and 1 are not prime
+    flags = set(flags, 0, false)
+    if n >= 1 {
+        flags = set(flags, 1, false)
+    }
+    var p = 2
+    while p * p <= n {
+        if flags[p] {
+            var m = p * p
+            while m <= n {
+                flags = set(flags, m, false)
+                m = m + p
+            }
+        }
+        p = p + 1
+    }
+    var salida: List[Int] = []
+    var k = 2
+    while k <= n {
+        if flags[k] {
+            salida = push(salida, k)
+        }
+        k = k + 1
+    }
+    return salida
+}
+
+fn main() {
+    let ps = primos_hasta(100)
+    print("primes below 100:", len(ps))
+    print(ps)
+    print("sum:", fold(ps, 0, fn(a: Int, b: Int) -> Int { return a + b }))
+}
