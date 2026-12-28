@@ -1,0 +1,653 @@
+// std/regex.tnax: expresiones regulares en tiempo lineal para Tenaxo, escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/regex.tnax) e impórtalo con `import "lib/regex.tnax"`.
+//   match regex.compile("[a-z]+[0-9]*") {
+//       Ok(r) => { print(regex.find_all_re(r, "abc12 de")) }
+//       Err(e) => { print(e) }
+//   }
+// Decisiones:
+// - Sin retroceso: el patrón se compila a un NFA de Thompson y se simula con una máquina de Pike (lista de hilos ordenada
+//   por prioridad). El coste es O(len(texto) × len(programa)); ningún patrón puede tardar un tiempo exponencial
+//   (`(a*)*b` contra 5000 «a» termina al momento).
+// - Misma semántica que `re` de Python con patrones bytes: la coincidencia más a la izquierda y, entre las que empiezan
+//   ahí, la que elegiría el retroceso (alternativas en orden, cuantificadores codiciosos). find_all_re, replace_all_re y
+//   split_re tratan las coincidencias vacías como Python 3.7+.
+// - Subconjunto: literales, `.` (cualquier byte salvo \n), clases `[...]` y `[^...]` con rangos y \d \w \s \D \W \S
+//   (ASCII), escapes \n \t \r \f \v y de metacaracteres, `*` `+` `?` `{m}` `{m,}` `{m,n}` (codiciosos, hasta 1000),
+//   `|`, `(...)`, `(?:...)`, `^` (principio del texto) y `$` (final, o antes de un \n final). No hay grupos de captura en
+//   el resultado, ni cuantificadores perezosos, ni \b, ni banderas.
+// - Trabaja sobre BYTES: las posiciones son de bytes. Un `.` o una clase casan un byte, no un carácter: con texto no ASCII,
+//   replace_all_re y split_re paran el programa (K082) si una coincidencia corta un carácter UTF-8 por la mitad.
+// - Patrón de 10.000 bytes como máximo y programa compilado de 100.000 instrucciones (si no, Err).
+
+pub struct Ins {
+    op: Int
+    x: Int
+    y: Int
+    cl: List[Bool]
+}
+
+pub struct Regex {
+    prog: List[Ins]
+}
+
+struct PS {
+    f: List[Ins]
+    i: Int
+}
+
+struct NJ {
+    v: Int
+    i: Int
+}
+
+struct TL {
+    pcs: List[Int]
+    sts: List[Int]
+    vis: List[Bool]
+}
+
+pure fn at(s: Text, i: Int) -> Int {
+    match byte_at(s, i) {
+        Some(b) => {
+            return b
+        }
+        None => {
+            return -1
+        }
+    }
+}
+
+pure fn fail(msg: Text, i: Int) -> Text {
+    return "regex: \(msg) (byte \(i))"
+}
+
+pure fn no_cls() -> List[Bool] {
+    let e: List[Bool] = []
+    return e
+}
+
+pure fn cls_new() -> List[Bool] {
+    var c: List[Bool] = []
+    for _ in 0..256 {
+        c = push(c, false)
+    }
+    return c
+}
+
+pure fn cls_range(c: List[Bool], lo: Int, hi: Int) -> List[Bool] {
+    var r = c
+    var b = lo
+    while b <= hi {
+        r = set(r, b, true)
+        b = b + 1
+    }
+    return r
+}
+
+pure fn cls_neg(c: List[Bool]) -> List[Bool] {
+    var r: List[Bool] = []
+    for v in c {
+        r = push(r, not v)
+    }
+    return r
+}
+
+pure fn cls_or(a: List[Bool], b: List[Bool]) -> List[Bool] {
+    var r: List[Bool] = []
+    for i in 0..256 {
+        r = push(r, a[i] or b[i])
+    }
+    return r
+}
+
+pure fn is_cls_esc(e: Int) -> Bool {
+    return e == 100 or e == 119 or e == 115 or e == 68 or e == 87 or e == 83
+}
+
+// \d \w \s y sus negaciones (ASCII, como `re` con bytes)
+pure fn cls_class(e: Int) -> List[Bool] {
+    var c = cls_new()
+    if e == 100 or e == 68 {
+        c = cls_range(c, 48, 57)
+    } else if e == 119 or e == 87 {
+        c = cls_range(c, 48, 57)
+        c = cls_range(c, 65, 90)
+        c = cls_range(c, 97, 122)
+        c = set(c, 95, true)
+    } else {
+        c = cls_range(c, 9, 13)
+        c = set(c, 32, true)
+    }
+    if e == 68 or e == 87 or e == 83 {
+        return cls_neg(c)
+    }
+    return c
+}
+
+pure fn is_alnum(b: Int) -> Bool {
+    return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+}
+
+// valor de un escape de un byte (\n \t \r \f \v o un signo); -1 si no es válido (una letra o cifra desconocida)
+pure fn esc_value(e: Int) -> Int {
+    if e == 110 {
+        return 10
+    }
+    if e == 116 {
+        return 9
+    }
+    if e == 114 {
+        return 13
+    }
+    if e == 102 {
+        return 12
+    }
+    if e == 118 {
+        return 11
+    }
+    if is_alnum(e) {
+        return -1
+    }
+    return e
+}
+
+pure fn one(b: Int) -> List[Bool] {
+    return set(cls_new(), b, true)
+}
+
+pure fn i_set(c: List[Bool]) -> Ins {
+    return Ins{op: 0, x: 0, y: 0, cl: c}
+}
+
+pure fn i_split(x: Int, y: Int) -> Ins {
+    return Ins{op: 1, x: x, y: y, cl: no_cls()}
+}
+
+pure fn i_jmp(x: Int) -> Ins {
+    return Ins{op: 2, x: x, y: 0, cl: no_cls()}
+}
+
+pure fn i_op(op: Int) -> Ins {
+    return Ins{op: op, x: 0, y: 0, cl: no_cls()}
+}
+
+pure fn cat(a: List[Ins], b: List[Ins]) -> List[Ins] {
+    var r = a
+    for x in b {
+        r = push(r, x)
+    }
+    return r
+}
+
+// Fragmentos con saltos RELATIVOS (destino = pc + desplazamiento): se pueden concatenar sin reubicar nada.
+pure fn f_alt(a: List[Ins], b: List[Ins]) -> List[Ins] {
+    var r: List[Ins] = [i_split(1, len(a) + 2)]
+    r = cat(r, a)
+    r = push(r, i_jmp(len(b) + 1))
+    return cat(r, b)
+}
+
+pure fn f_star(a: List[Ins]) -> List[Ins] {
+    var r: List[Ins] = [i_split(1, len(a) + 2)]
+    r = cat(r, a)
+    return push(r, i_jmp(0 - len(a) - 1))
+}
+
+pure fn f_plus(a: List[Ins]) -> List[Ins] {
+    return push(a, i_split(0 - len(a), 1))
+}
+
+pure fn f_opt(a: List[Ins]) -> List[Ins] {
+    var r: List[Ins] = [i_split(1, len(a) + 1)]
+    return cat(r, a)
+}
+
+// {m,n}; n = -1: sin máximo
+pure fn f_rep(a: List[Ins], m: Int, n: Int) -> List[Ins] {
+    var r: List[Ins] = []
+    for _ in 0..m {
+        r = cat(r, a)
+    }
+    if n < 0 {
+        return cat(r, f_star(a))
+    }
+    for _ in m..n {
+        r = cat(r, f_opt(a))
+    }
+    return r
+}
+
+pure fn p_num(s: Text, i0: Int) -> NJ {
+    var i = i0
+    var v = -1
+    while at(s, i) >= 48 and at(s, i) <= 57 {
+        if v < 0 {
+            v = 0
+        }
+        if v < 100000 {
+            v = v * 10 + at(s, i) - 48
+        }
+        i = i + 1
+    }
+    return NJ{v: v, i: i}
+}
+
+// ¿empieza en i un cuantificador {m}, {m,} o {m,n}? Devuelve [m, n, fin] (n = -1 sin máximo) o [] si no lo es
+pure fn brace(s: Text, i: Int) -> List[Int] {
+    let none: List[Int] = []
+    if at(s, i) != 123 {
+        return none
+    }
+    let a = p_num(s, i + 1)
+    if a.v < 0 {
+        return none
+    }
+    if at(s, a.i) == 125 {
+        return [a.v, a.v, a.i + 1]
+    }
+    if at(s, a.i) != 44 {
+        return none
+    }
+    let b = p_num(s, a.i + 1)
+    if at(s, b.i) != 125 {
+        return none
+    }
+    return [a.v, b.v, b.i + 1]
+}
+
+pure fn is_quant(s: Text, i: Int) -> Bool {
+    let c = at(s, i)
+    return c == 42 or c == 43 or c == 63 or len(brace(s, i)) > 0
+}
+
+pure fn p_quant(s: Text, a: PS) -> Result[PS] {
+    let c = at(s, a.i)
+    var f = a.f
+    var i = a.i
+    if c == 42 {
+        f = f_star(a.f)
+        i = a.i + 1
+    } else if c == 43 {
+        f = f_plus(a.f)
+        i = a.i + 1
+    } else if c == 63 {
+        f = f_opt(a.f)
+        i = a.i + 1
+    } else {
+        let b = brace(s, a.i)
+        if len(b) == 0 {
+            return Ok(a)
+        }
+        if b[0] > 1000 or b[1] > 1000 {
+            return Err(fail("repetition count larger than 1000", a.i))
+        }
+        if b[1] >= 0 and b[0] > b[1] {
+            return Err(fail("min repeat greater than max repeat", a.i))
+        }
+        f = f_rep(a.f, b[0], b[1])
+        i = b[2]
+    }
+    if at(s, i) == 63 {
+        return Err(fail("lazy quantifiers are not supported", i))
+    }
+    if is_quant(s, i) {
+        return Err(fail("multiple repeat", i))
+    }
+    if len(f) > 100000 {
+        return Err(fail("pattern too large once compiled", a.i))
+    }
+    return Ok(PS{f: f, i: i})
+}
+
+pure fn p_class(s: Text, i0: Int) -> Result[PS] {
+    var j = i0 + 1
+    var neg = false
+    if at(s, j) == 94 {
+        neg = true
+        j = j + 1
+    }
+    var c = cls_new()
+    var first = true
+    var go = true
+    while go {
+        let b = at(s, j)
+        if b == -1 {
+            return Err(fail("unterminated character set", i0))
+        }
+        if b == 93 and not first {
+            go = false
+            j = j + 1
+        } else if b == 92 and is_cls_esc(at(s, j + 1)) {
+            c = cls_or(c, cls_class(at(s, j + 1)))
+            j = j + 2
+        } else {
+            var lo = b
+            if b == 92 {
+                if at(s, j + 1) == -1 {
+                    return Err(fail("bad escape (end of pattern)", j))
+                }
+                lo = esc_value(at(s, j + 1))
+                if lo < 0 {
+                    return Err(fail("bad escape", j))
+                }
+                j = j + 2
+            } else {
+                j = j + 1
+            }
+            if at(s, j) == 45 and at(s, j + 1) != 93 and at(s, j + 1) != -1 {
+                var hi = at(s, j + 1)
+                if hi == 92 {
+                    if is_cls_esc(at(s, j + 2)) or at(s, j + 2) == -1 {
+                        return Err(fail("bad character range", j))
+                    }
+                    hi = esc_value(at(s, j + 2))
+                    if hi < 0 {
+                        return Err(fail("bad escape", j + 1))
+                    }
+                    j = j + 3
+                } else {
+                    j = j + 2
+                }
+                if hi < lo {
+                    return Err(fail("bad character range", j))
+                }
+                c = cls_range(c, lo, hi)
+            } else {
+                c = set(c, lo, true)
+            }
+        }
+        first = false
+    }
+    if neg {
+        c = cls_neg(c)
+    }
+    return Ok(PS{f: [i_set(c)], i: j})
+}
+
+pure fn p_atom(s: Text, i: Int, depth: Int) -> Result[PS] {
+    let c = at(s, i)
+    if c == 40 {
+        if depth >= 100 {
+            return Err(fail("too many nested groups (max 100)", i))
+        }
+        var j = i + 1
+        if at(s, j) == 63 {
+            if at(s, j + 1) != 58 {
+                return Err(fail("only (?:...) groups are supported", i))
+            }
+            j = j + 2
+        }
+        let inner = p_alt(s, j, depth + 1)?
+        if at(s, inner.i) != 41 {
+            return Err(fail("missing ), unterminated subpattern", i))
+        }
+        return Ok(PS{f: inner.f, i: inner.i + 1})
+    }
+    if c == 91 {
+        return p_class(s, i)
+    }
+    if c == 46 {
+        return Ok(PS{f: [i_set(set(cls_neg(cls_new()), 10, false))], i: i + 1})
+    }
+    if c == 94 {
+        return Ok(PS{f: [i_op(3)], i: i + 1})
+    }
+    if c == 36 {
+        return Ok(PS{f: [i_op(4)], i: i + 1})
+    }
+    if c == 42 or c == 43 or c == 63 {
+        return Err(fail("nothing to repeat", i))
+    }
+    if c == 92 {
+        let e = at(s, i + 1)
+        if e == -1 {
+            return Err(fail("bad escape (end of pattern)", i))
+        }
+        if is_cls_esc(e) {
+            return Ok(PS{f: [i_set(cls_class(e))], i: i + 2})
+        }
+        let v = esc_value(e)
+        if v < 0 {
+            return Err(fail("bad escape", i))
+        }
+        return Ok(PS{f: [i_set(one(v))], i: i + 2})
+    }
+    return Ok(PS{f: [i_set(one(c))], i: i + 1})
+}
+
+pure fn p_cat(s: Text, i0: Int, depth: Int) -> Result[PS] {
+    var f: List[Ins] = []
+    var i = i0
+    var go = true
+    while go {
+        let c = at(s, i)
+        if c == -1 or c == 124 or c == 41 {
+            go = false
+        } else {
+            let a = p_atom(s, i, depth)?
+            let q = p_quant(s, a)?
+            f = cat(f, q.f)
+            i = q.i
+            if len(f) > 100000 {
+                return Err(fail("pattern too large once compiled", i0))
+            }
+        }
+    }
+    return Ok(PS{f: f, i: i})
+}
+
+pure fn p_alt(s: Text, i0: Int, depth: Int) -> Result[PS] {
+    let first = p_cat(s, i0, depth)?
+    var f = first.f
+    var i = first.i
+    while at(s, i) == 124 {
+        let nx = p_cat(s, i + 1, depth)?
+        f = f_alt(f, nx.f)
+        i = nx.i
+        if len(f) > 100000 {
+            return Err(fail("pattern too large once compiled", i0))
+        }
+    }
+    return Ok(PS{f: f, i: i})
+}
+
+pub pure fn compile(p: Text) -> Result[Regex] {
+    if len(p) > 10000 {
+        return Err("regex: pattern longer than 10000 bytes")
+    }
+    let r = p_alt(p, 0, 0)?
+    if r.i < len(p) {
+        return Err(fail("unbalanced parenthesis", r.i))
+    }
+    return Ok(Regex{prog: push(r.f, i_op(5))})
+}
+
+pure fn tl_new(m: Int) -> TL {
+    var v: List[Bool] = []
+    for _ in 0..m {
+        v = push(v, false)
+    }
+    let e: List[Int] = []
+    return TL{pcs: e, sts: e, vis: v}
+}
+
+pure fn spush(st: List[Int], sp: Int, v: Int) -> List[Int] {
+    if sp < len(st) {
+        return set(st, sp, v)
+    }
+    return push(st, v)
+}
+
+// Añade a la lista el hilo (pc0, start) y su cierre por transiciones vacías, en orden de prioridad (DFS: la rama
+// preferida de un Split primero). Un pc ya visitado en esta lista no se repite: el hilo que llegó antes tiene prioridad.
+pure fn addthread(l: TL, prog: List[Ins], t: Text, n: Int, pc0: Int, st: Int, pos: Int) -> TL {
+    var pcs = l.pcs
+    var sts = l.sts
+    var vis = l.vis
+    var stack: List[Int] = [pc0]
+    var sp = 1
+    while sp > 0 {
+        sp = sp - 1
+        let pc = stack[sp]
+        if not vis[pc] {
+            vis = set(vis, pc, true)
+            let ins = prog[pc]
+            if ins.op == 1 {
+                stack = spush(stack, sp, pc + ins.y)
+                sp = sp + 1
+                stack = spush(stack, sp, pc + ins.x)
+                sp = sp + 1
+            } else if ins.op == 2 {
+                stack = spush(stack, sp, pc + ins.x)
+                sp = sp + 1
+            } else if ins.op == 3 {
+                if pos == 0 {
+                    stack = spush(stack, sp, pc + 1)
+                    sp = sp + 1
+                }
+            } else if ins.op == 4 {
+                if pos == n or (pos == n - 1 and at(t, n - 1) == 10) {
+                    stack = spush(stack, sp, pc + 1)
+                    sp = sp + 1
+                }
+            } else {
+                pcs = push(pcs, pc)
+                sts = push(sts, st)
+            }
+        }
+    }
+    return TL{pcs: pcs, sts: sts, vis: vis}
+}
+
+// Busca desde s0. anchored: solo empieza en s0; full: solo vale un final en len(t); forbid: posición en la que no vale una
+// coincidencia vacía (-1: ninguna). Devuelve [inicio, fin].
+pure fn search(prog: List[Ins], t: Text, s0: Int, anchored: Bool, full: Bool, forbid: Int) -> Maybe[List[Int]] {
+    let n = len(t)
+    let m = len(prog)
+    var cl = tl_new(m)
+    var found = false
+    var ms = 0
+    var me = 0
+    var pos = s0
+    var go = true
+    while go {
+        if not found and (not anchored or pos == s0) {
+            cl = addthread(cl, prog, t, n, 0, pos, pos)
+        }
+        var nl = tl_new(m)
+        let cnt = len(cl.pcs)
+        let b = at(t, pos)
+        var k = 0
+        var stop = false
+        while k < cnt and not stop {
+            let pc = cl.pcs[k]
+            let ins = prog[pc]
+            if ins.op == 0 {
+                if b >= 0 {
+                    if ins.cl[b] {
+                        nl = addthread(nl, prog, t, n, pc + 1, cl.sts[k], pos + 1)
+                    }
+                }
+            } else {
+                let st = cl.sts[k]
+                if not (full and pos != n) and not (st == pos and pos == forbid) {
+                    found = true
+                    ms = st
+                    me = pos
+                    stop = true
+                }
+            }
+            k = k + 1
+        }
+        cl = nl
+        if pos >= n {
+            go = false
+        } else if len(cl.pcs) == 0 and (found or anchored) {
+            go = false
+        }
+        pos = pos + 1
+    }
+    if found {
+        return Some([ms, me])
+    }
+    return None
+}
+
+// como re.search(...) is not None
+pub pure fn is_match(r: Regex, t: Text) -> Bool {
+    match search(r.prog, t, 0, false, false, -1) {
+        Some(_) => {
+            return true
+        }
+        None => {
+            return false
+        }
+    }
+}
+
+// como re.fullmatch(...) is not None
+pub pure fn full_match(r: Regex, t: Text) -> Bool {
+    match search(r.prog, t, 0, true, true, -1) {
+        Some(_) => {
+            return true
+        }
+        None => {
+            return false
+        }
+    }
+}
+
+// la primera coincidencia, como re.search(...).span(): [inicio, fin] en bytes
+pub pure fn find_re(r: Regex, t: Text) -> Maybe[List[Int]] {
+    return search(r.prog, t, 0, false, false, -1)
+}
+
+// todas, sin solaparse, como [m.span() for m in re.finditer(...)]
+pub pure fn find_all_re(r: Regex, t: Text) -> List[List[Int]] {
+    var out: List[List[Int]] = []
+    var pos = 0
+    var forbid = -1
+    let n = len(t)
+    var go = true
+    while go and pos <= n {
+        match search(r.prog, t, pos, false, false, forbid) {
+            Some(sp) => {
+                out = push(out, sp)
+                if sp[0] == sp[1] {
+                    forbid = sp[1]
+                } else {
+                    forbid = -1
+                }
+                pos = sp[1]
+            }
+            None => {
+                go = false
+            }
+        }
+    }
+    return out
+}
+
+// cada coincidencia cambiada por rep (literal), como re.sub con una función que devuelve rep
+pub pure fn replace_all_re(r: Regex, t: Text, rep: Text) -> Text {
+    var parts: List[Text] = []
+    var prev = 0
+    for sp in find_all_re(r, t) {
+        parts = push(parts, t[prev..sp[0]])
+        parts = push(parts, rep)
+        prev = sp[1]
+    }
+    parts = push(parts, t[prev..len(t)])
+    return join(parts, "")
+}
+
+// los trozos entre coincidencias, como re.split (sin grupos)
+pub pure fn split_re(r: Regex, t: Text) -> List[Text] {
+    var parts: List[Text] = []
+    var prev = 0
+    for sp in find_all_re(r, t) {
+        parts = push(parts, t[prev..sp[0]])
+        prev = sp[1]
+    }
+    return push(parts, t[prev..len(t)])
+}
