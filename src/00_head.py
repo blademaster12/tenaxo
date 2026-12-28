@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I -S
-"""Tenaxo v0.4.0 (H1-H8, v0.4) - compilador de Tenaxo a C (binario nativo endurecido).
+"""Tenaxo v0.5.0 (H1-H8, v0.4, v0.5) - compilador de Tenaxo a C (binario nativo endurecido).
 
 Uso:
   tenaxo.py run   archivo.tnax [--allow CAP]... [-- ARG...]   compila y ejecuta (CAP: read, write, stderr, args, clock,
@@ -62,7 +62,7 @@ if __name__ == "__main__":      # antes de la primera importación que no es int
 # ----8<---- (v0.5) tools/bundle.py: lo que sigue va dentro de _TENAXO_SRC (ver _boot) ----8<----
 import json, os, re, subprocess, tempfile
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 DEC_SCALE = 10 ** 12
 DEC_DIGITS = 12
 INT_MAX = 2 ** 63 - 1

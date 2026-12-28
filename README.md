@@ -10,7 +10,7 @@
 **English** · [Español](README.es.md)
 
 > [!WARNING]
-> **Experimental (v0.4.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
+> **Experimental (v0.5.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
 
 ```tenaxo
 pure fn apr(rate8h: Dec) -> Dec {
@@ -46,7 +46,7 @@ true
 - **Honest numbers.** `Int` is 64-bit and overflow stops the program instead of wrapping. `Dec` is an exact decimal with 12 fractional digits, so `0.1 + 0.2` is `0.3`. The two never mix implicitly.
 - **No null, no exceptions.** A missing value is `Maybe[T]`, a failure is `Result[T]`, `?` propagates both, and `match` must cover every case.
 - **Purity is checked.** A `pure fn` cannot perform effects, not even through a generic function or a callback.
-- **Capabilities, not ambient authority.** A program that declares `use io` can't touch files, arguments, stderr or the clock until you grant it with `--allow`. There is no networking, no process spawning and no access to environment variables.
+- **Capabilities, not ambient authority.** A program that declares `use io` can't touch files, arguments, stderr, the clock or the network until you grant it with `--allow`. There is no process spawning and no access to environment variables. Calling C (`extern fn`) is the one way out, and it has to be accepted at compile time with `--ffi`.
 - **Memory is managed for you.** Reference counting without a garbage collector. Updates happen in place when nobody else holds the value.
 - **Errors for people and tools.** Every error has a stable code, a position and a hint. `--json` gives the same thing to editors and agents.
 - **One file.** The compiler is `tenaxo.py`: Python standard library and `gcc`, nothing else.
@@ -84,6 +84,22 @@ TENAXO_CC=clang ./tenaxo.py run ejemplos/hola.tnax
 python3 tools/tnpkg.py std json                  # JSON from the standard library into deps/
 python3 tools/tnpkg.py add https://github.com/USER/REPO --as lib   # a package pinned to a commit
 ```
+
+New in 0.5:
+
+```sh
+./tenaxo.py check prog.tnax --lang=en           # messages in English (also TENAXO_LANG=en, or any non-Spanish locale)
+./tenaxo.py build prog.tnax --debug-info        # gdb/lldb stop and step on .tnax lines: gdb -ex 'break prog.tnax:12' ./prog
+./tenaxo.py run prog.tnax --ffi --link=m        # extern fn sqrt(x: Dec) -> Dec: call C libraries
+python3 tools/repl/tenaxo_repl.py               # try the language line by line
+python3 tools/bench/compare/compare.py          # Tenaxo vs C, Node.js and Python on the same programs
+```
+
+- `par_map(xs, f)`: `map` on all CPU cores for pure functions over `Int`, `Dec` or `Bool`.
+- Standard library modules written in Tenaxo, each checked against Python: `std/json`, `std/csv`, `std/math`, `std/path`, `std/time`, `std/regex` (linear time), `std/strings`. Copy one into your project or use `python3 tools/tnpkg.py std NAME`.
+- Starts about 2.5× faster: the compiled compiler is kept in `~/.cache/tenaxo-py` (`TENAXO_NO_PYCACHE=1` turns it off).
+- Deep mutual tail recursion works with any gcc, clang and WebAssembly (#10); three generic programs the checker used to reject now compile (#2).
+- macOS and Windows: through Docker or WSL, see [docs/PLATFORMS.md](docs/PLATFORMS.md). New to the language? [Tenaxo in 10 minutes](docs/TUTORIAL.md).
 
 Rebuilding an unchanged program reuses the binary from `~/.cache/tenaxo` (`TENAXO_NO_CACHE=1` turns it off).
 Editor: VS Code extension in [`editors/textmate`](editors/textmate) (colours, live errors, formatting, outline).
@@ -126,9 +142,9 @@ There are also structs, `Map[K, V]`, lambdas, modules (`import "util.tnax" as u`
 
 ## Good to know
 
-- **The compiler speaks Spanish.** Error messages, the specification and the code comments are in Spanish. Error codes are stable. Translating the messages is one of the most useful things you could contribute.
-- **Tested on Linux with glibc**: x86-64 with gcc 11, 12, 13, 14 and 16, and ARM64 with gcc 13. The full test battery runs in CI on x86-64 with gcc 16 (Kali rolling container); the core sections also run with clang. Deep *mutual* recursion with owned structs is only a C tail call with gcc 16 (see SPEC §5). musl, macOS and Windows are untested.
-- **Known limits** are listed in `SPEC.md`, section 5 («Límites»), including three kinds of valid generic programs that the compiler still rejects.
+- **Messages in English or Spanish.** Error messages follow `--lang`, `TENAXO_LANG` or your locale (Spanish for `es_*`, English otherwise). The specification and the code comments are in Spanish; error codes are stable.
+- **Tested on Linux with glibc**: x86-64 with gcc 11, 12, 13, 14 and 16, and ARM64 with gcc 13. The full test battery runs in CI on x86-64 with gcc 16 (Kali rolling container); the core sections also run with clang. musl is untested; macOS and Windows run it through Docker or WSL ([docs/PLATFORMS.md](docs/PLATFORMS.md)).
+- **Known limits** are listed in `SPEC.md`, section 5 («Límites»).
 - **Tenaxo was called Kilo** for its first hours in public. The language is the same; only the name, the file extension (`.tnax`) and the command changed.
 
 ## Tests
@@ -144,10 +160,9 @@ python3 tests/run_tests.py --shard 2/6    # one sixth of it (CI runs the six sha
 
 Ideas, not promises. Open an issue if you want to take one:
 
-- English error messages, selectable by language
 - `use io` (files, clock) for WebAssembly builds
-- Mutual tail calls that do not depend on the C optimizer (#10)
-- musl and macOS support
+- `par_map` over any type (it needs atomic reference counts only inside parallel sections)
+- Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
 - Checked `requires` / `ensures` contracts
 - Version ranges in `tnpkg`
 
