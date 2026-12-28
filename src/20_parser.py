@@ -165,6 +165,8 @@ class Parser:
         # cada `fn` se salta contando llaves. De él sale la tabla de símbolos del módulo (SymTable); no hay otro escáner.
         self.skel = skeleton
         self.own = ctx.own if (ctx is not None and not skeleton) else {}   # nombre escrito -> nombre interno
+        self.own_types = ctx.types if (ctx is not None and not skeleton) else frozenset()
+        self.tparams_now = frozenset()      # #2: parámetros de tipo de la función que se analiza (no se renombran)
         self.aliases = ctx.aliases if (ctx is not None and not skeleton) else {}   # alias de import -> Module
         if self.fmt and not skeleton:
             self.aliases = dict.fromkeys(fmt_aliases)
@@ -272,7 +274,7 @@ class Parser:
         elif tok.val in PRIMS:
             t = tok.val
         else:
-            t = ("Struct", self.own.get(tok.val, tok.val), tok)
+            t = ("Struct", tok.val if tok.val in self.tparams_now else self.own.get(tok.val, tok.val), tok)
         self.leave()
         return t
 
@@ -472,28 +474,32 @@ class Parser:
                 if not (1 <= len(tp.val) <= 3 and all("A" <= c <= "Z" for c in tp.val)):
                     raise TenaxoError("K071", f"parámetro de tipo '{tp.val}' no válido (de 1 a 3 letras mayúsculas A-Z)",
                                     tp.line, tp.col, "usa una mayúscula corta: fn id[T](x: T) -> T")
-                if tp.val in self.own or tp.val in self.aliases:
+                if tp.val in self.own_types or tp.val in self.aliases or tp.val in (t_.val for t_ in tparams):
                     raise TenaxoError("K071", f"parámetro de tipo '{tp.val}' repetido o ya es un tipo", tp.line, tp.col)
                 tparams.append(tp)
                 if not self.at(","):
                     break
                 self.next()
             self.expect("]")
-        self.expect("(")
-        params = []
-        while not self.at(")"):
-            p = self.varname("un parámetro")
-            self.expect(":", f"indica el tipo: {p.val}: Int")
-            params.append((p.val, self.typ(), p))
-            if not self.at(")"):
-                self.expect(",")
-        self.expect(")")
-        ret = None
-        if self.at("->"):
-            self.next()
-            ret = self.typ()
-        return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": pure,
-                "tparams": tparams, "body": self.skip_block() if self.skel else self.block(), "tok": name, "plain": name.val}
+        saved_tp, self.tparams_now = self.tparams_now, frozenset(t_.val for t_ in tparams)
+        try:
+            self.expect("(")
+            params = []
+            while not self.at(")"):
+                p = self.varname("un parámetro")
+                self.expect(":", f"indica el tipo: {p.val}: Int")
+                params.append((p.val, self.typ(), p))
+                if not self.at(")"):
+                    self.expect(",")
+            self.expect(")")
+            ret = None
+            if self.at("->"):
+                self.next()
+                ret = self.typ()
+            return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": pure,
+                    "tparams": tparams, "body": self.skip_block() if self.skel else self.block(), "tok": name, "plain": name.val}
+        finally:
+            self.tparams_now = saved_tp
 
     def test_decl(self):
         """`test fn nombre() { ... }` (H8): `test` es contextual (solo vale delante de `fn` en el nivel superior). Un test no recibe

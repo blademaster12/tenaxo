@@ -6500,6 +6500,34 @@ def v04_wasm():
     print(f"v04_wasm: {n} ejemplos iguales en WebAssembly")
 
 
+def v05_generics():
+    """v0.5 (#2): tres programas genéricos válidos que v0.4 rechazaba, y que el error de verdad sigue saliendo."""
+    d = os.path.join(ROOT, "tests", "v05")
+    for f, out in (("gen_map_vacio.tnax", "1\n"), ("gen_map_clave.tnax", '{"x": 1} {5: 1}\n'),
+                   ("gen_import/main.tnax", "3 4 1\n")):
+        r = run(["run", os.path.join(d, f)])
+        check(f"v05/generics/{f}", r.returncode == 0 and r.stdout.decode() == out, repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+    for f, code_, txt in (("gen_map_clave_dec.tnax", "K080", "K = Dec"), ("gen_import/tipo.tnax", "K071", "'T'")):
+        r = run(["check", os.path.join(d, f), "--json"])
+        try:
+            j = json.loads(r.stdout)
+        except ValueError:
+            j = {}
+        check(f"v05/generics/{f}", r.returncode == 1 and j.get("code") == code_ and txt in j.get("message", ""), repr((r.returncode, r.stdout[-300:])))
+
+
+def v05_tail():
+    """v0.5 (#10): recursión mutua de cola con 10^6 niveles: no crece la pila con gcc, con clang (si hay)."""
+    import shutil as _sh
+    path = os.path.join(ROOT, "tests", "rendimiento", "r2_mutua_struct_1m.tnax")
+    for cc in ["gcc"] + (["clang"] if _sh.which("clang") else []):
+        r = subprocess.run([*TENAXO, "run", path], capture_output=True, timeout=300, env=dict(os.environ, TENAXO_CC=cc))
+        check(f"v05/tail/{cc}", r.returncode == 0 and r.stdout == b"1000000 100\n", repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+    if _sh.which("clang"):
+        r = subprocess.run([*TENAXO, "run", "--fast", path], capture_output=True, timeout=300, env=dict(os.environ, TENAXO_CC="clang"))
+        check("v05/tail/clang-fast", r.returncode == 0 and r.stdout == b"1000000 100\n", repr((r.returncode, r.stderr[-300:])))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6586,6 +6614,8 @@ SUITE = [
     ("v04_http", v04_http),
     ("v04_wasm", v04_wasm),
     ("v04_jobs", v04_jobs),
+    ("v05_generics", v05_generics),
+    ("v05_tail", v05_tail),
 ]
 
 

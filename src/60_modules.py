@@ -25,8 +25,9 @@ class Module:
 
 
 class ModCtx:
-    def __init__(self, idx, own, aliases, program_io):
+    def __init__(self, idx, own, aliases, program_io, types=frozenset()):
         self.idx, self.own, self.aliases, self.program_io = idx, own, aliases, program_io
+        self.types = types      # #2: los nombres escritos de los struct y enum del módulo (un parámetro de tipo no puede ser uno)
 
 
 class SymTable:
@@ -374,7 +375,8 @@ def link_program(src, path, root=None, key=None):
                 for vn, vt in d["variants"]:
                     m.own[vn] = fresh(vn, m)
             MOD_ALIASES[m.idx] = [a for a, _, _ in m.imports]
-            ctx = ModCtx(m.idx, m.own, {a: c for a, c, _ in m.imports}, io0)
+            ctx = ModCtx(m.idx, m.own, {a: c for a, c, _ in m.imports}, io0,
+                         frozenset(d["name"] for d in m.decls if d["kind"] in ("struct", "enum")))
             its = [it for it in Parser(m.toks, ctx, m.table).program() if it["k"] != "import" and (it["k"] != "test" or m.idx == 0)]
             if m.table.err is not None:     # (no debería llegar aquí: el análisis completo habría fallado antes)
                 raise m.table.err

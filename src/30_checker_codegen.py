@@ -1479,6 +1479,13 @@ class Gen:
                 if all(self.unify(pt, x, sub) for (_, pt, _), x in zip(f["params"], w[1])):
                     return ("Fn", w[1], subst(f["ret"], sub), w[3])
         elif (k, w[0]) in (("list", "List"), ("map", "Map")) or (k == "call" and (e["name"], w[0]) in (("Some", "Maybe"), ("Ok", "Result"))):
+            if k == "map" and e["pairs"] and has_var(w[1], True):
+                # #2: la clave de un literal de Map con valores sin tipo propio ({"a": []}) dice K aunque los valores no
+                # digan V (solo literales: sin evaluar nada dos veces)
+                kk = e["pairs"][0][0]["k"]
+                kt = "Int" if kk == "int" else "Text" if kk in ("str", "interp") else None
+                if kt and all(p_[0]["k"] in (("int",) if kt == "Int" else ("str", "interp")) for p_ in e["pairs"]):
+                    w = ("Map", kt, w[2])
             v = w[-1]
             for x in e["items"] if k == "list" else e["args"] if k == "call" else [y for _, y in e["pairs"]]:
                 v = self.fill(x, v)
@@ -1551,7 +1558,9 @@ class Gen:
 
         def key(i):
             keys.append(self.ex(pairs[i][0], kw))
-            if keys[i][1] not in ("Int", "Text"):
+            kt_ = keys[i][1]
+            if kt_ not in ("Int", "Text") and not (isinstance(kt_, tuple) and kt_[0] == "Var"):
+                # #2: una clave de tipo T (opaco) vale como en put(m, k, v); al instanciar, T es ya Int, Text u otro (K080)
                 self.err("K080", f"la clave de un Map debe ser Int o Text, no {tstr(keys[i][1])}", pairs[i][0]["tok"])
         vals = self.siblings([v for _, v in pairs], vw, key)
         for (ke, ve), (_, kt), (_, vt) in zip(pairs, keys, vals):
