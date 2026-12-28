@@ -399,7 +399,8 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
     while True:
         try:
             p = spawn([gcc, *flags, "-o", "prog", "prog.c", *(["-lcurl"] if "\n#define K_USES_HTTP 1\n" in csrc else []),
-                       *("-l" + x for x in links)], True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
+                       *("-l" + x for x in links), *(["-pthread"] if "#define K_THREADS 1\n" in csrc and not wasm else [])],
+                      True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=limits)
         except (OSError, subprocess.SubprocessError) as e:
             raise EnvProblem(f"no se puede ejecutar gcc ({safe_path(gcc)}): {getattr(e, 'strerror', None) or e}") from None

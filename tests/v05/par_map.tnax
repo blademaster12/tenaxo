@@ -1,0 +1,48 @@
+pure fn primo(n: Int) -> Bool {
+    if n < 2 {
+        return false
+    }
+    var d = 2
+    while d * d <= n {
+        if n % d == 0 {
+            return false
+        }
+        d = d + 1
+    }
+    return true
+}
+
+pure fn cuenta(n: Int) -> Int {
+    var xs: List[Int] = []
+    for i in 0..n % 50 {
+        xs = push(xs, i)
+    }
+    return len(xs) + len(text(n))
+}
+
+pure fn iguales(a: List[Int], b: List[Int]) -> Bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for i in 0..len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fn main() {
+    var xs: List[Int] = []
+    for i in 0..300000 {
+        xs = push(xs, i)
+    }
+    let a = par_map(xs, primo)
+    print(len(filter(a, fn(x: Bool) -> Bool { return x })), len(filter(map(xs, primo), fn(x: Bool) -> Bool { return x })))
+    let k = 3
+    let c = par_map(xs, pure fn(x: Int) -> Int { return x * k + cuenta(x) })
+    let d = map(xs, pure fn(x: Int) -> Int { return x * k + cuenta(x) })
+    print(iguales(c, d), fold(c, 0, fn(s: Int, x: Int) -> Int { return s + x }))
+    let vacia: List[Int] = []
+    print(par_map([1.5, 2.25], pure fn(x: Dec) -> Dec { return x * 2.0 }), par_map(vacia, primo))
+}

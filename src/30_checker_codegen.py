@@ -3,6 +3,8 @@ IMPURE_BUILTINS = {"print", "read_line"}
 BUILTINS = {"print", "read_line", "text", "dec", "int", "len", "get", "push", "set", "parse_int",
             "parse_dec", "round", "Some", "Ok", "Err",
             "put", "remove", "has", "keys", "values", "map", "filter", "fold", "sort", "sort_by", "byte_at", "char_len",
+            # v0.5: map en paralelo (varios hilos) para funciones puras sobre Int/Dec/Bool
+            "par_map",
             # v0.4: el carácter de un punto de código (para decodificar \uXXXX, p. ej. en std/json.tnax)
             "from_code",
             # H5b: biblioteca de texto (puras)
@@ -510,7 +512,8 @@ class Gen:
         self.mangle_memo = {}
         self.reach_memo, self.reach_order = {}, [0]
         self.tmp = 0
-        self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = False
+        self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = self.uses_threads = False
+        self.last_caps = None
         self.upd = None                 # x = push(x, ...) en curso: [id del nodo x, variable C, ¿ya hecha?]; ver own_update
         self.live = Liveness()          # análisis de último uso (cesión de List/Map)
         self.tail_node = None           # id de la llamada en 'return f(...)' (llamada de cola)
@@ -1771,6 +1774,7 @@ class Gen:
             self.emit("__builtin_unreachable();")
         self.out.append("}")
         caps = lam["caps"]
+        self.last_caps = caps           # (v0.5) par_map mira lo que captura la lambda
         if caps:
             self.out.insert(1, f"    struct kenv_{N} *k_env = (struct kenv_{N} *)k_env_o;")
         body = "\n".join(self.out)
@@ -2009,6 +2013,8 @@ class Gen:
             return self.own_or_copy(args[0], c, t, f"{m}_put%s({c}, {kc}, {vc})", post)
         if n in ("map", "filter", "fold", "sort", "sort_by"):
             return self.hof(n, args, tok, L, arity)
+        if n == "par_map":
+            return self.par_map(args, tok, L, arity)
         if n in ("get", "push", "set"):
             arity({"get": 2, "push": 2, "set": 3}[n])
             c, t = (self.read_ex if n == "get" else self.ex)(args[0])
@@ -2346,6 +2352,53 @@ class Gen:
         if n == "fold":
             (ic,), post = self.take([(args[1], init[0], rt)])       # el acumulador entra con su referencia y fold es su dueño
             return self.make(rt, f"{name}({c}, {ic}, {fc})", post), rt
+        return self.temp(rt, f"{name}({c}, {fc})", own=True), rt
+
+    def par_map(self, args, tok, L, arity):
+        """(v0.5) par_map(xs, f): lo mismo que map(xs, f), repartido entre los núcleos. Para que los hilos no compartan nada que
+        cambie (los contadores de referencias no son atómicos), los elementos y lo que devuelve f son Int, Dec o Bool, f es pura y,
+        si es una lambda, solo captura valores Int, Dec o Bool. Así cada hilo solo lee la lista y escribe su casilla del resultado."""
+        arity(2)
+        c, t = self.ex(args[0])
+        SC = ("Int", "Dec", "Bool")
+        if not (isinstance(t, tuple) and t[0] == "List"):
+            self.err("K042", f"par_map() trabaja con listas, no {tstr(t)}", tok)
+        A = t[1]
+        if A not in SC:
+            self.err("K099", f"par_map() reparte listas de Int, Dec o Bool, no {tstr(t)}", tok,
+                     "para otros tipos usa map(); par_map no comparte valores con referencias entre hilos")
+        fa = args[1]
+        self.last_caps = None
+        fc, ft = self.ex(fa, ("Fn", (A,), None, True))
+        if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1 and assignable(ft, ("Fn", (A,), ft[2], True))):
+            self.err("K046", f"par_map(): la función debe ser pure fn({tstr(A)}) -> Int, Dec o Bool, no {tstr(ft)}", fa["tok"])
+        if not ft[3]:
+            self.err("K099", "par_map() necesita una función pure (se ejecuta en varios hilos a la vez)", fa["tok"],
+                     "marca la función o la lambda como pure fn")
+        if ft[2] not in SC:
+            self.err("K099", f"par_map(): la función debe devolver Int, Dec o Bool, no {tstr(ft[2])}", fa["tok"])
+        if fa["k"] == "lambda":
+            bad = [n_ for n_, cp in (self.last_caps or {}).items() if cp["type"] not in SC]
+            if bad:
+                self.err("K099", f"par_map(): la lambda captura '{bad[0]}', que no es Int, Dec ni Bool", fa["tok"],
+                         "pasa a par_map una lambda que solo use sus parámetros y valores Int, Dec o Bool de fuera")
+        elif not (fa["k"] == "var" and fa["name"] in self.fns and not self.exists(fa["name"])):
+            self.err("K099", "par_map() necesita una lambda o el nombre de una función (no una variable de tipo función)", fa["tok"])
+        self.uses_threads = True
+        lm, fm = self.ctype(t), self.ctype(ft)
+        rt = ("List", ft[2])
+        rm = self.ctype(rt)
+        name = f"k_par_map_{lm}_{fm}"
+
+        def code():
+            return f"""struct {name}_c {{ {lm} xs; {fm} f; {rm} r; }};
+static void {name}_one(void *ctx, int64_t i) {{ struct {name}_c *c = (struct {name}_c *)ctx; c->r.b->data[k_sz(i)] = c->f.fn(c->f.env, c->xs.b->data[k_sz(i)]); }}
+static {rm} {name}({lm} xs, {fm} f) {{
+    struct {name}_c c = {{ xs, f, {rm}_grow(({rm}){{0}}, xs.len) }};
+    if (xs.len) {{ k_par_run({name}_one, &c, xs.len); c.r.b->used = xs.len; c.r.len = xs.len; }}
+    return c.r;
+}}"""
+        self.add_extra(name, code)
         return self.temp(rt, f"{name}({c}, {fc})", own=True), rt
 
     def add_extra(self, name, mk):
@@ -3258,7 +3311,8 @@ class Gen:
         for e in self.enums.values():
             self.need(("Enum", e["name"]))
         extra = (PRELUDE_IO if self.uses_io else "") + (PRELUDE_PARSE if self.uses_parse else "") + (
-            PRELUDE_FROM_CODE if self.uses_from_code else "") + (PRELUDE_FFI if self.uses_ffi else "") + self.text_prelude()
+            PRELUDE_FROM_CODE if self.uses_from_code else "") + (PRELUDE_FFI if self.uses_ffi else "") + (
+            PRELUDE_THREADS if self.uses_threads else "") + self.text_prelude()
         tdefs = self.type_defs()
         if self.test_fns:
             extra += PRELUDE_TEST
@@ -3283,7 +3337,7 @@ class Gen:
         # el nombre del archivo principal NUNCA pasa al C (la entrada 0 nunca se imprime: k_panic solo nombra módulos con índice > 0);
         # las rutas de los módulos son claves K026 y aun así van por el escapador único (c_name_lit -> c_lit si no son del alfabeto seguro)
         modfiles = ("#define K_MODFILES " + ", ".join(c_name_lit(f if i else "") for i, f in enumerate(self.files)) + "\n") if self.files else ""
-        return (modfiles + (PRELUDE_TESTRUN if self.test_mode == "run" else PRELUDE) + tdefs + extra + "\n" + "\n".join(self.env_defs) + "\n" + "\n".join(protos)
+        return (modfiles + ("#define K_THREADS 1\n" if self.uses_threads else "") + (PRELUDE_TESTRUN if self.test_mode == "run" else PRELUDE) + tdefs + extra + "\n" + "\n".join(self.env_defs) + "\n" + "\n".join(protos)
                 + "\n" + "\n\n".join(self.extra.values()) + "\n\n" + "\n\n".join(bodies) + main_c)
 
     def text_prelude(self):

@@ -1282,6 +1282,8 @@ IMPURE_BUILTINS = {"print", "read_line"}
 BUILTINS = {"print", "read_line", "text", "dec", "int", "len", "get", "push", "set", "parse_int",
             "parse_dec", "round", "Some", "Ok", "Err",
             "put", "remove", "has", "keys", "values", "map", "filter", "fold", "sort", "sort_by", "byte_at", "char_len",
+            # v0.5: map en paralelo (varios hilos) para funciones puras sobre Int/Dec/Bool
+            "par_map",
             # v0.4: el carácter de un punto de código (para decodificar \uXXXX, p. ej. en std/json.tnax)
             "from_code",
             # H5b: biblioteca de texto (puras)
@@ -1789,7 +1791,8 @@ class Gen:
         self.mangle_memo = {}
         self.reach_memo, self.reach_order = {}, [0]
         self.tmp = 0
-        self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = False
+        self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = self.uses_threads = False
+        self.last_caps = None
         self.upd = None                 # x = push(x, ...) en curso: [id del nodo x, variable C, ¿ya hecha?]; ver own_update
         self.live = Liveness()          # análisis de último uso (cesión de List/Map)
         self.tail_node = None           # id de la llamada en 'return f(...)' (llamada de cola)
@@ -3050,6 +3053,7 @@ class Gen:
             self.emit("__builtin_unreachable();")
         self.out.append("}")
         caps = lam["caps"]
+        self.last_caps = caps           # (v0.5) par_map mira lo que captura la lambda
         if caps:
             self.out.insert(1, f"    struct kenv_{N} *k_env = (struct kenv_{N} *)k_env_o;")
         body = "\n".join(self.out)
@@ -3288,6 +3292,8 @@ class Gen:
             return self.own_or_copy(args[0], c, t, f"{m}_put%s({c}, {kc}, {vc})", post)
         if n in ("map", "filter", "fold", "sort", "sort_by"):
             return self.hof(n, args, tok, L, arity)
+        if n == "par_map":
+            return self.par_map(args, tok, L, arity)
         if n in ("get", "push", "set"):
             arity({"get": 2, "push": 2, "set": 3}[n])
             c, t = (self.read_ex if n == "get" else self.ex)(args[0])
@@ -3625,6 +3631,53 @@ class Gen:
         if n == "fold":
             (ic,), post = self.take([(args[1], init[0], rt)])       # el acumulador entra con su referencia y fold es su dueño
             return self.make(rt, f"{name}({c}, {ic}, {fc})", post), rt
+        return self.temp(rt, f"{name}({c}, {fc})", own=True), rt
+
+    def par_map(self, args, tok, L, arity):
+        """(v0.5) par_map(xs, f): lo mismo que map(xs, f), repartido entre los núcleos. Para que los hilos no compartan nada que
+        cambie (los contadores de referencias no son atómicos), los elementos y lo que devuelve f son Int, Dec o Bool, f es pura y,
+        si es una lambda, solo captura valores Int, Dec o Bool. Así cada hilo solo lee la lista y escribe su casilla del resultado."""
+        arity(2)
+        c, t = self.ex(args[0])
+        SC = ("Int", "Dec", "Bool")
+        if not (isinstance(t, tuple) and t[0] == "List"):
+            self.err("K042", f"par_map() trabaja con listas, no {tstr(t)}", tok)
+        A = t[1]
+        if A not in SC:
+            self.err("K099", f"par_map() reparte listas de Int, Dec o Bool, no {tstr(t)}", tok,
+                     "para otros tipos usa map(); par_map no comparte valores con referencias entre hilos")
+        fa = args[1]
+        self.last_caps = None
+        fc, ft = self.ex(fa, ("Fn", (A,), None, True))
+        if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1 and assignable(ft, ("Fn", (A,), ft[2], True))):
+            self.err("K046", f"par_map(): la función debe ser pure fn({tstr(A)}) -> Int, Dec o Bool, no {tstr(ft)}", fa["tok"])
+        if not ft[3]:
+            self.err("K099", "par_map() necesita una función pure (se ejecuta en varios hilos a la vez)", fa["tok"],
+                     "marca la función o la lambda como pure fn")
+        if ft[2] not in SC:
+            self.err("K099", f"par_map(): la función debe devolver Int, Dec o Bool, no {tstr(ft[2])}", fa["tok"])
+        if fa["k"] == "lambda":
+            bad = [n_ for n_, cp in (self.last_caps or {}).items() if cp["type"] not in SC]
+            if bad:
+                self.err("K099", f"par_map(): la lambda captura '{bad[0]}', que no es Int, Dec ni Bool", fa["tok"],
+                         "pasa a par_map una lambda que solo use sus parámetros y valores Int, Dec o Bool de fuera")
+        elif not (fa["k"] == "var" and fa["name"] in self.fns and not self.exists(fa["name"])):
+            self.err("K099", "par_map() necesita una lambda o el nombre de una función (no una variable de tipo función)", fa["tok"])
+        self.uses_threads = True
+        lm, fm = self.ctype(t), self.ctype(ft)
+        rt = ("List", ft[2])
+        rm = self.ctype(rt)
+        name = f"k_par_map_{lm}_{fm}"
+
+        def code():
+            return f"""struct {name}_c {{ {lm} xs; {fm} f; {rm} r; }};
+static void {name}_one(void *ctx, int64_t i) {{ struct {name}_c *c = (struct {name}_c *)ctx; c->r.b->data[k_sz(i)] = c->f.fn(c->f.env, c->xs.b->data[k_sz(i)]); }}
+static {rm} {name}({lm} xs, {fm} f) {{
+    struct {name}_c c = {{ xs, f, {rm}_grow(({rm}){{0}}, xs.len) }};
+    if (xs.len) {{ k_par_run({name}_one, &c, xs.len); c.r.b->used = xs.len; c.r.len = xs.len; }}
+    return c.r;
+}}"""
+        self.add_extra(name, code)
         return self.temp(rt, f"{name}({c}, {fc})", own=True), rt
 
     def add_extra(self, name, mk):
@@ -4537,7 +4590,8 @@ class Gen:
         for e in self.enums.values():
             self.need(("Enum", e["name"]))
         extra = (PRELUDE_IO if self.uses_io else "") + (PRELUDE_PARSE if self.uses_parse else "") + (
-            PRELUDE_FROM_CODE if self.uses_from_code else "") + (PRELUDE_FFI if self.uses_ffi else "") + self.text_prelude()
+            PRELUDE_FROM_CODE if self.uses_from_code else "") + (PRELUDE_FFI if self.uses_ffi else "") + (
+            PRELUDE_THREADS if self.uses_threads else "") + self.text_prelude()
         tdefs = self.type_defs()
         if self.test_fns:
             extra += PRELUDE_TEST
@@ -4562,7 +4616,7 @@ class Gen:
         # el nombre del archivo principal NUNCA pasa al C (la entrada 0 nunca se imprime: k_panic solo nombra módulos con índice > 0);
         # las rutas de los módulos son claves K026 y aun así van por el escapador único (c_name_lit -> c_lit si no son del alfabeto seguro)
         modfiles = ("#define K_MODFILES " + ", ".join(c_name_lit(f if i else "") for i, f in enumerate(self.files)) + "\n") if self.files else ""
-        return (modfiles + (PRELUDE_TESTRUN if self.test_mode == "run" else PRELUDE) + tdefs + extra + "\n" + "\n".join(self.env_defs) + "\n" + "\n".join(protos)
+        return (modfiles + ("#define K_THREADS 1\n" if self.uses_threads else "") + (PRELUDE_TESTRUN if self.test_mode == "run" else PRELUDE) + tdefs + extra + "\n" + "\n".join(self.env_defs) + "\n" + "\n".join(protos)
                 + "\n" + "\n\n".join(self.extra.values()) + "\n\n" + "\n\n".join(bodies) + main_c)
 
     def text_prelude(self):
@@ -4994,8 +5048,15 @@ typedef struct { const unsigned char *p; int64_t n; ktbuf *b; } ktext;
    Cada objeto del montón empieza por kobj. La liberación es iterativa (lista de muertos), sin recursión:
    una lista enlazada de 10 millones de nodos se libera sin agotar la pila. */
 typedef struct kobj { int64_t rc; size_t bytes; void (*drop)(struct kobj *); struct kobj *next; } kobj;
-static size_t k_mem_used = 0;     /* bytes vivos (estimación con K_OVERHEAD por objeto) */
-static int64_t k_live = 0;        /* objetos vivos */
+/* (v0.5) par_map: un programa que lo usa se compila con K_THREADS y cada hilo tiene su propia contabilidad de memoria, su
+   lista de objetos por liberar, su búfer de texto y su pila (K_TLS); sin par_map, K_TLS no es nada y el binario es el de siempre */
+#ifdef K_THREADS
+#define K_TLS _Thread_local
+#else
+#define K_TLS
+#endif
+static K_TLS size_t k_mem_used = 0;     /* bytes vivos (estimación con K_OVERHEAD por objeto) */
+static K_TLS int64_t k_live = 0;        /* objetos vivos */
 #define K_OVERHEAD ((size_t)32)
 #define KCLEAN(f) __attribute__((cleanup(f)))
 /* #10: llamada de cola entre dos funciones con la misma firma C (fuera de todo cleanup). Con clang es obligatoria: sin
@@ -5036,6 +5097,10 @@ static void k_flush_signal(void) {
 static const char *const k_modfiles[] = { K_MODFILES };
 #endif
 __attribute__((noreturn)) static void k_panic(int line, const char *m) {
+#ifdef K_THREADS
+    static int k_pan_once = 0;
+    if (__atomic_exchange_n(&k_pan_once, 1, __ATOMIC_SEQ_CST)) { for (;;) pause(); }   /* otro hilo ya está informando */
+#endif
     if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", 36); }
     char b[512];
 #ifdef K_MODFILES
@@ -5069,8 +5134,8 @@ static inline uint64_t k_rotl(uint64_t x, int b) { return (x << b) | (x >> (64 -
 static uint64_t k_mix64(uint64_t z) {
     z += 0x9e3779b97f4a7c15ULL; z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL; z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL; return z ^ (z >> 31);
 }
-static kobj *k_dead = NULL;
-static bool k_draining = false;
+static K_TLS kobj *k_dead = NULL;
+static K_TLS bool k_draining = false;
 static inline void k_inc(kobj *o) { o->rc++; }
 static void k_dec(kobj *o) {
     if (--o->rc > 0) return;
@@ -5088,8 +5153,8 @@ static void k_dec(kobj *o) {
 
 /* ---------- señales y arranque ---------- */
 static void k_out_free(void);
-static char *k_stack_top;
-static size_t k_stack_size;
+static K_TLS char *k_stack_top;
+static K_TLS size_t k_stack_size;
 #ifndef __wasi__
 static void k_segv(int sig, siginfo_t *si, void *ctx) {
     (void)sig; (void)ctx;
@@ -5339,7 +5404,7 @@ static void kb_put(kbuf *b, const unsigned char *s, int64_t n) {
     }
     memcpy(b->p + k_sz(b->n), s, k_sz(n)); b->n = need;
 }
-static kbuf k_out = { NULL, 0, 0, 1 };
+static K_TLS kbuf k_out = { NULL, 0, 0, 1 };
 static void k_out_free(void) { free(k_out.p); k_out.p = NULL; }
 static void kb_lit(kbuf *b, const char *s) { kb_put(b, (const unsigned char *)s, (int64_t)strlen(s)); }
 static void kb_text(kbuf *b, ktext t) { kb_put(b, t.p, t.n); }
@@ -6045,6 +6110,66 @@ static M_Text_E k_from_code(int64_t cp) {
 }
 """
 
+# (v0.5) par_map: reparto de una lista entre hilos (solo en programas que lo usan; con --wasm, en un solo hilo). Cada hilo
+# tiene su pila (la del límite del proceso, como el principal), su pila de señales para informar de un desbordamiento y una
+# parte del límite de memoria que queda: entre todos nunca pasan del límite de Tenaxo.
+PRELUDE_THREADS = r"""
+#ifndef __wasi__
+#include <pthread.h>
+#endif
+typedef struct { void (*run)(void *ctx, int64_t i); void *ctx; int64_t n; int64_t next; size_t budget, stack; } kpar;
+static void k_par_chunk(kpar *p) {
+    for (;;) {
+        int64_t i = __atomic_fetch_add(&p->next, 64, __ATOMIC_RELAXED);
+        if (i >= p->n) return;
+        int64_t e = p->n - i < 64 ? p->n : i + 64;
+        for (; i < e; i++) p->run(p->ctx, i);
+    }
+}
+#ifndef __wasi__
+static void *k_par_worker(void *arg) {
+    kpar *p = (kpar *)arg;
+    char here; k_stack_top = &here;
+    k_stack_size = p->stack;
+    k_mem_used = TENAXO_MEM_LIMIT - p->budget;      /* este hilo solo puede usar su parte */
+#ifndef TENAXO_NO_SIGNALS
+    stack_t ss = { .ss_sp = malloc(1 << 16), .ss_size = 1 << 16, .ss_flags = 0 };
+    if (ss.ss_sp) sigaltstack(&ss, NULL);
+#endif
+    k_par_chunk(p);
+    free(k_out.p); k_out.p = NULL;
+#ifndef TENAXO_NO_SIGNALS
+    if (ss.ss_sp) { stack_t off = { .ss_flags = SS_DISABLE }; sigaltstack(&off, NULL); free(ss.ss_sp); }
+#endif
+    return NULL;
+}
+#endif
+static void k_par_run(void (*run)(void *, int64_t), void *ctx, int64_t n) {
+    kpar p = { run, ctx, n, 0, 0, 0 };
+    int64_t nt = 1;
+#ifndef __wasi__
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    nt = cpus < 1 ? 1 : cpus > 64 ? 64 : cpus;
+    if (nt > (n + 63) / 64) nt = (n + 63) / 64;
+#endif
+    if (nt <= 1) { k_par_chunk(&p); return; }
+#ifndef __wasi__
+    size_t left = TENAXO_MEM_LIMIT > k_mem_used ? TENAXO_MEM_LIMIT - k_mem_used : 0;
+    p.budget = left / (size_t)(nt + 1);
+    pthread_t th[64]; pthread_attr_t at; int64_t made = 0;
+    pthread_attr_init(&at);
+    p.stack = k_stack_size > ((size_t)8 << 20) ? k_stack_size : ((size_t)8 << 20);
+    pthread_attr_setstacksize(&at, p.stack);
+    for (int64_t t = 0; t < nt - 1; t++) { if (pthread_create(&th[made], &at, k_par_worker, &p) == 0) made++; }
+    pthread_attr_destroy(&at);
+    size_t mine = k_mem_used;                     /* el hilo principal trabaja también, con su parte */
+    k_mem_used = TENAXO_MEM_LIMIT - p.budget > mine ? TENAXO_MEM_LIMIT - p.budget : mine;
+    k_par_chunk(&p);
+    k_mem_used = mine;
+    for (int64_t t = 0; t < made; t++) pthread_join(th[t], NULL);
+#endif
+}
+"""
 # (v0.5) extern fn: conversiones entre los valores de Tenaxo y los de C (solo en programas con extern fn)
 PRELUDE_FFI = r"""
 #define K_FFI 1
@@ -8077,7 +8202,8 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
     while True:
         try:
             p = spawn([gcc, *flags, "-o", "prog", "prog.c", *(["-lcurl"] if "\n#define K_USES_HTTP 1\n" in csrc else []),
-                       *("-l" + x for x in links)], True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
+                       *("-l" + x for x in links), *(["-pthread"] if "#define K_THREADS 1\n" in csrc and not wasm else [])],
+                      True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=limits)
         except (OSError, subprocess.SubprocessError) as e:
             raise EnvProblem(f"no se puede ejecutar gcc ({safe_path(gcc)}): {getattr(e, 'strerror', None) or e}") from None

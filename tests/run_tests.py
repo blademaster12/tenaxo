@@ -6610,6 +6610,42 @@ def v05_ffi():
         check(f"v05/ffi/{name}", r.returncode == code and want.encode() in r.stderr, repr((r.returncode, r.stderr[-300:])))
 
 
+def v05_par_map():
+    """v0.5: par_map da lo mismo que map (también con --sanitize y clang); un desbordamiento de pila o un error en un hilo
+    terminan con el mensaje y el código 70 de siempre; los tipos y capturas que podrían compartirse entre hilos son K099; y un
+    programa sin par_map no lleva hilos (el C no define K_THREADS ni se enlaza con pthread)."""
+    import shutil as _sh
+    d = os.path.join(ROOT, "tests", "v05")
+    want = b"25997 25997\ntrue 135008588890\n[3.0, 4.5] []\n"
+    for extra, env in (([], {}), (["--sanitize"], {}), ([], {"TENAXO_CC": "clang"} if _sh.which("clang") else None)):
+        if env is None:
+            continue
+        r = subprocess.run([*TENAXO, "run", *extra, os.path.join(d, "par_map.tnax")], capture_output=True, timeout=600,
+                           env=dict(os.environ, **env))
+        check(f"v05/par_map/{'+'.join(extra + list(env.values())) or 'gcc'}", r.returncode == 0 and r.stdout == want,
+              repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+    for f, msg in (("par_map_pila.tnax", "desbordamiento de pila"), ("par_map_panico.tnax", "error en línea 6: división por cero")):
+        r = run(["run", os.path.join(d, f)], timeout=300)
+        check(f"v05/par_map/{f}", r.returncode == 70 and msg.encode() in r.stderr, repr((r.returncode, r.stderr[-300:])))
+    tmp = tempfile.mkdtemp(prefix="tenaxo-par-")
+    for name, body in (("texto", 'fn main() {\n    print(par_map(["a"], pure fn(x: Text) -> Int { return len(x) }))\n}\n'),
+                       ("impura", "fn main() {\n    print(par_map([1], fn(x: Int) -> Int { return x }))\n}\n"),
+                       ("resultado", "fn main() {\n    print(par_map([1], pure fn(x: Int) -> Text { return text(x) }))\n}\n"),
+                       ("captura", 'fn main() {\n    let s = "ab"\n    print(par_map([1], pure fn(x: Int) -> Int { return x + len(s) }))\n}\n'),
+                       ("variable", "fn main() {\n    let f = pure fn(x: Int) -> Int { return x }\n    print(par_map([1], f))\n}\n")):
+        f = os.path.join(tmp, name + ".tnax")
+        with open(f, "w") as fh:
+            fh.write(body)
+        r = run(["check", f, "--json"])
+        try:
+            j = json.loads(r.stdout)
+        except ValueError:
+            j = {}
+        check(f"v05/par_map/K099-{name}", r.returncode == 1 and j.get("code") in ("K099", "K046"), repr(r.stdout[-300:]))
+    r = run(["c", os.path.join(ROOT, "ejemplos", "funcional.tnax")])
+    check("v05/par_map/sin-hilos", r.returncode == 0 and b"#define K_THREADS 1" not in r.stdout and b"pthread_create" not in r.stdout)
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6701,6 +6737,7 @@ SUITE = [
     ("v05_lang", v05_lang),
     ("v05_debug_info", v05_debug_info),
     ("v05_ffi", v05_ffi),
+    ("v05_par_map", v05_par_map),
 ]
 
 
