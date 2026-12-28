@@ -1078,6 +1078,33 @@ static M_Text_E k_from_code(int64_t cp) {
 }
 """
 
+# (v0.5) extern fn: conversiones entre los valores de Tenaxo y los de C (solo en programas con extern fn)
+PRELUDE_FFI = r"""
+#define K_FFI 1
+static char *k_ffi_cstr(ktext t) {
+    if (t.n > 0 && memchr(t.p, 0, (size_t)t.n)) k_panic(0, "extern fn: el texto contiene un byte nulo (C no lo puede recibir)");
+    char *s = malloc((size_t)t.n + 1);
+    if (!s) k_panic(0, "memoria agotada");
+    if (t.n) memcpy(s, t.p, (size_t)t.n);
+    s[t.n] = 0;
+    return s;
+}
+static ktext k_ffi_text(const char *r, const char *fn) {
+    char m[160];
+    if (!r) { snprintf(m, sizeof m, "extern fn %s: devolvió NULL", fn); k_panic(0, m); }
+    size_t n = strnlen(r, (size_t)1 << 30);
+    if (n >= ((size_t)1 << 30) || !k_utf8_valid((const unsigned char *)r, (int64_t)n)) {
+        snprintf(m, sizeof m, "extern fn %s: devolvió un texto que no es UTF-8 válido", fn); k_panic(0, m);
+    }
+    return k_copy((const unsigned char *)r, (int64_t)n);
+}
+static kdec k_ffi_dec(double r, const char *fn) {
+    char m[160];
+    if (!(r == r) || r > 1.7e26 || r < -1.7e26) { snprintf(m, sizeof m, "extern fn %s: devolvió un número que no cabe en Dec", fn); k_panic(0, m); }
+    double x = r * 1e12;
+    return (kdec)(x < 0 ? x - 0.5 : x + 0.5);
+}
+"""
 PRELUDE_PARSE = r"""
 static M_Int_E k_byte_at(ktext t, int64_t i) {
     if (i < 0 || i >= t.n) return (M_Int_E){ .has = false };

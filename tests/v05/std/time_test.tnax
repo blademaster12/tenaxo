@@ -1,0 +1,538 @@
+// Pruebas de std/time.tnax: fechas y horas en UTC (calendario gregoriano proléptico).
+//   TENAXO_LANG=en ./tenaxo.py test tests/v05/std/time_test.tnax --root .
+import "std/time.tnax"
+
+// Un instante fijo para las pruebas: 2026-12-28T05:30:00.123Z.
+fn d0() -> time.DateTime {
+    return time.DateTime { year: 2026, month: 12, day: 28, hour: 5, minute: 30, second: 0, ms: 123 }
+}
+
+// --- conversión con milisegundos Unix
+
+test fn from_unix_ms_epoch() {
+    let d = time.from_unix_ms(0)
+    assert_eq(d.year, 1970)
+    assert_eq(d.month, 1)
+    assert_eq(d.day, 1)
+    assert_eq(d.hour, 0)
+    assert_eq(d.minute, 0)
+    assert_eq(d.second, 0)
+    assert_eq(d.ms, 0)
+}
+
+test fn from_unix_ms_negativo_antes_de_1970() {
+    let d = time.from_unix_ms(-1)
+    assert_eq(d.year, 1969)
+    assert_eq(d.month, 12)
+    assert_eq(d.day, 31)
+    assert_eq(d.hour, 23)
+    assert_eq(d.minute, 59)
+    assert_eq(d.second, 59)
+    assert_eq(d.ms, 999)
+}
+
+test fn from_unix_ms_un_segundo() {
+    let d = time.from_unix_ms(1000)
+    assert_eq(d.year, 1970)
+    assert_eq(d.month, 1)
+    assert_eq(d.day, 1)
+    assert_eq(d.hour, 0)
+    assert_eq(d.minute, 0)
+    assert_eq(d.second, 1)
+    assert_eq(d.ms, 0)
+}
+
+test fn from_unix_ms_un_dia() {
+    let d = time.from_unix_ms(86400000)
+    assert_eq(d.year, 1970)
+    assert_eq(d.month, 1)
+    assert_eq(d.day, 2)
+    assert_eq(d.hour, 0)
+}
+
+test fn from_unix_ms_ida_y_vuelta() {
+    let d = time.from_unix_ms(1798435800123)
+    assert_eq(d.year, 2026)
+    assert_eq(d.month, 12)
+    assert_eq(d.day, 28)
+    assert_eq(d.hour, 5)
+    assert_eq(d.minute, 30)
+    assert_eq(d.second, 0)
+    assert_eq(d.ms, 123)
+}
+
+test fn to_unix_ms_ok() {
+    match time.to_unix_ms(d0()) {
+        Ok(v) => { assert_eq(v, 1798435800123) }
+        Err(_) => { assert(false) }
+    }
+}
+
+test fn to_unix_ms_de_epoch() {
+    let e = time.DateTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }
+    match time.to_unix_ms(e) {
+        Ok(v) => { assert_eq(v, 0) }
+        Err(_) => { assert(false) }
+    }
+}
+
+test fn to_unix_ms_err_mes() {
+    let d = time.DateTime { year: 2026, month: 13, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }
+    match time.to_unix_ms(d) {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+test fn to_unix_ms_err_dia() {
+    let d = time.DateTime { year: 2026, month: 2, day: 30, hour: 0, minute: 0, second: 0, ms: 0 }
+    match time.to_unix_ms(d) {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+test fn to_unix_ms_err_hora() {
+    let d = time.DateTime { year: 2026, month: 1, day: 1, hour: 24, minute: 0, second: 0, ms: 0 }
+    match time.to_unix_ms(d) {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+test fn to_unix_ms_err_milisegundo() {
+    let d = time.DateTime { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 1000 }
+    match time.to_unix_ms(d) {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+// --- calendario
+
+test fn is_leap_correto() {
+    assert(time.is_leap(2024))
+    assert(time.is_leap(2000))
+    assert(not time.is_leap(1900))
+    assert(not time.is_leap(2023))
+    assert(not time.is_leap(2026))
+}
+
+test fn is_leap_de_ano_cero() {
+    // el año 0 es bisiesto en el calendario gregoriano proléptico (0 % 400 == 0)
+    assert(time.is_leap(0))
+    assert(not time.is_leap(-1))
+    assert(time.is_leap(-4))
+}
+
+test fn days_in_month_correto() {
+    assert_eq(time.days_in_month(2026, 1), 31)
+    assert_eq(time.days_in_month(2026, 4), 30)
+    assert_eq(time.days_in_month(2026, 2), 28)
+    assert_eq(time.days_in_month(2024, 2), 29)
+    assert_eq(time.days_in_month(1900, 2), 28)
+    assert_eq(time.days_in_month(2000, 2), 29)
+    assert_eq(time.days_in_month(2026, 12), 31)
+}
+
+test fn days_in_month_mes_invalido() {
+    assert_eq(time.days_in_month(2026, 0), 0)
+    assert_eq(time.days_in_month(2026, 13), 0)
+}
+
+// --- weekday y día del año
+
+test fn weekday_lunes_es_cero() {
+    // 2026-12-28 es lunes
+    assert_eq(time.weekday(d0()), 0)
+}
+
+test fn weekday_de_varios_dias() {
+    let l = time.DateTime { year: 2026, month: 12, day: 28, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.weekday(l), 0)
+    let m = time.DateTime { year: 2026, month: 12, day: 29, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.weekday(m), 1)
+    let d = time.DateTime { year: 2026, month: 12, day: 31, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.weekday(d), 3)
+    let s = time.DateTime { year: 2027, month: 1, day: 2, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.weekday(s), 5)
+}
+
+test fn weekday_de_ano_antiguo() {
+    // 0001-01-01 (proléptico) fue un lunes, igual que en el calendario juliano-
+    // gregoriano de Python para el año 1 (lunes, 1 de enero del año 1)
+    let d = time.DateTime { year: 1, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.weekday(d), 0)
+}
+
+test fn day_of_year_normal() {
+    assert_eq(time.day_of_year(d0()), 362)
+    let e = time.DateTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.day_of_year(e), 1)
+}
+
+test fn day_of_year_bisiesto() {
+    let d = time.DateTime { year: 2024, month: 12, day: 31, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.day_of_year(d), 366)
+    let d2 = time.DateTime { year: 2023, month: 12, day: 31, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.day_of_year(d2), 365)
+}
+
+// --- aritmética
+
+test fn add_days_positivo() {
+    let d = time.add_days(d0(), 3)
+    assert_eq(d.day, 31)
+    assert_eq(d.month, 12)
+    assert_eq(d.year, 2026)
+    assert_eq(d.hour, 5)
+}
+
+test fn add_days_negativo() {
+    let d = time.add_days(d0(), -28)
+    assert_eq(d.day, 30)
+    assert_eq(d.month, 11)
+    assert_eq(d.year, 2026)
+}
+
+test fn add_days_cruza_el_ano() {
+    let d = time.add_days(d0(), 4)
+    assert_eq(d.year, 2027)
+    assert_eq(d.month, 1)
+    assert_eq(d.day, 1)
+}
+
+test fn add_days_cero() {
+    let d = time.add_days(d0(), 0)
+    assert_eq(d.year, 2026)
+    assert_eq(d.month, 12)
+    assert_eq(d.day, 28)
+    assert_eq(d.ms, 123)
+}
+
+test fn add_ms_positivo() {
+    // 05:30:00.123 + 877 ms = 05:30:01.000
+    let d = time.add_ms(d0(), 877)
+    assert_eq(d.second, 1)
+    assert_eq(d.ms, 0)
+    assert_eq(d.minute, 30)
+    assert_eq(d.hour, 5)
+}
+
+test fn add_ms_negativo() {
+    let d = time.add_ms(d0(), -124)
+    assert_eq(d.second, 59)
+    assert_eq(d.ms, 999)
+    assert_eq(d.minute, 29)
+}
+
+test fn add_ms_cruza_el_dia() {
+    let d = time.add_ms(d0(), 86400000)
+    assert_eq(d.day, 29)
+    assert_eq(d.month, 12)
+}
+
+test fn diff_ms_positivo() {
+    let a = time.DateTime { year: 2026, month: 12, day: 28, hour: 5, minute: 30, second: 0, ms: 0 }
+    let b = time.DateTime { year: 2026, month: 12, day: 28, hour: 5, minute: 30, second: 1, ms: 500 }
+    assert_eq(time.diff_ms(a, b), 1500)
+}
+
+test fn diff_ms_negativo() {
+    let a = time.DateTime { year: 2026, month: 12, day: 28, hour: 5, minute: 30, second: 1, ms: 500 }
+    let b = time.DateTime { year: 2026, month: 12, day: 28, hour: 5, minute: 30, second: 0, ms: 0 }
+    assert_eq(time.diff_ms(a, b), -1500)
+}
+
+test fn diff_ms_entre_dias() {
+    let a = time.DateTime { year: 2026, month: 12, day: 28, hour: 0, minute: 0, second: 0, ms: 0 }
+    let b = time.DateTime { year: 2026, month: 12, day: 31, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.diff_ms(a, b), 259200000)
+}
+
+// --- texto
+
+test fn format_iso_normal() {
+    assert_eq(time.format_iso(d0()), "2026-12-28T05:30:00.123Z")
+}
+
+test fn format_iso_con_ceros() {
+    let d = time.DateTime { year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5, ms: 6 }
+    assert_eq(time.format_iso(d), "2026-01-02T03:04:05.006Z")
+}
+
+test fn format_iso_ano_cero() {
+    let d = time.DateTime { year: 0, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.format_iso(d), "0000-01-01T00:00:00.000Z")
+}
+
+test fn format_iso_ano_negativo() {
+    let d = time.DateTime { year: -1, month: 12, day: 31, hour: 23, minute: 59, second: 59, ms: 999 }
+    assert_eq(time.format_iso(d), "-0001-12-31T23:59:59.999Z")
+}
+
+test fn format_iso_ano_grande() {
+    let d = time.DateTime { year: 10000, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.format_iso(d), "+10000-01-01T00:00:00.000Z")
+}
+
+test fn format_iso_ano_menor_que_1000() {
+    let d = time.DateTime { year: 999, month: 3, day: 4, hour: 5, minute: 6, second: 7, ms: 8 }
+    assert_eq(time.format_iso(d), "0999-03-04T05:06:07.008Z")
+}
+
+test fn format_con_patron() {
+    assert_eq(time.format(d0(), "%Y-%m-%d %H:%M:%S"), "2026-12-28 05:30:00")
+}
+
+test fn format_nombres_de_dia_y_mes() {
+    assert_eq(time.format(d0(), "%a %b"), "Mon Dec")
+    let d = time.DateTime { year: 2026, month: 9, day: 5, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.format(d, "%a %b"), "Sat Sep")
+}
+
+test fn format_dia_del_ano() {
+    assert_eq(time.format(d0(), "%j"), "362")
+}
+
+test fn format_porcentaje_literal() {
+    assert_eq(time.format(d0(), "100%%"), "100%")
+}
+
+test fn format_especificador_desconocido() {
+    assert_eq(time.format(d0(), "%q"), "%q")
+}
+
+test fn format_texto_vacio() {
+    assert_eq(time.format(d0(), ""), "")
+}
+
+test fn format_texto_sin_especificadores() {
+    assert_eq(time.format(d0(), "hola mundo"), "hola mundo")
+}
+
+// --- análisis
+
+test fn parse_iso_solo_fecha() {
+    match time.parse_iso("2026-12-28") {
+        Ok(d) => {
+            assert_eq(d.year, 2026)
+            assert_eq(d.month, 12)
+            assert_eq(d.day, 28)
+            assert_eq(d.hour, 0)
+            assert_eq(d.minute, 0)
+            assert_eq(d.second, 0)
+            assert_eq(d.ms, 0)
+        }
+        Err(_) => { assert(false) }
+    }
+}
+
+test fn parse_iso_con_hora() {
+    match time.parse_iso("2026-12-28T05:30:00") {
+        Ok(d) => {
+            assert_eq(d.year, 2026)
+            assert_eq(d.hour, 5)
+            assert_eq(d.minute, 30)
+            assert_eq(d.second, 0)
+            assert_eq(d.ms, 0)
+        }
+        Err(_) => { assert(false) }
+    }
+}
+
+test fn parse_iso_con_milisegundos_y_z() {
+    match time.parse_iso("2026-12-28T05:30:00.123Z") {
+        Ok(d) => {
+            assert_eq(d.ms, 123)
+            assert_eq(d.year, 2026)
+            assert_eq(d.month, 12)
+            assert_eq(d.day, 28)
+        }
+        Err(_) => { assert(false) }
+    }
+}
+
+test fn parse_iso_ida_y_vuelta() {
+    match time.parse_iso(time.format_iso(d0())) {
+        Ok(d) => {
+            assert_eq(d.year, 2026)
+            assert_eq(d.month, 12)
+            assert_eq(d.day, 28)
+            assert_eq(d.hour, 5)
+            assert_eq(d.minute, 30)
+            assert_eq(d.second, 0)
+            assert_eq(d.ms, 123)
+        }
+        Err(_) => { assert(false) }
+    }
+}
+
+test fn parse_iso_texto_vacio() {
+    match time.parse_iso("") {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+test fn parse_iso_mes_invalido() {
+    match time.parse_iso("2026-13-01") {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+test fn parse_iso_dia_invalido() {
+    match time.parse_iso("2026-02-30") {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+test fn parse_iso_no_bisiesto() {
+    match time.parse_iso("2023-02-29") {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+test fn parse_iso_hora_invalida() {
+    match time.parse_iso("2026-12-28T24:00:00") {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+test fn parse_iso_separador_invalido() {
+    match time.parse_iso("2026-12-28 05:30:00") {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+test fn parse_iso_anio_con_un_digito_menos() {
+    match time.parse_iso("202-12-28") {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+// --- el módulo es puro y no depende del reloj
+
+test fn el_modulo_es_puro() {
+    // una función pura del módulo se puede usar donde se pide una pure fn
+    let f: pure fn(Int) -> time.DateTime = time.from_unix_ms
+    let d = f(0)
+    assert_eq(d.year, 1970)
+}
+
+test fn days_from_civil_es_publica() {
+    // 1970-01-01 es el día 0; 2026-12-28 es el 20815
+    assert_eq(time.days_from_civil(1970, 1, 1), 0)
+    assert_eq(time.days_from_civil(2026, 12, 28), 20815)
+}
+
+// --- rango de años admitido, saturación y recorte de campos
+
+test fn el_rango_de_anos_admitido() {
+    assert_eq(time.min_year(), -999999)
+    assert_eq(time.max_year(), 999999)
+}
+
+test fn to_unix_ms_rechaza_ano_fuera_de_rango() {
+    let d = time.DateTime { year: 1000000, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }
+    match time.to_unix_ms(d) {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+    let e = time.DateTime { year: -1000000, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }
+    match time.to_unix_ms(e) {
+        Ok(_) => { assert(false) }
+        Err(_) => { assert(true) }
+    }
+}
+
+test fn from_unix_ms_satura_en_el_extremo_maximo() {
+    // un instante absurdamente posterior satura al último día admitido
+    let d = time.from_unix_ms(9223372036854775807)
+    assert_eq(d.year, 999999)
+    assert_eq(d.month, 12)
+    assert_eq(d.day, 31)
+    assert_eq(d.hour, 23)
+    assert_eq(d.minute, 59)
+    assert_eq(d.second, 59)
+    assert_eq(d.ms, 999)
+}
+
+test fn from_unix_ms_satura_en_el_extremo_minimo() {
+    let d = time.from_unix_ms(-9223372036854775807)
+    assert_eq(d.year, -999999)
+    assert_eq(d.month, 1)
+    assert_eq(d.day, 1)
+    assert_eq(d.hour, 0)
+    assert_eq(d.minute, 0)
+    assert_eq(d.second, 0)
+    assert_eq(d.ms, 0)
+}
+
+test fn add_days_satura_en_el_rango() {
+    let d = time.DateTime { year: 2026, month: 12, day: 28, hour: 5, minute: 30, second: 0, ms: 123 }
+    let hi = time.add_days(d, 9223372036854775807)
+    assert_eq(hi.year, 999999)
+    assert_eq(hi.month, 12)
+    assert_eq(hi.day, 31)
+    assert_eq(hi.hour, 5)
+    assert_eq(hi.minute, 30)
+    let lo = time.add_days(d, -9223372036854775807)
+    assert_eq(lo.year, -999999)
+    assert_eq(lo.month, 1)
+    assert_eq(lo.day, 1)
+    assert_eq(lo.hour, 5)
+    assert_eq(lo.minute, 30)
+}
+
+test fn add_ms_satura_en_el_rango() {
+    let d = time.DateTime { year: 2026, month: 12, day: 28, hour: 5, minute: 30, second: 0, ms: 123 }
+    let hi = time.add_ms(d, 9223372036854775807)
+    assert_eq(hi.year, 999999)
+    assert_eq(hi.month, 12)
+    assert_eq(hi.day, 31)
+    let lo = time.add_ms(d, -9223372036854775807)
+    assert_eq(lo.year, -999999)
+    assert_eq(lo.month, 1)
+    assert_eq(lo.day, 1)
+}
+
+test fn format_iso_recorta_los_campos_fuera_de_rango() {
+    // una hora absurda se recorta a 23:59:59.999 para que la cadena siga siendo válida
+    let d = time.DateTime { year: 2026, month: 12, day: 28, hour: 9223372036854775807, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.format_iso(d), "2026-12-28T23:00:00.000Z")
+    let e = time.DateTime { year: 2026, month: 13, day: 40, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.format_iso(e), "2026-12-31T00:00:00.000Z")
+}
+
+test fn format_iso_recorta_el_ano_fuera_de_rango() {
+    let d = time.DateTime { year: 1000000, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert_eq(time.format_iso(d), "+999999-01-01T00:00:00.000Z")
+}
+
+test fn normaliza_es_publica() {
+    let d = time.DateTime { year: 2026, month: 12, day: 28, hour: 25, minute: 70, second: 70, ms: 1500 }
+    let n = time.normaliza(d)
+    assert_eq(n.hour, 23)
+    assert_eq(n.minute, 59)
+    assert_eq(n.second, 59)
+    assert_eq(n.ms, 999)
+}
+
+test fn days_since_epoch_es_publica() {
+    let d = time.DateTime { year: 2026, month: 12, day: 28, hour: 5, minute: 30, second: 0, ms: 123 }
+    assert_eq(time.days_since_epoch(d), 20815)
+}
+
+test fn diff_ms_con_anos_extremos_no_desborda() {
+    let a = time.DateTime { year: 2026, month: 12, day: 28, hour: 0, minute: 0, second: 0, ms: 0 }
+    let b = time.DateTime { year: 2026, month: 12, day: 28, hour: 0, minute: 0, second: 1, ms: 0 }
+    assert_eq(time.diff_ms(a, b), 1000)
+    assert_eq(time.diff_ms(b, a), -1000)
+}

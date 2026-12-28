@@ -6580,6 +6580,36 @@ def v05_debug_info():
     check("v05/debug-info/solo-compilando", r.returncode == 2, repr(r.stderr[-200:]))
 
 
+def v05_ffi():
+    """v0.5: extern fn (C): conversiones Int/Bool/Dec/Text, --ffi obligatorio para compilar, --link, errores claros (nulo en el
+    texto, símbolo que falta, nombre reservado, tipo no admitido), y check/fmt sin --ffi."""
+    src = os.path.join(ROOT, "tests", "v05", "ffi", "libm.tnax")
+    env = dict(os.environ, TNX_FFI="ok")
+    r = subprocess.run([*TENAXO, "run", "--ffi", "--link=m", src], capture_output=True, env=env, timeout=120)
+    check("v05/ffi/run", r.returncode == 0 and r.stdout == b"1.414214 1024.0\n6 7 true\nok\n", repr((r.returncode, r.stdout, r.stderr[-300:])))
+    r = subprocess.run([*TENAXO, "run", src], capture_output=True, env=env, timeout=120)
+    check("v05/ffi/sin-ffi", r.returncode == 2 and b"--ffi" in r.stderr, repr(r.stderr[-300:]))
+    r = subprocess.run([*TENAXO, "run", "--ffi", src], capture_output=True, env=env, timeout=120)
+    check("v05/ffi/falta-link", r.returncode == 1 and b"K098" in r.stderr and b"--link=" in r.stderr, repr(r.stderr[-300:]))
+    r = run(["check", src])
+    check("v05/ffi/check", r.returncode == 0, repr(r.stderr[-300:]))
+    r = run(["run", "--link=m", src])
+    check("v05/ffi/link-sin-ffi", r.returncode == 2, repr(r.stderr[-300:]))
+    tmp = tempfile.mkdtemp(prefix="tenaxo-ffi-")
+    for name, body, code, want in (
+            ("nulo", 'extern fn strlen(s: Text) -> Int\nfn main() {\n    print(strlen("a\\0b"))\n}\n', 70, "byte nulo"),
+            ("reservado", "extern fn k_panic(x: Int) -> Int\nfn main() {\n}\n", 1, "K098"),
+            ("tipo", "extern fn f(xs: List[Int]) -> Int\nfn main() {\n}\n", 1, "K098"),
+            ("cuerpo", "extern fn f(x: Int) -> Int {\n}\nfn main() {\n}\n", 1, "K098"),
+            ("pura", 'extern fn strlen(s: Text) -> Int\npure fn g() -> Int {\n    return strlen("x")\n}\nfn main() {\n    print(g())\n}\n', 1, "K044"),
+            ("null", "extern fn getenv(n: Text) -> Text\nfn main() {\n    print(getenv(\"TNX_NO_EXISTE_\"))\n}\n", 70, "NULL")):
+        f = os.path.join(tmp, name + ".tnax")
+        with open(f, "w") as fh:
+            fh.write(body)
+        r = run(["run", "--ffi", f])
+        check(f"v05/ffi/{name}", r.returncode == code and want.encode() in r.stderr, repr((r.returncode, r.stderr[-300:])))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6670,6 +6700,7 @@ SUITE = [
     ("v05_tail", v05_tail),
     ("v05_lang", v05_lang),
     ("v05_debug_info", v05_debug_info),
+    ("v05_ffi", v05_ffi),
 ]
 
 

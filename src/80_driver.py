@@ -348,7 +348,7 @@ WASM_FLAGS = ["--target=wasm32-wasi", "-mtail-call", "-Wno-unknown-warning-optio
               "-Wl,-z,stack-size=8388608"]
 
 
-def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False):
+def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False, links=()):
     """Compila `csrc` en la carpeta temporal privada `d`: prog.c -> prog. Ninguna ruta del usuario llega a gcc: su carpeta actual es `d`
     y sus argumentos son fijos (opciones de CFLAGS, `prog.c`, `prog`). Lanza EnvProblem si el fallo es del equipo."""
     gcc = find_gcc() if not wasm else find_clang_wasm()
@@ -380,7 +380,7 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
     key = None
     if cdir:
         try:
-            key = _cache_key(gcc, flags, csrc)
+            key = _cache_key(gcc, flags + ["-l" + x for x in links], csrc)
         except OSError:
             cdir = None
     if cdir and _cache_get(cdir, key, os.path.join(d, "prog")):
@@ -398,7 +398,8 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
                          "TMPDIR") from None
     while True:
         try:
-            p = spawn([gcc, *flags, "-o", "prog", "prog.c", *(["-lcurl"] if "\n#define K_USES_HTTP 1\n" in csrc else [])], True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
+            p = spawn([gcc, *flags, "-o", "prog", "prog.c", *(["-lcurl"] if "\n#define K_USES_HTTP 1\n" in csrc else []),
+                       *("-l" + x for x in links)], True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=limits)
         except (OSError, subprocess.SubprocessError) as e:
             raise EnvProblem(f"no se puede ejecutar gcc ({safe_path(gcc)}): {getattr(e, 'strerror', None) or e}") from None
@@ -1116,7 +1117,7 @@ def main(argv):
             return 2
     # (m5) nada desconocido se ignora: una errata como --alow=write no puede dar un programa «sin permisos» en silencio
     for f in flag_list:
-        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info") or f.startswith("--mem-limit=") or (cmd == "build" and f == "--wasm")
+        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
                 or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and f.startswith(("--filter=", "--jobs=")))):
             print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
             return 2
@@ -1126,6 +1127,15 @@ def main(argv):
     seen = set()
     for f in flag_list:
         opt = f.split("=", 1)[0]
+        if opt == "--link":         # (v0.5) --link=NOMBRE (se repite): -lNOMBRE para las extern fn; solo con --ffi
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}", f[7:]) or "--ffi" not in flag_list:
+                print(f"tenaxo: --link=NOMBRE necesita --ffi y un nombre de biblioteca (letras, cifras, _ . + -), no '{safe_path(f[7:][:40])}'",
+                      file=sys.stderr)
+                return 2
+            if args[0] not in ("run", "build", "test"):
+                print(f"tenaxo: la opción '--link' no tiene efecto con `{args[0]}` (solo `run`, `build` y `test` compilan el binario)", file=sys.stderr)
+                return 2
+            continue
         if opt in seen:
             print(f"tenaxo: opción repetida '{safe_path(opt)}'", file=sys.stderr)
             return 2
@@ -1239,6 +1249,13 @@ def main(argv):
     if cmd == "test" and allows and not LAST_IO:
         print("tenaxo: el programa no declara `use io`: --allow no tiene efecto en sus tests", file=sys.stderr)
         return 2
+    if "\n#define K_FFI 1\n" in csrc and "--ffi" not in flags:
+        print("tenaxo: el programa declara extern fn: llama a C sin las garantías de Tenaxo; compílalo con --ffi para aceptarlo"
+              " (y --link=NOMBRE para cada biblioteca)", file=sys.stderr)
+        return 2
+    if "\n#define K_FFI 1\n" in csrc and "--wasm" in flags:
+        print("tenaxo: --wasm no admite extern fn", file=sys.stderr)
+        return 2
     if cmd == "run" and (allows or prog_args) and not LAST_IO:
         print("tenaxo: el programa no declara `use io`: --allow y los argumentos no tienen efecto (los programas sin "
               "`use io` no reciben capacidades ni argumentos)", file=sys.stderr)
@@ -1287,7 +1304,7 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
         if cmd != "build" and os.statvfs(d).f_flag & getattr(os, "ST_NOEXEC", 0):
             raise cannot_exec(PermissionError(), binary)       # se sabe antes de compilar
         r = build_c(csrc, d, sanitize=sanitize, mem_mb=mem_mb, fast="--fast" in flags, wasm="--wasm" in flags,
-                    debug_info="--debug-info" in flags)
+                    debug_info="--debug-info" in flags, links=[f[7:] for f in flags if f.startswith("--link=")])
         if r.returncode:
             limit_hit = ("out of memory", "virtual memory", "Killed signal", "terminated program", "CPU time limit",
                          "cannot allocate memory", "Cannot allocate memory", "memory exhausted",
@@ -1297,6 +1314,11 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
                 report(TenaxoError("K902", "programa demasiado grande para compilar dentro de los límites de gcc "
                                  f"({gm >> 30} GiB, {gc} s de CPU, {gw} s en total)", 1, 1, "divide el programa en funciones más pequeñas"),
                        path, as_json)
+                return 1
+            if "\n#define K_FFI 1\n" in csrc and "undefined reference to" in r.stderr:
+                miss = sorted(set(re.findall(r"undefined reference to [`'\u2018]([A-Za-z_][A-Za-z0-9_]*)", r.stderr)))[:5]
+                report(TenaxoError("K098", f"no se encuentra la función de C {', '.join(miss) or '?'} al enlazar", 1, 1,
+                                   "añade --link=NOMBRE con la biblioteca que la define (p. ej. --link=m para sqrt o pow)"), path, as_json)
                 return 1
             report_fault("K901", "error interno K901 al compilar el C generado; por favor, repórtalo", path, as_json)
             if "--debug" in flags:

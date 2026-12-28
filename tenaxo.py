@@ -674,6 +674,12 @@ class Parser:
                 if pub:
                     raise TenaxoError("K002", "`pub` no va delante de `import`", self.peek().line, self.peek().col)
                 it = self.import_decl()
+            elif self.peek().kind == "name" and self.peek().val == "extern" and self.peek(1).kind == "kw" and self.peek(1).val == "fn":
+                if pub:
+                    raise TenaxoError("K002", "`pub` no va delante de `extern fn`", self.peek().line, self.peek().col,
+                                      "una extern fn solo se usa en su módulo: envuélvela en una pub fn")
+                self.next()
+                it = self.function(extern=True)
             elif self.peek().kind == "name" and self.peek().val == "test" and self.peek(1).kind == "kw" and self.peek(1).val == "fn":
                 if pub:
                     raise TenaxoError("K002", "`pub` no va delante de `test fn`", self.peek().line, self.peek().col)
@@ -768,10 +774,10 @@ class Parser:
         cb = self.expect("}")
         return {"k": "struct", "name": self.own.get(n.val, n.val), "fields": fields, "tok": start, "plain": n.val, "ntok": n, "cl": cb.line}
 
-    def function(self):
+    def function(self, extern=False):
         pure = False
         start = self.peek()
-        if self.at("pure"):
+        if self.at("pure") and not extern:
             self.next()
             pure = True
         self.expect("fn", "en el nivel superior solo hay 'fn', 'struct' y 'enum'")
@@ -806,6 +812,16 @@ class Parser:
             if self.at("->"):
                 self.next()
                 ret = self.typ()
+            if extern:
+                # (v0.5) extern fn nombre(params) -> R: una función de C (sin cuerpo; ver Gen.gen_extern y SPEC §5e)
+                if tparams:
+                    raise TenaxoError("K098", "una extern fn no puede ser genérica", tparams[0].line, tparams[0].col)
+                if self.peek().kind not in ("nl", "eof"):
+                    t = self.peek()
+                    raise TenaxoError("K098", "una extern fn no tiene cuerpo: termina tras su firma", t.line, t.col,
+                                      "forma: extern fn sqrt(x: Dec) -> Dec")
+                return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": False,
+                        "tparams": [], "body": [], "extern": True, "tok": name, "plain": name.val}
             return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": pure,
                     "tparams": tparams, "body": self.skip_block() if self.skel else self.block(), "tok": name, "plain": name.val}
         finally:
@@ -1773,7 +1789,7 @@ class Gen:
         self.mangle_memo = {}
         self.reach_memo, self.reach_order = {}, [0]
         self.tmp = 0
-        self.uses_io = self.uses_parse = self.uses_from_code = False
+        self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = False
         self.upd = None                 # x = push(x, ...) en curso: [id del nodo x, variable C, ¿ya hecha?]; ver own_update
         self.live = Liveness()          # análisis de último uso (cesión de List/Map)
         self.tail_node = None           # id de la llamada en 'return f(...)' (llamada de cola)
@@ -4382,7 +4398,54 @@ class Gen:
         self.check_sites()
 
     # ----- generación final
+    def gen_extern(self, f, cname):
+        """(v0.5) extern fn: una función de C llamada con la ABI de C. El símbolo es el nombre escrito; el prototipo se declara con
+        otro identificador (k_x_<nombre>, ligado al símbolo con __asm__) para no chocar con las cabeceras que ya incluye el C.
+        Int <-> int64_t, Bool <-> int, Dec <-> double (redondeo al 12.º decimal; NaN/infinito/fuera de rango: error 70),
+        Text -> const char * (copia terminada en NUL, liberada tras la llamada; un byte nulo dentro: error 70) y
+        const char * -> Text (se copia; NULL o no UTF-8: error 70; el puntero no se libera)."""
+        tok, name = f["tok"], f.get("plain", f["name"])
+        CT = {"Int": "int64_t", "Bool": "int", "Dec": "double", "Text": "const char *"}
+        for pn, pt, ptok in f["params"]:
+            if pt not in CT:
+                self.err("K098", f"una extern fn solo recibe Int, Bool, Dec o Text (el parámetro '{pn}' es {tstr(pt)})", ptok)
+        if f["ret"] is not None and f["ret"] not in CT:
+            self.err("K098", f"una extern fn solo devuelve Int, Bool, Dec o Text, no {tstr(f['ret'])}", tok)
+        if re.match(r"(k|kt|kb|f|fl|fa|fi\d*|ft\d*|[A-Z]\w*)_|main$|f[it]\d", name):
+            self.err("K098", f"'{name}' no puede ser el nombre de una extern fn (es de los que usa el C que genera Tenaxo)", tok)
+        self.uses_ffi = True
+        rc = "void" if f["ret"] is None else self.ctype(f["ret"])
+        ps = [(n, t) for n, t, _ in f["params"]]
+        sig = f"static {rc} {cname}(" + (", ".join(f"{self.ctype(t)} v_{n}" for n, t in ps) or "void") + ")"
+        proto = (f"extern {'void' if f['ret'] is None else CT[f['ret']]} k_x_{name}(" + (", ".join(CT[t] for _, t in ps) or "void")
+                 + f") __asm__({c_lit(name)});")
+        body, args, frees = [proto, sig + " {"], [], []
+        for n, t in ps:
+            if t == "Text":
+                body.append(f"    char *a_{n} = k_ffi_cstr(v_{n});")
+                args.append(f"a_{n}")
+                frees.append(f"free(a_{n});")
+            elif t == "Dec":
+                args.append(f"((double)(v_{n}) / 1e12)")
+            elif t == "Bool":
+                args.append(f"(v_{n} ? 1 : 0)")
+            else:
+                args.append(f"v_{n}")
+        call = f"k_x_{name}({', '.join(args)})"
+        if f["ret"] is None:
+            body.append(f"    {call};")
+            body += ["    " + x for x in frees]
+        else:
+            body.append(f"    {CT[f['ret']]} r = {call};")
+            body += ["    " + x for x in frees]
+            conv = {"Int": "r", "Bool": "r != 0", "Dec": f"k_ffi_dec(r, {c_lit(name)})", "Text": f"k_ffi_text(r, {c_lit(name)})"}
+            body.append(f"    return {conv[f['ret']]};")
+        body.append("}")
+        return sig + ";", "\n".join(body)
+
     def gen_fn(self, f, sub, cname):
+        if f.get("extern"):
+            return self.gen_extern(f, cname)
         self.sub, self.tvars = sub, f["tvars"]
         params = [(n, subst(t, sub), tk) for n, t, tk in f["params"]]
         ret = subst(f["ret"], sub)
@@ -4474,7 +4537,7 @@ class Gen:
         for e in self.enums.values():
             self.need(("Enum", e["name"]))
         extra = (PRELUDE_IO if self.uses_io else "") + (PRELUDE_PARSE if self.uses_parse else "") + (
-            PRELUDE_FROM_CODE if self.uses_from_code else "") + self.text_prelude()
+            PRELUDE_FROM_CODE if self.uses_from_code else "") + (PRELUDE_FFI if self.uses_ffi else "") + self.text_prelude()
         tdefs = self.type_defs()
         if self.test_fns:
             extra += PRELUDE_TEST
@@ -5982,6 +6045,33 @@ static M_Text_E k_from_code(int64_t cp) {
 }
 """
 
+# (v0.5) extern fn: conversiones entre los valores de Tenaxo y los de C (solo en programas con extern fn)
+PRELUDE_FFI = r"""
+#define K_FFI 1
+static char *k_ffi_cstr(ktext t) {
+    if (t.n > 0 && memchr(t.p, 0, (size_t)t.n)) k_panic(0, "extern fn: el texto contiene un byte nulo (C no lo puede recibir)");
+    char *s = malloc((size_t)t.n + 1);
+    if (!s) k_panic(0, "memoria agotada");
+    if (t.n) memcpy(s, t.p, (size_t)t.n);
+    s[t.n] = 0;
+    return s;
+}
+static ktext k_ffi_text(const char *r, const char *fn) {
+    char m[160];
+    if (!r) { snprintf(m, sizeof m, "extern fn %s: devolvió NULL", fn); k_panic(0, m); }
+    size_t n = strnlen(r, (size_t)1 << 30);
+    if (n >= ((size_t)1 << 30) || !k_utf8_valid((const unsigned char *)r, (int64_t)n)) {
+        snprintf(m, sizeof m, "extern fn %s: devolvió un texto que no es UTF-8 válido", fn); k_panic(0, m);
+    }
+    return k_copy((const unsigned char *)r, (int64_t)n);
+}
+static kdec k_ffi_dec(double r, const char *fn) {
+    char m[160];
+    if (!(r == r) || r > 1.7e26 || r < -1.7e26) { snprintf(m, sizeof m, "extern fn %s: devolvió un número que no cabe en Dec", fn); k_panic(0, m); }
+    double x = r * 1e12;
+    return (kdec)(x < 0 ? x - 0.5 : x + 0.5);
+}
+"""
 PRELUDE_PARSE = r"""
 static M_Int_E k_byte_at(ktext t, int64_t i) {
     if (i < 0 || i >= t.n) return (M_Int_E){ .has = false };
@@ -7295,6 +7385,8 @@ class Formatter:
                 self.last_src = vtok.line
             self.flush(it["cl"], 4)
             self.close_block(0, hidx, it["cl"])
+        elif k == "fn" and it.get("extern"):
+            self.put("extern fn " + it["name"] + "(" + self.params(it["params"]) + ")" + (" -> " + fmt_type(it["ret"]) if it["ret"] is not None else ""))
         elif k in ("fn", "test"):
             if k == "fn":
                 tp = "[" + ", ".join(t.val for t in it["tparams"]) + "]" if it["tparams"] else ""
@@ -7934,7 +8026,7 @@ WASM_FLAGS = ["--target=wasm32-wasi", "-mtail-call", "-Wno-unknown-warning-optio
               "-Wl,-z,stack-size=8388608"]
 
 
-def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False):
+def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False, links=()):
     """Compila `csrc` en la carpeta temporal privada `d`: prog.c -> prog. Ninguna ruta del usuario llega a gcc: su carpeta actual es `d`
     y sus argumentos son fijos (opciones de CFLAGS, `prog.c`, `prog`). Lanza EnvProblem si el fallo es del equipo."""
     gcc = find_gcc() if not wasm else find_clang_wasm()
@@ -7966,7 +8058,7 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
     key = None
     if cdir:
         try:
-            key = _cache_key(gcc, flags, csrc)
+            key = _cache_key(gcc, flags + ["-l" + x for x in links], csrc)
         except OSError:
             cdir = None
     if cdir and _cache_get(cdir, key, os.path.join(d, "prog")):
@@ -7984,7 +8076,8 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
                          "TMPDIR") from None
     while True:
         try:
-            p = spawn([gcc, *flags, "-o", "prog", "prog.c", *(["-lcurl"] if "\n#define K_USES_HTTP 1\n" in csrc else [])], True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
+            p = spawn([gcc, *flags, "-o", "prog", "prog.c", *(["-lcurl"] if "\n#define K_USES_HTTP 1\n" in csrc else []),
+                       *("-l" + x for x in links)], True, cwd=d, env=_c_env(), stdin=subprocess.DEVNULL,
                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=limits)
         except (OSError, subprocess.SubprocessError) as e:
             raise EnvProblem(f"no se puede ejecutar gcc ({safe_path(gcc)}): {getattr(e, 'strerror', None) or e}") from None
@@ -8702,7 +8795,7 @@ def main(argv):
             return 2
     # (m5) nada desconocido se ignora: una errata como --alow=write no puede dar un programa «sin permisos» en silencio
     for f in flag_list:
-        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info") or f.startswith("--mem-limit=") or (cmd == "build" and f == "--wasm")
+        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
                 or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and f.startswith(("--filter=", "--jobs=")))):
             print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
             return 2
@@ -8712,6 +8805,15 @@ def main(argv):
     seen = set()
     for f in flag_list:
         opt = f.split("=", 1)[0]
+        if opt == "--link":         # (v0.5) --link=NOMBRE (se repite): -lNOMBRE para las extern fn; solo con --ffi
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}", f[7:]) or "--ffi" not in flag_list:
+                print(f"tenaxo: --link=NOMBRE necesita --ffi y un nombre de biblioteca (letras, cifras, _ . + -), no '{safe_path(f[7:][:40])}'",
+                      file=sys.stderr)
+                return 2
+            if args[0] not in ("run", "build", "test"):
+                print(f"tenaxo: la opción '--link' no tiene efecto con `{args[0]}` (solo `run`, `build` y `test` compilan el binario)", file=sys.stderr)
+                return 2
+            continue
         if opt in seen:
             print(f"tenaxo: opción repetida '{safe_path(opt)}'", file=sys.stderr)
             return 2
@@ -8825,6 +8927,13 @@ def main(argv):
     if cmd == "test" and allows and not LAST_IO:
         print("tenaxo: el programa no declara `use io`: --allow no tiene efecto en sus tests", file=sys.stderr)
         return 2
+    if "\n#define K_FFI 1\n" in csrc and "--ffi" not in flags:
+        print("tenaxo: el programa declara extern fn: llama a C sin las garantías de Tenaxo; compílalo con --ffi para aceptarlo"
+              " (y --link=NOMBRE para cada biblioteca)", file=sys.stderr)
+        return 2
+    if "\n#define K_FFI 1\n" in csrc and "--wasm" in flags:
+        print("tenaxo: --wasm no admite extern fn", file=sys.stderr)
+        return 2
     if cmd == "run" and (allows or prog_args) and not LAST_IO:
         print("tenaxo: el programa no declara `use io`: --allow y los argumentos no tienen efecto (los programas sin "
               "`use io` no reciben capacidades ni argumentos)", file=sys.stderr)
@@ -8873,7 +8982,7 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
         if cmd != "build" and os.statvfs(d).f_flag & getattr(os, "ST_NOEXEC", 0):
             raise cannot_exec(PermissionError(), binary)       # se sabe antes de compilar
         r = build_c(csrc, d, sanitize=sanitize, mem_mb=mem_mb, fast="--fast" in flags, wasm="--wasm" in flags,
-                    debug_info="--debug-info" in flags)
+                    debug_info="--debug-info" in flags, links=[f[7:] for f in flags if f.startswith("--link=")])
         if r.returncode:
             limit_hit = ("out of memory", "virtual memory", "Killed signal", "terminated program", "CPU time limit",
                          "cannot allocate memory", "Cannot allocate memory", "memory exhausted",
@@ -8883,6 +8992,11 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
                 report(TenaxoError("K902", "programa demasiado grande para compilar dentro de los límites de gcc "
                                  f"({gm >> 30} GiB, {gc} s de CPU, {gw} s en total)", 1, 1, "divide el programa en funciones más pequeñas"),
                        path, as_json)
+                return 1
+            if "\n#define K_FFI 1\n" in csrc and "undefined reference to" in r.stderr:
+                miss = sorted(set(re.findall(r"undefined reference to [`'\u2018]([A-Za-z_][A-Za-z0-9_]*)", r.stderr)))[:5]
+                report(TenaxoError("K098", f"no se encuentra la función de C {', '.join(miss) or '?'} al enlazar", 1, 1,
+                                   "añade --link=NOMBRE con la biblioteca que la define (p. ej. --link=m para sqrt o pow)"), path, as_json)
                 return 1
             report_fault("K901", "error interno K901 al compilar el C generado; por favor, repórtalo", path, as_json)
             if "--debug" in flags:

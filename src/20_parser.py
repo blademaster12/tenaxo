@@ -364,6 +364,12 @@ class Parser:
                 if pub:
                     raise TenaxoError("K002", "`pub` no va delante de `import`", self.peek().line, self.peek().col)
                 it = self.import_decl()
+            elif self.peek().kind == "name" and self.peek().val == "extern" and self.peek(1).kind == "kw" and self.peek(1).val == "fn":
+                if pub:
+                    raise TenaxoError("K002", "`pub` no va delante de `extern fn`", self.peek().line, self.peek().col,
+                                      "una extern fn solo se usa en su módulo: envuélvela en una pub fn")
+                self.next()
+                it = self.function(extern=True)
             elif self.peek().kind == "name" and self.peek().val == "test" and self.peek(1).kind == "kw" and self.peek(1).val == "fn":
                 if pub:
                     raise TenaxoError("K002", "`pub` no va delante de `test fn`", self.peek().line, self.peek().col)
@@ -458,10 +464,10 @@ class Parser:
         cb = self.expect("}")
         return {"k": "struct", "name": self.own.get(n.val, n.val), "fields": fields, "tok": start, "plain": n.val, "ntok": n, "cl": cb.line}
 
-    def function(self):
+    def function(self, extern=False):
         pure = False
         start = self.peek()
-        if self.at("pure"):
+        if self.at("pure") and not extern:
             self.next()
             pure = True
         self.expect("fn", "en el nivel superior solo hay 'fn', 'struct' y 'enum'")
@@ -496,6 +502,16 @@ class Parser:
             if self.at("->"):
                 self.next()
                 ret = self.typ()
+            if extern:
+                # (v0.5) extern fn nombre(params) -> R: una función de C (sin cuerpo; ver Gen.gen_extern y SPEC §5e)
+                if tparams:
+                    raise TenaxoError("K098", "una extern fn no puede ser genérica", tparams[0].line, tparams[0].col)
+                if self.peek().kind not in ("nl", "eof"):
+                    t = self.peek()
+                    raise TenaxoError("K098", "una extern fn no tiene cuerpo: termina tras su firma", t.line, t.col,
+                                      "forma: extern fn sqrt(x: Dec) -> Dec")
+                return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": False,
+                        "tparams": [], "body": [], "extern": True, "tok": name, "plain": name.val}
             return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": pure,
                     "tparams": tparams, "body": self.skip_block() if self.skel else self.block(), "tok": name, "plain": name.val}
         finally:

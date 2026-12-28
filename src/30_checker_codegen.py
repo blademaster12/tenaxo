@@ -510,7 +510,7 @@ class Gen:
         self.mangle_memo = {}
         self.reach_memo, self.reach_order = {}, [0]
         self.tmp = 0
-        self.uses_io = self.uses_parse = self.uses_from_code = False
+        self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = False
         self.upd = None                 # x = push(x, ...) en curso: [id del nodo x, variable C, ¿ya hecha?]; ver own_update
         self.live = Liveness()          # análisis de último uso (cesión de List/Map)
         self.tail_node = None           # id de la llamada en 'return f(...)' (llamada de cola)
@@ -3119,7 +3119,54 @@ class Gen:
         self.check_sites()
 
     # ----- generación final
+    def gen_extern(self, f, cname):
+        """(v0.5) extern fn: una función de C llamada con la ABI de C. El símbolo es el nombre escrito; el prototipo se declara con
+        otro identificador (k_x_<nombre>, ligado al símbolo con __asm__) para no chocar con las cabeceras que ya incluye el C.
+        Int <-> int64_t, Bool <-> int, Dec <-> double (redondeo al 12.º decimal; NaN/infinito/fuera de rango: error 70),
+        Text -> const char * (copia terminada en NUL, liberada tras la llamada; un byte nulo dentro: error 70) y
+        const char * -> Text (se copia; NULL o no UTF-8: error 70; el puntero no se libera)."""
+        tok, name = f["tok"], f.get("plain", f["name"])
+        CT = {"Int": "int64_t", "Bool": "int", "Dec": "double", "Text": "const char *"}
+        for pn, pt, ptok in f["params"]:
+            if pt not in CT:
+                self.err("K098", f"una extern fn solo recibe Int, Bool, Dec o Text (el parámetro '{pn}' es {tstr(pt)})", ptok)
+        if f["ret"] is not None and f["ret"] not in CT:
+            self.err("K098", f"una extern fn solo devuelve Int, Bool, Dec o Text, no {tstr(f['ret'])}", tok)
+        if re.match(r"(k|kt|kb|f|fl|fa|fi\d*|ft\d*|[A-Z]\w*)_|main$|f[it]\d", name):
+            self.err("K098", f"'{name}' no puede ser el nombre de una extern fn (es de los que usa el C que genera Tenaxo)", tok)
+        self.uses_ffi = True
+        rc = "void" if f["ret"] is None else self.ctype(f["ret"])
+        ps = [(n, t) for n, t, _ in f["params"]]
+        sig = f"static {rc} {cname}(" + (", ".join(f"{self.ctype(t)} v_{n}" for n, t in ps) or "void") + ")"
+        proto = (f"extern {'void' if f['ret'] is None else CT[f['ret']]} k_x_{name}(" + (", ".join(CT[t] for _, t in ps) or "void")
+                 + f") __asm__({c_lit(name)});")
+        body, args, frees = [proto, sig + " {"], [], []
+        for n, t in ps:
+            if t == "Text":
+                body.append(f"    char *a_{n} = k_ffi_cstr(v_{n});")
+                args.append(f"a_{n}")
+                frees.append(f"free(a_{n});")
+            elif t == "Dec":
+                args.append(f"((double)(v_{n}) / 1e12)")
+            elif t == "Bool":
+                args.append(f"(v_{n} ? 1 : 0)")
+            else:
+                args.append(f"v_{n}")
+        call = f"k_x_{name}({', '.join(args)})"
+        if f["ret"] is None:
+            body.append(f"    {call};")
+            body += ["    " + x for x in frees]
+        else:
+            body.append(f"    {CT[f['ret']]} r = {call};")
+            body += ["    " + x for x in frees]
+            conv = {"Int": "r", "Bool": "r != 0", "Dec": f"k_ffi_dec(r, {c_lit(name)})", "Text": f"k_ffi_text(r, {c_lit(name)})"}
+            body.append(f"    return {conv[f['ret']]};")
+        body.append("}")
+        return sig + ";", "\n".join(body)
+
     def gen_fn(self, f, sub, cname):
+        if f.get("extern"):
+            return self.gen_extern(f, cname)
         self.sub, self.tvars = sub, f["tvars"]
         params = [(n, subst(t, sub), tk) for n, t, tk in f["params"]]
         ret = subst(f["ret"], sub)
@@ -3211,7 +3258,7 @@ class Gen:
         for e in self.enums.values():
             self.need(("Enum", e["name"]))
         extra = (PRELUDE_IO if self.uses_io else "") + (PRELUDE_PARSE if self.uses_parse else "") + (
-            PRELUDE_FROM_CODE if self.uses_from_code else "") + self.text_prelude()
+            PRELUDE_FROM_CODE if self.uses_from_code else "") + (PRELUDE_FFI if self.uses_ffi else "") + self.text_prelude()
         tdefs = self.type_defs()
         if self.test_fns:
             extra += PRELUDE_TEST

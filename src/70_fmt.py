@@ -530,6 +530,8 @@ class Formatter:
                 self.last_src = vtok.line
             self.flush(it["cl"], 4)
             self.close_block(0, hidx, it["cl"])
+        elif k == "fn" and it.get("extern"):
+            self.put("extern fn " + it["name"] + "(" + self.params(it["params"]) + ")" + (" -> " + fmt_type(it["ret"]) if it["ret"] is not None else ""))
         elif k in ("fn", "test"):
             if k == "fn":
                 tp = "[" + ", ".join(t.val for t in it["tparams"]) + "]" if it["tparams"] else ""
