@@ -1,0 +1,699 @@
+// std/time.tnax: fechas y horas en UTC (calendario gregoriano proléptico) para Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/time.tnax) e impórtalo con `import "lib/time.tnax"`.
+//   match time.parse_iso("2026-12-28T05:30:00Z") {
+//       Ok(d) => { print(time.format_iso(d)) }
+//       Err(e) => { print(e) }
+//   }
+// Decisiones:
+// - Todo es UTC y puro: el instante actual NO es parte del módulo (lo da el programa con now_ms(ctx), si tiene `use io`).
+// - Calendario gregoriano proléptico: el año 0 existe (1 a.C. = 0), igual que en el datetime de Python.
+// - El módulo no usa `use io` ni ninguna capacidad: no lee el reloj ni el entorno.
+// - Los milisegundos son enteros: el módulo trabaja con milisegundos exactos, sin coma flotante.
+// - `from_unix_ms` acepta valores negativos (instantes anteriores a 1970) y no falla: acepta cualquier Int.
+// - Rango admitido de fechas: años -999999..999999 (gregoriano proléptico). Es el rango en el que la aritmética
+//   con milisegundos cabe de sobra en un Int64 (unos ±31.557.000.000.000.000 ms).
+//   * `to_unix_ms` devuelve Err si el año está fuera de ese rango.
+//   * `from_unix_ms`, `add_days` y `add_ms` recortan (saturan) al extremo más cercano en vez de desbordar.
+//   * `normaliza` recorta los campos sueltos fuera de rango (mes 1..12, día 1..días_del_mes, hora 0..23,
+//     minuto/segundo 0..59, ms 0..999); `format_iso` y `format` la aplican, así que siempre emiten una fecha válida.
+//   * `weekday`, `day_of_year`, `days_since_epoch` y `diff_ms` también recortan, así que nunca desbordan.
+// - `format_iso` sigue a `datetime.isoformat()` de Python: años de 0 a 9999 con 4 dígitos; fuera de ese rango, signo y
+//   al menos 4 dígitos ("+10000-01-01T00:00:00.000Z", "-0001-12-31T23:59:59.999Z"). Los milisegundos se escriben
+//   siempre con 3 dígitos, como `isoformat(timespec="milliseconds")`.
+// - `parse_iso` acepta "YYYY-MM-DD", "YYYY-MM-DDTHH:MM:SS", con ".mmm" opcional y "Z" opcional (un espacio separador
+//   NO se acepta: se usa "T"). Rangos comprobados: fecha y hora válidas -> Ok; cualquier otra cosa -> Err con el motivo.
+//   El año debe tener exactamente 4 dígitos (como en Python, siempre "YYYY").
+// - `format` reconoce %Y %m %d %H %M %S %j %a %b %%; lo demás se copia tal cual. %a = "Mon".."Sun" (en inglés),
+//   %b = "Jan".."Dec". Un especificador desconocido se copia literal ("%q" -> "%q").
+// - Coste: lineal en el número de operaciones; sin recursión, sin tablas grandes.
+
+pub struct DateTime {
+    year: Int
+    month: Int
+    day: Int
+    hour: Int
+    minute: Int
+    second: Int
+    ms: Int
+}
+
+// El rango de años que el módulo admite (ver la cabecera).
+pub pure fn min_year() -> Int {
+    return -999999
+}
+
+pub pure fn max_year() -> Int {
+    return 999999
+}
+
+// El número de días del año más viejo y del más nuevo que se admiten.
+pure fn dias_min() -> Int {
+    return days_from_civil(min_year(), 1, 1)
+}
+
+pure fn dias_max() -> Int {
+    return days_from_civil(max_year(), 12, 31)
+}
+
+// ---- helpers de división entera con suelo (floor)
+
+pure fn fdiv(a: Int, b: Int) -> Int {
+    var q = a / b
+    if (a % b) != 0 and ((a < 0) != (b < 0)) {
+        q = q - 1
+    }
+    return q
+}
+
+// Residuo con el signo del divisor (floor mod): siempre 0..b-1 con b > 0.
+pure fn fmod(a: Int, b: Int) -> Int {
+    var r = a % b
+    if r < 0 {
+        r = r + b
+    }
+    return r
+}
+
+// ---- algoritmo de Howard Hinnant: días desde 1970-01-01 (gregoriano proléptico)
+
+// m: 1..12; d: 1..31
+pub pure fn days_from_civil(y: Int, m: Int, d: Int) -> Int {
+    var yy = y
+    if m <= 2 {
+        yy = yy - 1
+    }
+    let era = fdiv(yy, 400)
+    let yoe = yy - era * 400
+    var mm = m - 3
+    if m <= 2 {
+        mm = m + 9
+    }
+    let doy = (153 * mm + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+// z: días desde 1970-01-01 (puede ser negativo)
+struct YMD {
+    y: Int
+    m: Int
+    d: Int
+}
+
+pure fn civil_from_days(z: Int) -> YMD {
+    let zz = z + 719468
+    let era = fdiv(zz, 146097)
+    let doe = zz - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    var m = mp + 3
+    if mp >= 10 {
+        m = mp - 9
+    }
+    var yy = y
+    if m <= 2 {
+        yy = yy + 1
+    }
+    return YMD { y: yy, m: m, d: d }
+}
+
+// ---- calendario
+
+pub pure fn is_leap(y: Int) -> Bool {
+    if fdiv(y, 4) * 4 != y {
+        return false
+    }
+    if fdiv(y, 100) * 100 != y {
+        return true
+    }
+    if fdiv(y, 400) * 400 != y {
+        return false
+    }
+    return true
+}
+
+// m: 1..12; cualquier otro mes devuelve 0
+pub pure fn days_in_month(y: Int, m: Int) -> Int {
+    if m == 1 or m == 3 or m == 5 or m == 7 or m == 8 or m == 10 or m == 12 {
+        return 31
+    }
+    if m == 4 or m == 6 or m == 9 or m == 11 {
+        return 30
+    }
+    if m == 2 {
+        if is_leap(y) {
+            return 29
+        }
+        return 28
+    }
+    return 0
+}
+
+// ---- construcción y conversión
+
+// Convierte milisegundos Unix a fecha/hora UTC. Funciona con valores negativos.
+// Los instantes fuera del rango de años admitido se recortan (saturan) al extremo.
+pub pure fn from_unix_ms(ms: Int) -> DateTime {
+    // división con truncamiento (hacia cero) para que dias * 86400000 nunca desborde
+    var dias = ms / 86400000
+    var resto = ms - dias * 86400000
+    var c = civil_from_days(dias)
+    var seg = resto / 1000
+    var mseg = resto - seg * 1000
+    if mseg < 0 {
+        mseg = mseg + 1000
+        seg = seg - 1
+    }
+    if seg < 0 {
+        seg = seg + 86400
+        dias = dias - 1
+        c = civil_from_days(dias)
+    }
+    // satura al rango admitido
+    if dias < dias_min() {
+        return DateTime { year: min_year(), month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }
+    }
+    if dias > dias_max() {
+        return DateTime { year: max_year(), month: 12, day: 31, hour: 23, minute: 59, second: 59, ms: 999 }
+    }
+    let h = seg / 3600
+    let mi = (seg - h * 3600) / 60
+    let s = seg - h * 3600 - mi * 60
+    return DateTime { year: c.y, month: c.m, day: c.d, hour: h, minute: mi, second: s, ms: mseg }
+}
+
+// Devuelve Err si algún campo está fuera de rango (mes 1..12, día 1..días_del_mes, hora 0..23, etc.).
+pub pure fn to_unix_ms(d: DateTime) -> Result[Int] {
+    if d.year < min_year() or d.year > max_year() {
+        return Err("time: año fuera de rango")
+    }
+    if d.month < 1 or d.month > 12 {
+        return Err("time: mes fuera de rango")
+    }
+    if d.day < 1 {
+        return Err("time: día fuera de rango")
+    }
+    if d.day > days_in_month(d.year, d.month) {
+        return Err("time: día fuera de rango")
+    }
+    if d.hour < 0 or d.hour > 23 {
+        return Err("time: hora fuera de rango")
+    }
+    if d.minute < 0 or d.minute > 59 {
+        return Err("time: minuto fuera de rango")
+    }
+    if d.second < 0 or d.second > 59 {
+        return Err("time: segundo fuera de rango")
+    }
+    if d.ms < 0 or d.ms > 999 {
+        return Err("time: milisegundo fuera de rango")
+    }
+    let days = days_from_civil(d.year, d.month, d.day)
+    let secs = days * 86400 + d.hour * 3600 + d.minute * 60 + d.second
+    return Ok(secs * 1000 + d.ms)
+}
+
+// Días desde 1970-01-01 de una fecha (sin la hora). El año se recorta al rango
+// admitido para que la cuenta no desborde.
+pub pure fn days_since_epoch(d: DateTime) -> Int {
+    if d.year < min_year() {
+        return dias_min()
+    }
+    if d.year > max_year() {
+        return dias_max()
+    }
+    let n = normaliza(d)
+    return days_from_civil(n.year, n.month, n.day)
+}
+
+// ---- consultas
+
+// 0 = lunes, ..., 6 = domingo (como weekday() de Python menos 1)
+pub pure fn weekday(d: DateTime) -> Int {
+    let days = days_since_epoch(d)
+    // 1970-01-01 fue jueves (índice 3 con lunes = 0)
+    return fmod(days + 3, 7)
+}
+
+// 1..366
+pub pure fn day_of_year(d: DateTime) -> Int {
+    if d.month < 1 or d.month > 12 {
+        return 1
+    }
+    var acc = d.day
+    var m = 1
+    while m < d.month {
+        acc = acc + days_in_month(d.year, m)
+        m = m + 1
+    }
+    return acc
+}
+
+// ---- aritmética
+
+// Añade n días (n puede ser negativo) conservando la hora.
+// Si el resultado se sale del rango de años admitido, se satura al extremo.
+pub pure fn add_days(d: DateTime, n: Int) -> DateTime {
+    var salto = n
+    if salto > 800000000 {
+        salto = 800000000
+    }
+    if salto < -800000000 {
+        salto = -800000000
+    }
+    let dias = days_since_epoch(d) + salto
+    if dias < dias_min() {
+        return DateTime { year: min_year(), month: 1, day: 1, hour: d.hour, minute: d.minute, second: d.second, ms: d.ms }
+    }
+    if dias > dias_max() {
+        return DateTime { year: max_year(), month: 12, day: 31, hour: d.hour, minute: d.minute, second: d.second, ms: d.ms }
+    }
+    let c = civil_from_days(dias)
+    return DateTime { year: c.y, month: c.m, day: c.d, hour: d.hour, minute: d.minute, second: d.second, ms: d.ms }
+}
+
+// Añade n milisegundos (n puede ser negativo).
+// Si el resultado se sale del rango de años admitido, se satura al extremo.
+pub pure fn add_ms(d: DateTime, n: Int) -> DateTime {
+    var salto = n
+    if salto > 50000000000000000 {
+        salto = 50000000000000000
+    }
+    if salto < -50000000000000000 {
+        salto = -50000000000000000
+    }
+    let total = tod_ms(d) + salto
+    return from_unix_ms(days_since_epoch(d) * 86400000 + total)}
+
+// Milisegundos entre a y b (b - a). No valida los campos: usa las piezas tal cual,
+// pero los años se recotan al rango admitido y la hora del día se recorta a 0..86399999 ms
+// para que la cuenta no desborde.
+pub pure fn diff_ms(a: DateTime, b: DateTime) -> Int {
+    let da = days_since_epoch(a) * 86400000
+    let ta = tod_ms(a)
+    let db = days_since_epoch(b) * 86400000
+    let tb = tod_ms(b)
+    return (db + tb) - (da + ta)
+}
+
+// Milisegundos dentro del día (0..86399999). Recorta los campos que no son válidos.
+pure fn tod_ms(d: DateTime) -> Int {
+    var h = d.hour
+    var mi = d.minute
+    var s = d.second
+    var mseg = d.ms
+    if h < 0 { h = 0 }
+    if h > 23 { h = 23 }
+    if mi < 0 { mi = 0 }
+    if mi > 59 { mi = 59 }
+    if s < 0 { s = 0 }
+    if s > 59 { s = 59 }
+    if mseg < 0 { mseg = 0 }
+    if mseg > 999 { mseg = 999 }
+    return h * 3600000 + mi * 60000 + s * 1000 + mseg
+}
+
+// ---- texto
+
+pure fn pad2(n: Int) -> Text {
+    return pad_left(text(n), 2, "0")
+}
+
+pure fn pad3(n: Int) -> Text {
+    return pad_left(text(n), 3, "0")
+}
+
+// Año con signo y al menos 4 dígitos, como el isoformat() de Python.
+pure fn year_text(y: Int) -> Text {
+    if y >= 0 and y <= 9999 {
+        return pad_left(text(y), 4, "0")
+    }
+    if y < 0 {
+        let a = 0 - y
+        if a <= 9999 {
+            return "-" + pad_left(text(a), 4, "0")
+        }
+        return "-" + text(a)
+    }
+    return "+" + text(y)
+}
+
+// "2026-12-28T05:30:00.123Z"
+pub pure fn format_iso(d: DateTime) -> Text {
+    let n = normaliza(d)
+    return year_text(n.year) + "-" + pad2(n.month) + "-" + pad2(n.day) + "T" + pad2(n.hour) + ":" + pad2(n.minute) + ":" + pad2(n.second) + "." + pad3(n.ms) + "Z"
+}
+
+// Recorta los campos fuera de rango para que la salida sea siempre una fecha/hora válida:
+// mes 1..12, día 1..días_del_mes, hora 0..23, minuto/segundo 0..59, ms 0..999.
+pub pure fn normaliza(d: DateTime) -> DateTime {
+    var y = d.year
+    if y < min_year() { y = min_year() }
+    if y > max_year() { y = max_year() }
+    var m = d.month
+    if m < 1 { m = 1 }
+    if m > 12 { m = 12 }
+    var dim = days_in_month(y, m)
+    var dd = d.day
+    if dd < 1 { dd = 1 }
+    if dd > dim { dd = dim }
+    var h = d.hour
+    if h < 0 { h = 0 }
+    if h > 23 { h = 23 }
+    var mi = d.minute
+    if mi < 0 { mi = 0 }
+    if mi > 59 { mi = 59 }
+    var s = d.second
+    if s < 0 { s = 0 }
+    if s > 59 { s = 59 }
+    var mseg = d.ms
+    if mseg < 0 { mseg = 0 }
+    if mseg > 999 { mseg = 999 }
+    return DateTime { year: y, month: m, day: dd, hour: h, minute: mi, second: s, ms: mseg }
+}
+
+pure fn month_name(m: Int) -> Text {
+    if m == 1 {
+        return "Jan"
+    }
+    if m == 2 {
+        return "Feb"
+    }
+    if m == 3 {
+        return "Mar"
+    }
+    if m == 4 {
+        return "Apr"
+    }
+    if m == 5 {
+        return "May"
+    }
+    if m == 6 {
+        return "Jun"
+    }
+    if m == 7 {
+        return "Jul"
+    }
+    if m == 8 {
+        return "Aug"
+    }
+    if m == 9 {
+        return "Sep"
+    }
+    if m == 10 {
+        return "Oct"
+    }
+    if m == 11 {
+        return "Nov"
+    }
+    return "Dec"
+}
+
+// "Mon".."Sun"; lunes = 0 como en weekday()
+pure fn weekday_name(w: Int) -> Text {
+    if w == 0 {
+        return "Mon"
+    }
+    if w == 1 {
+        return "Tue"
+    }
+    if w == 2 {
+        return "Wed"
+    }
+    if w == 3 {
+        return "Thu"
+    }
+    if w == 4 {
+        return "Fri"
+    }
+    if w == 5 {
+        return "Sat"
+    }
+    return "Sun"
+}
+
+// El carácter (ASCII o Unicode) del punto de código cp; "" si no es válido.
+pure fn chr(cp: Int) -> Text {
+    match from_code(cp) {
+        Some(t) => {
+            return t
+        }
+        None => {
+            return ""
+        }
+    }
+}
+
+// Formatea con los especificadores %Y %m %d %H %M %S %j %a %b %%.
+// Lo que no sea un especificador conocido se copia tal cual.
+pub pure fn format(d: DateTime, patron: Text) -> Text {
+    let dn = normaliza(d)
+    var out = ""
+    var i = 0
+    while i < len(patron) {
+        let b0 = byte_at(patron, i)
+        var b = -1
+        match b0 {
+            Some(x) => {
+                b = x
+            }
+            None => {
+                b = -1
+            }
+        }
+        if b != 37 or i + 1 >= len(patron) {
+            if b >= 0 {
+                out = out + chr(b)
+            }
+            i = i + 1
+        } else {
+            let n0 = byte_at(patron, i + 1)
+            var n = -1
+            match n0 {
+                Some(x) => {
+                    n = x
+                }
+                None => {
+                    n = -1
+                }
+            }
+            if n == 89 {
+                out = out + year_text(dn.year)
+            } else {
+                if n == 109 {
+                    out = out + pad2(dn.month)
+                } else {
+                    if n == 100 {
+                        out = out + pad2(dn.day)
+                    } else {
+                        if n == 72 {
+                            out = out + pad2(dn.hour)
+                        } else {
+                            if n == 77 {
+                                out = out + pad2(dn.minute)
+                            } else {
+                                if n == 83 {
+                                    out = out + pad2(dn.second)
+                                } else {
+                                    if n == 106 {
+                                        out = out + pad3(day_of_year(dn))
+                                    } else {
+                                        if n == 97 {
+                                            out = out + weekday_name(weekday(dn))
+                                        } else {
+                                            if n == 98 {
+                                                out = out + month_name(dn.month)
+                                            } else {
+                                                if n == 37 {
+                                                    out = out + "%"
+                                                } else {
+                                                    out = out + "%"
+                                                    if n >= 0 {
+                                                        out = out + chr(n)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i = i + 2
+        }
+    }
+    return out
+}
+
+// ---- análisis
+
+pure fn is_digit(c: Int) -> Bool {
+    return c >= 48 and c <= 57
+}
+
+// Entero no negativo que empieza en i; devuelve (valor, dígitos leídos). Si no hay dígitos, valor = -1.
+struct Num {
+    v: Int
+    n: Int
+}
+
+pure fn read_uint(s: Text, i: Int) -> Num {
+    var v = 0
+    var j = i
+    var ok = true
+    while j < len(s) and ok {
+        let c = byte_at(s, j)
+        match c {
+            Some(b) => {
+                if is_digit(b) {
+                    v = v * 10 + (b - 48)
+                    j = j + 1
+                } else {
+                    ok = false
+                }
+            }
+            None => {
+                ok = false
+            }
+        }
+    }
+    if j == i {
+        return Num { v: -1, n: 0 }
+    }
+    return Num { v: v, n: j - i }
+}
+
+pure fn byte_is(s: Text, i: Int, b: Int) -> Bool {
+    match byte_at(s, i) {
+        Some(x) => {
+            return x == b
+        }
+        None => {
+            return false
+        }
+    }
+}
+
+// Acepta "YYYY-MM-DD", "YYYY-MM-DDTHH:MM:SS", con ".mmm" y "Z" opcionales.
+// Err si el formato no es válido o los campos están fuera de rango.
+pub pure fn parse_iso(t: Text) -> Result[DateTime] {
+    if len(t) < 10 {
+        return Err("time: texto demasiado corto")
+    }
+    for k in 0..4 {
+        if byte_digit(t, k) < 0 {
+            return Err("time: año inválido")
+        }
+    }
+    let yn = read_uint(t, 0)
+    if yn.v < 0 or yn.n != 4 {
+        return Err("time: año inválido")
+    }
+    let y = yn.v
+    if not byte_is(t, 4, 45) {
+        return Err("time: se esperaba '-'")
+    }
+    let mn = read_uint(t, 5)
+    if mn.v < 0 or mn.n != 2 {
+        return Err("time: mes inválido")
+    }
+    let m = mn.v
+    if not byte_is(t, 7, 45) {
+        return Err("time: se esperaba '-'")
+    }
+    let dn = read_uint(t, 8)
+    if dn.v < 0 or dn.n != 2 {
+        return Err("time: día inválido")
+    }
+    let dd = dn.v
+    if len(t) == 10 {
+        if m < 1 or m > 12 {
+            return Err("time: mes fuera de rango")
+        }
+        if dd < 1 or dd > days_in_month(y, m) {
+            return Err("time: día fuera de rango")
+        }
+        return Ok(DateTime { year: y, month: m, day: dd, hour: 0, minute: 0, second: 0, ms: 0 })
+    }
+    if not byte_is(t, 10, 84) {
+        return Err("time: se esperaba 'T'")
+    }
+    let hn = read_uint(t, 11)
+    if hn.v < 0 or hn.n != 2 {
+        return Err("time: hora inválida")
+    }
+    let hh = hn.v
+    if not byte_is(t, 13, 58) {
+        return Err("time: se esperaba ':'")
+    }
+    let inn = read_uint(t, 14)
+    if inn.v < 0 or inn.n != 2 {
+        return Err("time: minuto inválido")
+    }
+    let mi = inn.v
+    if not byte_is(t, 16, 58) {
+        return Err("time: se esperaba ':'")
+    }
+    let sn = read_uint(t, 17)
+    if sn.v < 0 or sn.n != 2 {
+        return Err("time: segundo inválido")
+    }
+    let ss = sn.v
+    var pos = 19
+    var msec = 0
+    if byte_is(t, pos, 46) {
+        pos = pos + 1
+        let fn2 = read_uint(t, pos)
+        if fn2.v < 0 or fn2.n != 3 {
+            return Err("time: milisegundos inválidos")
+        }
+        msec = fn2.v
+        pos = pos + 3
+    }
+    if pos < len(t) {
+        if byte_is(t, pos, 90) {
+            pos = pos + 1
+        } else {
+            return Err("time: se esperaba 'Z'")
+        }
+    }
+    if pos != len(t) {
+        return Err("time: sobran caracteres")
+    }
+    if m < 1 or m > 12 {
+        return Err("time: mes fuera de rango")
+    }
+    if dd < 1 or dd > days_in_month(y, m) {
+        return Err("time: día fuera de rango")
+    }
+    if hh > 23 {
+        return Err("time: hora fuera de rango")
+    }
+    if mi > 59 {
+        return Err("time: minuto fuera de rango")
+    }
+    if ss > 59 {
+        return Err("time: segundo fuera de rango")
+    }
+    return Ok(DateTime { year: y, month: m, day: dd, hour: hh, minute: mi, second: ss, ms: msec })
+}
+
+// El byte en i si es un dígito, o -1.
+pure fn byte_digit(s: Text, i: Int) -> Int {
+    match byte_at(s, i) {
+        Some(b) => {
+            if is_digit(b) {
+                return b
+            }
+            return -1
+        }
+        None => {
+            return -1
+        }
+    }
+}

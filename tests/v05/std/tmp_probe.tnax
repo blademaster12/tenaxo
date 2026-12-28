@@ -1,5 +1,0 @@
-import "std/path.tnax"
-
-test fn probe() {
-    assert_eq(path.join_path("a", "b"), "a/b")
-}
