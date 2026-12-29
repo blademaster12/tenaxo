@@ -1,6 +1,0 @@
-// Módulo auxiliar 10 de la cadena que dispara K029 (profundidad > 32).
-import "K012_modulo_11.tnax"
-
-pub fn f10() -> Int {
-    return 10
-}

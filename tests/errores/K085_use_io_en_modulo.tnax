@@ -1,5 +1,5 @@
 // K085: `use io` solo puede declararse en el módulo principal.
-import "K012_modulo_use_io.tnax"
+import "modulos/use_io.tnax"
 
 fn main() {
     print(1)

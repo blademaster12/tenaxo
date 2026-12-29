@@ -1,0 +1,6 @@
+// Módulo auxiliar (no es un caso de error) 7 de la cadena que dispara K029 (profundidad > 32).
+import "modulos/m08.tnax"
+
+pub fn f07() -> Int {
+    return 7
+}

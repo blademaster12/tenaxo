@@ -1,0 +1,6 @@
+// Módulo auxiliar (no es un caso de error) 21 de la cadena que dispara K029 (profundidad > 32).
+import "modulos/m22.tnax"
+
+pub fn f21() -> Int {
+    return 21
+}
