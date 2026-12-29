@@ -37,6 +37,8 @@ python3 ejemplos/backtest/check.py
 `check.py` imprime la salida del programa y despues `backtest: igual`, con
 codigo de salida 0.
 
+Sin `--allow write` el programa no puede escribir nada (ni siquiera el error): sale con codigo 1 en silencio.
+
 ## Los datos
 
 Cada fila es un pago de funding cada 8 horas, para un par (simbolo, exchange):
