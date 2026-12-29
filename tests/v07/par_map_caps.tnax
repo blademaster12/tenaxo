@@ -54,14 +54,22 @@ fn main() {
     }
     let g = pure fn(w: Text) -> Int {
         match get(mm, "k" + w[1..len(w)]) {
-            Some(v) => { return v + len(w) }
-            None => { return -1 }
+            Some(v) => {
+                return v + len(w)
+            }
+            None => {
+                return -1
+            }
         }
     }
     let c = par_map(ws, pure fn(w: Text) -> Int {
         match get(mm, "k" + w[1..len(w)]) {
-            Some(v) => { return v + len(w) }
-            None => { return -1 }
+            Some(v) => {
+                return v + len(w)
+            }
+            None => {
+                return -1
+            }
         }
     })
     let d = map(ws, g)
@@ -72,5 +80,13 @@ fn main() {
         }
     }
     let ls = par_map([[1, 2], [3], []], pure fn(l: List[Int]) -> Int { return suma(push(l, 10)) })
-    print(ok, ok2, fold(a, 0, fn(s: Int, x: Int) -> Int { return s + x }), fold(c, 0, fn(s: Int, x: Int) -> Int { return s + x }), ls, len(t), len(base))
+    print(
+        ok,
+        ok2,
+        fold(a, 0, fn(s: Int, x: Int) -> Int { return s + x }),
+        fold(c, 0, fn(s: Int, x: Int) -> Int { return s + x }),
+        ls,
+        len(t),
+        len(base),
+    )
 }
