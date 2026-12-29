@@ -3,7 +3,7 @@
 //   match stats.mean([1.0, 2.0, 3.0]) { Some(v) => { print(v) } None => { print("no") } }
 //   match stats.percentile([1.0, 2.0, 3.0, 4.0], 25) { Some(v) => { print(v) } None => { print("no") } }
 // Decisiones y límites:
-// - Todas las funciones work sobre una `List[Dec]` y devuelven `Maybe[Dec]`: `None` si la lista
+// - Todas las funciones trabajan sobre una `List[Dec]` y devuelven `Maybe[Dec]`: `None` si la lista
 //   está vacía (no hay ningún valor que resumir).
 // - `Dec` es un decimal EXACTO de 12 decimales (punto fijo). Las sumas son exactas; las divisiones
 //   se truncan al 12.º decimal, como en el resto de Tenaxo. Por eso `mean` y `variance` devuelven
