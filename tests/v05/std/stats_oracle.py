@@ -42,6 +42,9 @@ UNIT = Decimal(10) ** -12          # 12 decimales exactos (1e-12)
 DEC_MAX = Decimal(2 ** 127 - 1) / Decimal(10 ** 12)
 # límite documentado de la raíz cuadrada exacta del módulo
 SQRT_LIM = Decimal(100000000000)
+# mayor valor x tal que x*x no desborda el producto escalado del runtime (verificado
+# contra el compilador: este funciona y el siguiente representable ya desborda)
+CUADRADO_MAX = Decimal("13043817825332.782212349571")
 
 
 # ---------- formato de Dec como lo imprime Tenaxo ----------
@@ -71,13 +74,41 @@ def dec12(d):
 
 # ---------- lo que Python espera ----------
 
+def suma_desborda(a, b):
+    """¿Desbordaría `a + b` el rango de Dec? (la misma regla que en std/stats.tnax)"""
+    if a >= 0 and b >= 0:
+        return a > DEC_MAX - b
+    if a <= 0 and b <= 0:
+        return -a > DEC_MAX + b
+    return False
+
+
+def resta_desborda(a, b):
+    """¿Desbordaría `a - b` el rango de Dec? (la misma regla que en std/stats.tnax)"""
+    if a >= 0 and b <= 0:
+        return a > DEC_MAX + b
+    if a <= 0 and b >= 0:
+        return -a > DEC_MAX - b
+    return False
+
+
+def producto_desborda(a, b):
+    """¿Desbordaría `a * b`? El runtime usa productos intermedios de 128 bits: con los
+    dos operandos por debajo de CUADRADO_MAX el producto cabe siempre."""
+    if a == 0 or b == 0:
+        return False
+    if abs(a) > CUADRADO_MAX or abs(b) > CUADRADO_MAX:
+        return True
+    return False
+
+
 def py_sum(xs):
     """La suma truncada al 12.º decimal; None si se sale del rango de Dec."""
     acc = Decimal(0)
     for x in xs:
-        acc = dec12(acc + x)
-        if abs(acc) > DEC_MAX:
+        if suma_desborda(acc, x):
             return None
+        acc = acc + x
     return acc
 
 
@@ -90,14 +121,44 @@ def py_mean(xs):
     return "Some:" + fmt_dec(dec12(s / Decimal(len(xs))))
 
 
+def impar_en_10e12(d):
+    """¿La última cifra decimal de d (en unidades de 10^-12) es impar?"""
+    d = abs(d)
+    s = format(d, "f")
+    if "." not in s:
+        return False
+    frac = s.split(".")[1]
+    if frac == "":
+        return False
+    return frac[-1] in "13579"
+
+
 def py_median(xs):
+    """La mediana: con un número par de elementos, la media de los dos centrales.
+
+    Si la suma de los dos centrales cabe, se usa `(a+b)/2` (exacto). Si no cabe, se usa la
+    vía `a/2 + b/2` con la corrección del dígito de pérdida: cada mitad pierde medio ulp
+    cuando su última cifra decimal (en unidades de 10^-12) es impar, así que el resultado
+    truncado de `(a+b)/2` es `a/2 + b/2` más 1 ulp si AMBAS mitades pierden medio ulp.
+    """
     if not xs:
         return "None"
     ys = sorted(xs)
     n = len(ys)
     if n % 2 == 1:
         return "Some:" + fmt_dec(ys[n // 2])
-    return "Some:" + fmt_dec(dec12((ys[n // 2 - 1] + ys[n // 2]) / Decimal(2)))
+    a = ys[n // 2 - 1]
+    b = ys[n // 2]
+    if not suma_desborda(a, b):
+        return "Some:" + fmt_dec(dec12((a + b) / Decimal(2)))
+    ma = dec12(a / Decimal(2))
+    mb = dec12(b / Decimal(2))
+    if suma_desborda(ma, mb):
+        return "None"
+    r = ma + mb
+    if impar_en_10e12(a) and impar_en_10e12(b):
+        r = r + (Decimal(1).scaleb(-12) if a >= 0 else -Decimal(1).scaleb(-12))
+    return "Some:" + fmt_dec(r)
 
 
 def py_min(xs):
@@ -113,16 +174,28 @@ def py_max(xs):
 
 
 def py_variance(xs):
-    """La varianza POBLACIONAL (divide entre n), con el truncamiento de cada operación."""
+    """La varianza POBLACIONAL (divide entre n), con el truncamiento de cada operación.
+
+    Antes de cada operación se comprueba que no desborda el rango de `Dec` ni el producto
+    escalado del runtime; si lo hace, la varianza es `None` (el módulo nunca aborta).
+    """
     if not xs:
         return "None"
-    m = dec12(py_sum(xs) / Decimal(len(xs)))
+    s = py_sum(xs)
+    if s is None:
+        return "None"
+    m = dec12(s / Decimal(len(xs)))
     acc = Decimal(0)
     for x in xs:
-        dif = x - m
-        acc = dec12(acc + dec12(dif * dif))
-        if abs(acc) > DEC_MAX:
+        if resta_desborda(x, m):
             return "None"
+        dif = x - m
+        if producto_desborda(dif, dif):
+            return "None"
+        sq = dec12(dif * dif)
+        if suma_desborda(acc, sq):
+            return "None"
+        acc = acc + sq
     return "Some:" + fmt_dec(dec12(acc / Decimal(len(xs))))
 
 
@@ -161,7 +234,15 @@ def py_percentile(xs, p):
     frac = dec12(h - Decimal(hi))
     inferior = ys[hi]
     superior = ys[hi + 1]
-    return "Some:" + fmt_dec(dec12(inferior + dec12((superior - inferior) * frac)))
+    if resta_desborda(superior, inferior):
+        return "None"
+    dif = superior - inferior
+    if producto_desborda(dif, frac):
+        return "None"
+    parte = dec12(dif * frac)
+    if suma_desborda(inferior, parte):
+        return "None"
+    return "Some:" + fmt_dec(inferior + parte)
 
 
 # ---------- generación de casos ----------
@@ -270,6 +351,33 @@ def main():
     casos.append({"xs": [Decimal("2.5"), Decimal("2.5"), Decimal("2.5")], "p": 50})
     casos.append({"xs": [Decimal("0.1"), Decimal("0.2"), Decimal("0.3")], "p": 50})
     casos.append({"xs": [Decimal("1000000"), Decimal("0"), Decimal("-1000000")], "p": 50})
+    # ---- bordes de desbordamiento (nunca deben abortar el programa) ----
+    DMAX = Decimal("170141183460469231731687303.715884105727")
+    # la varianza: desviaciones cuyo cuadrado o cuya suma desbordan
+    casos.append({"xs": [Decimal("100000000000000"), Decimal("-100000000000000")], "p": 50})
+    casos.append({"xs": [Decimal("13043817825332.782212349571"),
+                         Decimal("-13043817825332.782212349571")], "p": 50})
+    casos.append({"xs": [Decimal("13043817825332.782212349572"),
+                         Decimal("-13043817825332.782212349572")], "p": 50})
+    casos.append({"xs": [Decimal("9223372036854.775807999999"),
+                         Decimal("-9223372036854.775807999999")], "p": 50})
+    casos.append({"xs": [Decimal("9223372036854.775808"),
+                         Decimal("-9223372036854.775808")], "p": 50})
+    casos.append({"xs": [Decimal("13043817825332.782212349571")], "p": 50})
+    # la suma de la lista desborda el rango de Dec
+    casos.append({"xs": [DMAX, Decimal("1")], "p": 50})
+    casos.append({"xs": [DMAX, Decimal("-1")], "p": 50})
+    # la mediana: (a+b)/2 desbordaría
+    casos.append({"xs": [DMAX, DMAX], "p": 50})
+    casos.append({"xs": [DMAX - Decimal("0.000000000001"), DMAX - Decimal("0.000000000001")], "p": 50})
+    casos.append({"xs": [-DMAX + Decimal("0.000000000001"), -DMAX + Decimal("0.000000000001")], "p": 50})
+    casos.append({"xs": [DMAX, Decimal("-1")], "p": 50})
+    # el percentil: superior - inferior desborda
+    casos.append({"xs": [-DMAX, DMAX], "p": 50})
+    casos.append({"xs": [-DMAX, DMAX], "p": 25})
+    casos.append({"xs": [-DMAX, DMAX], "p": 75})
+    casos.append({"xs": [DMAX, DMAX], "p": 50})
+    casos.append({"xs": [DMAX, Decimal("-1")], "p": 50})
 
     os.makedirs(TMPROOT, exist_ok=True)
     tmpdir = tempfile.mkdtemp(prefix="stats-oracle-", dir=TMPROOT)

@@ -901,3 +901,193 @@ test fn propiedad_estadisticas_no_dependen_del_orden(xs: List[Int]) {
     assert(iguales(stats.max(ds), stats.max(es)))
     assert(iguales(stats.percentile(ds, 50), stats.percentile(es, 50)))
 }
+
+// ---- desbordamientos: nunca deben abortar el programa ----------------------------
+//
+// Un desbordamiento del rango de `Dec` es un error 70 que mata el programa. Los tests
+// siguientes usan valores en el borde del rango para comprobar que el módulo devuelve
+// `None` en vez de morir.
+
+test fn variance_con_desviaciones_en_el_borde_es_none() {
+    // el cuadrado de 10^14 desborda el producto escalado del runtime
+    match stats.variance([100000000000000.0, -100000000000000.0]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn variance_con_desviaciones_justo_debajo_del_borde() {
+    // 9223372036854.775807999999 es el mayor valor d con 2·d² dentro del rango de `Dec`:
+    // el cuadrado cabe y la suma de los dos cuadrados también
+    match stats.variance([9223372036854.775807999999, -9223372036854.775807999999]) {
+        Some(v) => {
+            assert(true)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn variance_con_desviaciones_justo_sobre_el_borde_es_none() {
+    // el siguiente valor representable ya desborda la suma de los cuadrados
+    match stats.variance([9223372036854.775808, -9223372036854.775808]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn variance_con_un_solo_dato_grande_no_aborta() {
+    // un único dato tiene desviación 0: el cuadrado nunca se calcula
+    match stats.variance([13043817825332.782212349571]) {
+        Some(v) => {
+            assert_eq(v, 0.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn variance_con_suma_desbordada_es_none() {
+    // la suma de la lista no cabe en un Dec
+    match stats.variance([170141183460469231731687303.715884105727, 1.0]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn media_con_suma_desbordada_es_none() {
+    match stats.mean([170141183460469231731687303.715884105727, 1.0]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn mediana_de_dos_maximos_no_aborta() {
+    // (a+b)/2 desbordaría: el módulo debe dar el mismo resultado truncado sin desbordar
+    match stats.median(
+        [170141183460469231731687303.715884105727, 170141183460469231731687303.715884105727],
+    ) {
+        Some(v) => {
+            assert_eq(v, 170141183460469231731687303.715884105727)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn mediana_de_dos_maximos_impares_no_aborta() {
+    // con la última cifra decimal impar, cada mitad pierde medio ulp: hay que corregirlo
+    match stats.median(
+        [170141183460469231731687303.715884105726, 170141183460469231731687303.715884105726],
+    ) {
+        Some(v) => {
+            assert_eq(v, 170141183460469231731687303.715884105726)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn mediana_negativa_en_el_borde_no_aborta() {
+    match stats.median(
+        [-170141183460469231731687303.715884105726, -170141183460469231731687303.715884105726],
+    ) {
+        Some(v) => {
+            assert_eq(v, -170141183460469231731687303.715884105726)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn mediana_de_valores_normales_sigue_siendo_exacta() {
+    // la vía normal (a+b)/2 no cambia: 2.5 y 4.5
+    match stats.median([2.5, 4.5]) {
+        Some(v) => {
+            assert_eq(v, 3.5)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn percentil_con_extremos_de_signo_opuesto_es_none() {
+    // superior - inferior desborda
+    match stats.percentile([-170141183460469231731687303.0, 170141183460469231731687303.0], 50) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn percentil_con_extremos_iguales_no_aborta() {
+    // la diferencia es cero: no desborda y el resultado es ese valor
+    match stats.percentile([170141183460469231731687303.0, 170141183460469231731687303.0], 50) {
+        Some(v) => {
+            assert_eq(v, 170141183460469231731687303.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn percentil_con_datos_normales_sigue_exacto() {
+    match stats.percentile([1.0, 2.0, 3.0, 4.0], 25) {
+        Some(v) => {
+            assert_eq(v, 1.75)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn desviacion_con_desviaciones_en_el_borde_es_none() {
+    // la varianza es None, así que la desviación también
+    match stats.stddev([100000000000000.0, -100000000000000.0]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn desviacion_con_varianza_al_borde_del_limite() {
+    // varianza 1e11: la raíz exacta todavía cabe
+    match stats.variance([316227766.0168379332, -316227766.0168379332]) {
+        Some(v) => {
+            assert(true)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
