@@ -1,0 +1,4 @@
+// K012: falta la función de entrada main().
+fn otra() {
+    print(1)
+}

@@ -4,12 +4,15 @@
     python3 tools/i18n/check.py          # exit 1 and list the Spanish texts without translation
 
 A message is a string passed to TenaxoError/err/report_fault (with its f-string holes as {0}, {1}...) or a string printed
-with print(..., file=sys.stderr). Translations live in src/i18n_en.json ("m": compiler messages, "c": C runtime literals): add the missing ones there.
+with print(..., file=sys.stderr). The C runtime literals (src/40_c_runtime.py, src/50_textlib.py) are checked too: the ones
+that are a Spanish message need a translation in the "c" table of src/i18n_en.json (tr_c swaps the whole literal).
+Translations live in src/i18n_en.json ("m": compiler messages, "c": C runtime literals): add the missing ones there.
 """
 import ast, glob, json, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SP = re.compile(r"[áéíóúñ¿¡]|\b(de|la|el|en|que|no|se|una|un|los|las|con|por|para|es|del|usa|esperaba|tipo|función|variable|línea|texto|lista)\b")
+C_SOURCES = ("src/40_c_runtime.py", "src/50_textlib.py")
 
 
 def tmpl(node):
@@ -60,8 +63,38 @@ def messages():
     return out
 
 
+def c_code(path):
+    """El C de un archivo del runtime: las cadenas de Python que lo contienen, sin comentarios C."""
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    chunks = [n.value for n in ast.walk(tree)
+              if isinstance(n, ast.Constant) and isinstance(n.value, str)
+              and ("static " in n.value or "#include" in n.value or "k_panic" in n.value)]
+    text = "\n".join(chunks)
+    return re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+
+
+def c_literals():
+    """Los literales C con texto en español del runtime: clave (forma del fuente, con \\n) -> archivo."""
+    out = {}
+    for rel in C_SOURCES:
+        path = os.path.join(ROOT, rel)
+        if not os.path.exists(path):
+            continue
+        for m in re.finditer(r'"((?:[^"\\\n]|\\.)*)"', c_code(path)):
+            lit = m.group(1)
+            if not SP.search(lit):
+                continue
+            # la tabla "c" guarda el literal tal cual aparece en el fuente (\\n, no un salto de línea)
+            out.setdefault(lit.replace("\n", "\\n"), []).append(rel)
+    return out
+
+
 def table():
     return json.load(open(os.path.join(ROOT, "src", "i18n_en.json"), encoding="utf-8"))["m"]
+
+
+def table_c():
+    return json.load(open(os.path.join(ROOT, "src", "i18n_en.json"), encoding="utf-8"))["c"]
 
 
 def main():
@@ -69,8 +102,14 @@ def main():
     miss = {k: v for k, v in messages().items() if k not in tab}
     for k, where in sorted(miss.items(), key=lambda x: x[1]):
         print(f"{where}: sin traducción: {k!r}")
-    print(f"i18n: {len(miss)} mensajes sin traducción")
-    return 1 if miss else 0
+    n_m = len(miss)
+    tabc = table_c()
+    missc = {k: v for k, v in c_literals().items() if k not in tabc}
+    for k, where in sorted(missc.items(), key=lambda x: x[1][0]):
+        print(f"{where[0]}: literal C sin traducción: {k!r}")
+    n_c = len(missc)
+    print(f"i18n: {n_m + n_c} mensajes sin traducción ({n_m} del compilador, {n_c} del runtime en C)")
+    return 1 if (n_m or n_c) else 0
 
 
 if __name__ == "__main__":

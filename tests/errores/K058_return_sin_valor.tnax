@@ -1,0 +1,7 @@
+// K058: la función declara un tipo de retorno pero devuelve sin valor.
+fn f() -> Int {
+    return
+}
+fn main() {
+    print(f())
+}

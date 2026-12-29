@@ -1,0 +1,4 @@
+// K031: 'and' necesita Bool a ambos lados.
+fn main() {
+    print(1 and true)
+}

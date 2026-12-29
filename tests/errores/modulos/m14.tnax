@@ -1,0 +1,6 @@
+// Módulo auxiliar (no es un caso de error) 14 de la cadena que dispara K029 (profundidad > 32).
+import "modulos/m15.tnax"
+
+pub fn f14() -> Int {
+    return 14
+}

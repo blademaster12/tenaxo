@@ -1,0 +1,7 @@
+// K045: la función espera 1 argumento y recibió 2.
+fn f(x: Int) -> Int {
+    return x
+}
+fn main() {
+    print(f(1, 2))
+}

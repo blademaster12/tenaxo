@@ -1,0 +1,6 @@
+// K026: la ruta del import tiene que ser relativa a la raíz del proyecto (nada de rutas absolutas).
+import "/absoluta.tnax"
+
+fn main() {
+    print(1)
+}

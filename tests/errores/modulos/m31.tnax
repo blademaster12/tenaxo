@@ -1,0 +1,6 @@
+// Módulo auxiliar (no es un caso de error) 31 de la cadena que dispara K029 (profundidad > 32).
+import "modulos/m32.tnax"
+
+pub fn f31() -> Int {
+    return 31
+}

@@ -32,4 +32,4 @@ The repository has a `.devcontainer/` folder: "Reopen in Container" gives a Linu
 ## WebAssembly
 
 `tenaxo.py build --wasm` produces a `.wasm` (WASI) that runs anywhere: node, wasmtime or the browser. That is the portable
-output today, for programs without `use io`.
+output today. Programs with `use io` work too (files, arguments, clock; not http): `node tools/run-wasm.mjs prog.wasm --allow read:DIR …` turns each `read:DIR` / `write:DIR` into a WASI preopen.

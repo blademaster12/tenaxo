@@ -1,0 +1,9 @@
+// Módulo auxiliar para K077/K078: declara un nombre público y otro privado.
+// (no es un caso: tests/errores/modulos/ no se recorre).
+pub fn publica() -> Int {
+    return 1
+}
+
+fn privada() -> Int {
+    return 2
+}
