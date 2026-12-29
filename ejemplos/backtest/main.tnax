@@ -1,24 +1,18 @@
 // main.tnax: backtester de estrategias de funding rate para perpetuos.
 //
-// El dataset (3000 pagos de funding sinteticos) viene incrustado en el modulo
-// lib/datos.tnax; se parte con el parser de CSV de la biblioteca estandar
-// (lib/csv.tnax). El programa simula tres estrategias con aritmetica exacta
-// de Dec y barre 200 combinaciones de umbral y comision en paralelo con
-// par_map.
+// Lee el histórico (3000 pagos de funding sintéticos, datos/funding.csv) con el parser de CSV de la biblioteca estándar
+// (lib/csv.tnax), simula tres estrategias con aritmética exacta de Dec y barre 200 combinaciones de umbral y comisión en
+// paralelo con par_map: la lambda pura captura la lista de filas (desde v0.7) y cada hilo solo la lee.
 //
-// Ejecutar (desde la raiz del repositorio):
+// Ejecutar (desde la raíz del repositorio):
 //
-//     TENAXO_LANG=es ./tenaxo.py run ejemplos/backtest/main.tnax
+//     ./tenaxo.py run ejemplos/backtest/main.tnax --allow write --allow read:ejemplos/backtest/datos
 //
-// No hace falta ningun `--allow`: el programa no usa `use io`, asi que escribe
-// con `print` y no toca el sistema de ficheros en tiempo de ejecucion.
-//
-// El CSV del dataset tambien esta en ejemplos/backtest/datos/funding.csv (lo
-// genera gen_datos.py con la misma semilla); el programa comprueba que el
-// texto incrustado y el del disco son el mismo dataset.
+// `--allow write` es la salida estándar; `read:DIR` deja leer solo esa carpeta.
+
+use io
 
 import "lib/csv.tnax"
-import "lib/datos.tnax"
 
 // ---------------------------------------------------------------- constantes
 //
@@ -258,22 +252,39 @@ pure fn simbolo_de(s: Text) -> Int {
 
 // ------------------------------------------------------------------- salida
 
-fn main() {
-    // ---- leer el CSV incrustado -------------------------------------------
-    match lee_filas(datos.texto()) {
-        Ok(filas) => {
-            print("datos: \(len(filas)) filas")
-            print("datos: coinciden con el snapshot lib/datos.tnax")
-            proceso(filas)
+fn di(ctx: Ctx, t: Text) {
+    match write_line(ctx, t) {
+        Ok(_) => {
+        }
+        Err(_) => {
+        }
+    }
+}
+
+fn main(ctx: Ctx) -> Int {
+    match read_file(ctx, "funding.csv") {
+        Ok(texto) => {
+            match lee_filas(texto) {
+                Ok(filas) => {
+                    di(ctx, "datos: \(len(filas)) filas")
+                    proceso(ctx, filas)
+                    return 0
+                }
+                Err(e) => {
+                    di(ctx, "error: CSV inválido: \(e)")
+                    return 1
+                }
+            }
         }
         Err(e) => {
-            print("error: CSV invalido: \(e)")
+            di(ctx, "error: no se puede leer datos/funding.csv: \(e)")
+            return 1
         }
     }
 }
 
 // El trabajo de verdad, con las filas ya leidas.
-fn proceso(filas: List[Fila]) {
+fn proceso(ctx: Ctx, filas: List[Fila]) {
     // ---- la barrida paralela ----------------------------------------------
     var indices: List[Int] = []
     for i in 0..200 {
@@ -294,7 +305,7 @@ fn proceso(filas: List[Fila]) {
             iguales = false
         }
     }
-    print("par_map == map: \(iguales)")
+    di(ctx, "par_map == map: \(iguales)")
 
     // Ordenar por el PnL, de mayor a menor. sort_by es estable, y el
     // comparador es estricto, asi que los empates conservan el orden del
@@ -319,20 +330,20 @@ fn proceso(filas: List[Fila]) {
     let res_c = estrategia_c(filas, mejor.fee)
 
     // ---- la tabla de las 5 mejores -----------------------------------------
-    print("")
-    print("top 5 combinaciones (estrategia B)")
-    print("  #  umbral      fee        pnl            max_dd        trades")
+    di(ctx, "")
+    di(ctx, "top 5 combinaciones (estrategia B)")
+    di(ctx, "  #  umbral      fee        pnl            max_dd        trades")
     var r = 0
     while r < 5 {
         let c = ordenados[r]
         let detalle = estrategia_b(filas, c.umbral, c.fee)
-        print("  \(r + 1)  \(fmt_dec(c.umbral, 8))  \(fmt_dec(c.fee, 8))  \(fmt_dec(detalle.pnl, 10))  \(fmt_dec(detalle.max_dd, 10))  \(detalle.trades)")
+        di(ctx, "  \(r + 1)  \(fmt_dec(c.umbral, 8))  \(fmt_dec(c.fee, 8))  \(fmt_dec(detalle.pnl, 10))  \(fmt_dec(detalle.max_dd, 10))  \(detalle.trades)")
         r = r + 1
     }
 
     // ---- los totales --------------------------------------------------------
-    print("")
-    print("mejor: umbral=\(fmt_dec(mejor.umbral, 8)) fee=\(fmt_dec(mejor.fee, 8))")
-    print("estrategia_a: pnl=\(fmt_dec(res_a.pnl, 10)) max_dd=\(fmt_dec(res_a.max_dd, 10)) trades=\(res_a.trades)")
-    print("estrategia_c: pnl=\(fmt_dec(res_c.pnl, 10)) max_dd=\(fmt_dec(res_c.max_dd, 10)) trades=\(res_c.trades)")
+    di(ctx, "")
+    di(ctx, "mejor: umbral=\(fmt_dec(mejor.umbral, 8)) fee=\(fmt_dec(mejor.fee, 8))")
+    di(ctx, "estrategia_a: pnl=\(fmt_dec(res_a.pnl, 10)) max_dd=\(fmt_dec(res_a.max_dd, 10)) trades=\(res_a.trades)")
+    di(ctx, "estrategia_c: pnl=\(fmt_dec(res_c.pnl, 10)) max_dd=\(fmt_dec(res_c.max_dd, 10)) trades=\(res_c.trades)")
 }

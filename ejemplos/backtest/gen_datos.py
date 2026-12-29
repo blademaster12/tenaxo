@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Genera los datos del backtester de forma determinista.
 
-Produce dos ficheros a partir de la MISMA semilla:
-
-  ejemplos/backtest/datos/funding.csv   el CSV con el dataset
-  ejemplos/backtest/lib/datos.tnax       un modulo de Tenaxo con el mismo CSV dentro
+Produce ejemplos/backtest/datos/funding.csv a partir de una semilla fija.
 
 Los datos son SINTETICOS: no provienen de ningun exchange real. La semilla es fija,
 asi que volver a ejecutar este script produce siempre los mismos ficheros.
@@ -18,18 +15,6 @@ Formato del CSV (RFC 4180, coma como separador, finales de linea CRLF):
 - rate_8h : tasa de funding de 8 h con signo (8 decimales). Positiva = el que
             tiene el perp largo paga; negativa = paga el que esta en corto.
 - price   : precio del perp en ese instante (2 decimales).
-
-Por que hay dos ficheros:
-
-- El CSV es la fuente de verdad: se lee, se documenta y se puede abrir con
-  cualquier herramienta.
-- El modulo de Tenaxo lleva el mismo CSV incrustado como texto, para que
-  `main.tnax` pueda trabajar sin `use io` (y por tanto sin capacidades de
-  escritura: `print` es suficiente para la salida). Es el camino que sigue
-  `ejemplos/funding.tnax`, que tambien lleva su CSV incrustado.
-
-Los dos se generan con la misma semilla y el programa comprueba en tiempo de
-ejecucion que el CSV incrustado tiene las mismas filas que el CSV del disco.
 
 Uso:
     python3 ejemplos/backtest/gen_datos.py
@@ -61,7 +46,6 @@ HEADER = "time_ms,exchange,symbol,rate_8h,price"
 # Numero de lineas del CSV por trozo del literal de texto del modulo.
 # Cada trozo va en su propia linea del fuente, para no hacer una linea de
 # 130 kB.
-FILAS_POR_TROZO = 50
 
 
 def q8(value):
@@ -151,91 +135,15 @@ def escribe_csv(rows, out_path):
         fh.write(csv_text(rows))
 
 
-def escapa(text):
-    """Escapa un texto para que quepa en un literal de una linea de Tenaxo."""
-    out = []
-    for ch in text:
-        if ch == "\\":
-            out.append("\\\\")
-        elif ch == '"':
-            out.append('\\"')
-        elif ch == "\r":
-            out.append("\\r")
-        elif ch == "\n":
-            out.append("\\n")
-        elif ch == "\t":
-            out.append("\\t")
-        else:
-            out.append(ch)
-    return "".join(out)
-
-
-def escribe_modulo(rows, out_path):
-    """Escribe lib/datos.tnax: el CSV incrustado como texto.
-
-    El texto va partido en trozos, cada uno en su linea del fuente, y `texto()`
-    los concatena. El parser de CSV de la biblioteca estandar (`std/csv.tnax`)
-    entiende los finales de linea CRLF.
-    """
-    lineas = csv_text(rows).split("\r\n")
-    # La ultima particion es "" (el texto acaba en CRLF).
-    if lineas and lineas[-1] == "":
-        lineas.pop()
-    trozos = []
-    for i in range(0, len(lineas), FILAS_POR_TROZO):
-        trozo = "\r\n".join(lineas[i:i + FILAS_POR_TROZO]) + "\r\n"
-        trozos.append(escapa(trozo))
-
-    partes = []
-    for i, t in enumerate(trozos):
-        # El `+` va al final de la linea: Tenaxo no admite un operador al
-        # principio de la linea (K010).
-        sufijo = " +" if i + 1 < len(trozos) else ""
-        partes.append('        "%s"%s' % (t, sufijo))
-
-    # El numero de filas de datos es el numero de lineas del CSV menos la cabecera.
-    n_filas = len(lineas) - 1
-
-    texto = (
-        "// lib/datos.tnax: el dataset del backtest incrustado como texto.\n"
-        "// Generado por ejemplos/backtest/gen_datos.py -- NO editar a mano.\n"
-        "//\n"
-        "// El mismo CSV que esta en ejemplos/backtest/datos/funding.csv, con los mismos\n"
-        "// finales de linea CRLF. Va incrustado para que main.tnax no necesite `use io`:\n"
-        "// asi el programa imprime con `print` y no hace falta ningun `--allow write`.\n"
-        "//\n"
-        "// El texto va en varios trozos (uno por linea) porque un literal de un solo\n"
-        "// renglon de 130 kB no es comodo de leer ni de revisar en un diff.\n"
-        "\n"
-        "// El numero de filas de datos (sin la cabecera).\n"
-        "pub pure fn num_filas() -> Int {\n"
-        "    return %d\n"
-        "}\n"
-        "\n"
-        "// El CSV completo, con su cabecera y sus finales de linea CRLF.\n"
-        "pub pure fn texto() -> Text {\n"
-        "    return %s\n"
-        "}\n"
-    ) % (n_filas, "\n".join(partes))
-    with open(out_path, "w", encoding="utf-8", newline="") as fh:
-        fh.write(texto)
-
-
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     out_dir = os.path.join(here, "datos")
-    lib_dir = os.path.join(here, "lib")
     os.makedirs(out_dir, exist_ok=True)
-    os.makedirs(lib_dir, exist_ok=True)
 
     rows = gen_rows()
     escribe_csv(rows, os.path.join(out_dir, "funding.csv"))
-    escribe_modulo(rows, os.path.join(lib_dir, "datos.tnax"))
 
-    print("escrito %s y %s (%d filas)"
-          % (os.path.join(out_dir, "funding.csv"),
-             os.path.join(lib_dir, "datos.tnax"),
-             len(rows)))
+    print("escrito %s (%d filas)" % (os.path.join(out_dir, "funding.csv"), len(rows)))
 
 
 if __name__ == "__main__":

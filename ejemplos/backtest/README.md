@@ -16,7 +16,6 @@ programa dice exactamente los numeros que debe.
 | --- | --- |
 | `datos/funding.csv` | 3000 filas de historico sintetico (`time_ms,exchange,symbol,rate_8h,price`). Generado, no escrito a mano. |
 | `gen_datos.py` | El generador de los datos. Semilla fija: siempre produce el mismo CSV. |
-| `lib/datos.tnax` | Un modulo de Tenaxo con el mismo CSV incrustado como texto. Lo genera `gen_datos.py`. |
 | `lib/csv.tnax` | Copia de `std/csv.tnax`, el parser de CSV de la biblioteca estandar. |
 | `main.tnax` | El backtester. |
 | `ref.py` | La referencia en Python, para verificar. |
@@ -25,11 +24,11 @@ programa dice exactamente los numeros que debe.
 ## Como se ejecuta
 
 ```sh
-# 1. genera los datos (CSV + modulo con el CSV incrustado). Es determinista.
+# 1. (opcional) regenera los datos. Es determinista: sale el mismo CSV.
 python3 ejemplos/backtest/gen_datos.py
 
-# 2. el backtest. No hace falta ningun --allow.
-TENAXO_LANG=es ./tenaxo.py run ejemplos/backtest/main.tnax
+# 2. el backtest. `--allow write` es la salida estandar; `read:DIR` deja leer solo esa carpeta.
+./tenaxo.py run ejemplos/backtest/main.tnax --allow write --allow read:ejemplos/backtest/datos
 
 # 3. la verificacion: ejecuta el programa y compara con la referencia.
 python3 ejemplos/backtest/check.py
@@ -37,13 +36,6 @@ python3 ejemplos/backtest/check.py
 
 `check.py` imprime la salida del programa y despues `backtest: igual`, con
 codigo de salida 0.
-
-> **Por que no hace falta `--allow write`.** El programa **no** declara
-> `use io`: sus datos vienen incrustados en el modulo `lib/datos.tnax`, asi que
-> no toca el sistema de ficheros en tiempo de ejecucion y puede imprimir con
-> `print`. Con `use io`, `print` no existe (K087) y escribir en stdout
-> necesitaria `--allow write`. El camino incrustado es el que sigue
-> `ejemplos/funding.tnax`, que tambien lleva su CSV dentro.
 
 ## Los datos
 
@@ -66,15 +58,11 @@ Los precios siguen una caminata geometrica con la volatilidad de cada
 simbolo, y cada exchange cotiza con su propio micro-spread: ese spread entre
 exchanges es lo que da lugar al arbitrage de la estrategia C.
 
-El CSV del disco y el CSV incrustado en el modulo los escribe el mismo
-generador con la misma semilla. `check.py` comprueba que son identicos, para
-que no puedan divergir sin que se note.
-
 ## Que hace el programa
 
 ### 1. Leer el CSV
 
-`main.tnax` lee el CSV incrustado en `lib/datos.tnax` con el parser de
+`main.tnax` lee `datos/funding.csv` con `read_file` (solo puede leer esa carpeta) y lo parte con el parser de
 `std/csv.tnax` (copiado aqui como `lib/csv.tnax`, porque el ejemplo se lee
 por separado) y convierte cada fila en un `Fila { simbolo, tasa, precio }`.
 
@@ -148,10 +136,10 @@ comision de la mejor combinacion** de la barrida.
 
 ## La aritmetica `Dec` (y por que la referencia es en Python)
 
-Un `Dec` de Tenaxo es un `Int64` con **12 decimales** (escala `10^12`).
+Un `Dec` de Tenaxo es un entero de 128 bits con **12 decimales** (escala `10^12`; maximo ~1,7·10^26).
 Lo importante: **multiplicar y dividir truncan**, no redondean.
 
-- `a × b` es `|a| × |b| / 10^12`, truncado.
+- `a × b` es `a × b / 10^12`, truncado hacia cero.
 - `a / b` se trunca a 12 decimales.
 
 Python no hace eso por defecto: su contexto de `Decimal` usa 28 digitos
@@ -165,12 +153,9 @@ los numeros no coinciden, algo se ha equivocado.
 
 ## Detalles que conviene saber
 
-- **El CSV va incrustado por una razon concreta.** `main.tnax` no usa `use io`
-  (para poder imprimir con `print` sin capacidades), y un programa sin `use io`
-  no puede leer ficheros. Ademas, incrustar el CSV sigue el camino de
-  `ejemplos/funding.tnax`, que ya lo hacia. El texto va partido en trozos de
-  50 filas, cada uno en su linea del fuente, porque un literal de un solo
-  renglon de 130 kB no es comodo de leer ni de revisar en un diff.
+- **La barrida paralela captura los datos.** La lambda pura que recibe `par_map` captura `filas` (una
+  `List[Fila]`): desde v0.7 los hilos pueden leer listas, textos, Maps y structs capturados. El programa repite
+  la barrida con `map` e imprime `par_map == map: true`.
 
 - **El `price` del CSV es un decimal plano.** `parse_dec` es estricto: acepta
   como mucho 12 decimales y **no** admite notacion cientifica. Por eso el

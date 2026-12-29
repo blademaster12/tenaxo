@@ -2372,12 +2372,7 @@ class Gen:
         A = t[1]
         fa = args[1]
         fc, ft = self.ex(fa, ("Fn", (A,), None, True))
-        # Una función que no es pure no encaja con lo que par_map pide, pero el
-        # error especifico es K099 ("necesita una función pure"), no K046: se
-        # comprueba antes la forma (un solo parametro del tipo de la lista) y
-        # se deja el "no es pure" para su propio mensaje.
-        if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1
-                and (ft[2] is None or assignable(ft, ("Fn", (A,), ft[2], ft[3])))):
+        if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1 and assignable(ft, ("Fn", (A,), ft[2], True))):
             self.err("K046", f"par_map(): la función debe ser pure fn({tstr(A)}) -> Int, Dec o Bool, no {tstr(ft)}", fa["tok"])
         if not ft[3]:
             self.err("K099", "par_map() necesita una función pure (se ejecuta en varios hilos a la vez)", fa["tok"],
