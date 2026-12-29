@@ -4409,6 +4409,9 @@ def h8_fmt_fuzz(n_mut=200, seed=88):
             with open(tmp, "wb") as fh:
                 fh.write(text.encode())
             a, b = diag(f, src), diag(tmp, text.encode())
+            # (v0.7) un mensaje que nombra el archivo (K029: la cadena de importaciones) nombra la copia temporal
+            if len(b) == 3:
+                b = (b[0], b[1], b[2].replace(".fmt_fuzz_tmp.tnax", os.path.basename(f)))
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
