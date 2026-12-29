@@ -119,7 +119,7 @@ __attribute__((noreturn)) static void k_panic(int line, const char *m) {
     static int k_pan_once = 0;
     if (__atomic_exchange_n(&k_pan_once, 1, __ATOMIC_SEQ_CST)) { for (;;) pause(); }   /* otro hilo ya está informando */
 #endif
-    if (k_flush_raw() != 0) { { static const char k_m74[] = "tenaxo: error al escribir la salida\n"; k_write_all(2, k_m74, sizeof k_m74 - 1); } }
+    if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", sizeof "tenaxo: error al escribir la salida\n" - 1); }
     char b[512];
 #ifdef K_MODFILES
     int n = (line >> 24) > 0 ? snprintf(b, sizeof b, "tenaxo: error en %s, línea %d: %s\n", k_modfiles[line >> 24], line & 0xFFFFFF, m)
@@ -273,7 +273,7 @@ static void k_init(void) {
 
 /* ---------- salida ---------- */
 static void k_flush_out(void) {
-    if (k_flush_raw() != 0) { { static const char k_m74[] = "tenaxo: error al escribir la salida\n"; k_write_all(2, k_m74, sizeof k_m74 - 1); } _exit(74); }
+    if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", sizeof "tenaxo: error al escribir la salida\n" - 1); _exit(74); }
 }
 /* copia por trozos a k_obuf: nunca se escribe directamente desde un búfer que el manejador no conoce */
 static void k_write_out(const unsigned char *p, int64_t n) {
