@@ -13,6 +13,7 @@ import ast, glob, json, os, re, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SP = re.compile(r"[áéíóúñ¿¡]|\b(de|la|el|en|que|no|se|una|un|los|las|con|por|para|es|del|usa|esperaba|tipo|función|variable|línea|texto|lista)\b")
 C_SOURCES = ("src/40_c_runtime.py", "src/50_textlib.py")
+C_OK = set()        # literales C de dos o más palabras que no son mensajes en español (ninguno por ahora)
 
 
 def tmpl(node):
@@ -82,7 +83,9 @@ def c_literals():
             continue
         for m in re.finditer(r'"((?:[^"\\\n]|\\.)*)"', c_code(path)):
             lit = m.group(1)
-            if not SP.search(lit):
+            # (v0.7, árbitro r1) no basta con buscar palabras españolas frecuentes: «K092: disco lleno» o «uso: programa» no
+            # tienen ninguna. Cuenta todo literal con dos palabras seguidas; los que son texto inglés o técnico van en C_OK
+            if not (SP.search(lit) or re.search(r"[A-Za-zñáéíóú]{2,}[ :][A-Za-zñáéíóú]{2,}", lit)) or lit in C_OK:
                 continue
             # la tabla "c" guarda el literal tal cual aparece en el fuente (\\n, no un salto de línea)
             out.setdefault(lit.replace("\n", "\\n"), []).append(rel)

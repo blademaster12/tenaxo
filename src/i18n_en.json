@@ -29,6 +29,10 @@
   "K092: es una carpeta, no un archivo": "K092: it is a folder, not a file",
   "K092: no cabe en la memoria del programa": "K092: does not fit in the program memory",
   "K092: no es un archivo regular": "K092: not a regular file",
+  "\\nuso: programa [--allow read|write|stderr|args|clock|net|net:HOST|read:DIR|write:DIR]... [-- argumentos...]\\n": "\\nusage: program [--allow read|write|stderr|args|clock|net|net:HOST|read:DIR|write:DIR]... [-- arguments...]\\n",
+  "K092: disco lleno": "K092: disk full",
+  "K092: demasiados archivos abiertos": "K092: too many open files",
+  "tenaxo: fuga interna: %lld objetos vivos al terminar\\n": "tenaxo: internal leak: %lld objects alive at exit\\n",
   "K092: no se pudo crear el archivo temporal de escritura (32 nombres ocupados)": "K092: could not create the temporary file for writing (32 names taken)",
   "K092: no se puede abrir el archivo con seguridad: falta /proc (o no es procfs)": "K092: cannot open the file safely: /proc is missing (or is not procfs)",
   "K092: nombre demasiado largo": "K092: name too long",
@@ -92,6 +96,7 @@
   "índice %lld fuera de la lista (tamaño %lld); set() no añade al final, usa push()": "index %lld out of the list (size %lld); set() does not append, use push()"
  },
  "m": {
+  "tenaxo: `new` no admite opciones (solo el nombre del proyecto)": "tenaxo: `new` takes no options (only the project name)",
   "          (salida truncada en ": "          (output truncated at ",
   "          (salida truncada en {0}: {1} bytes escritos; solo se conserva el principio y el final)": "          (output truncated at {0}: {1} bytes written; only the beginning and end are kept)",
   "          inundó la salida (más de ": "          flooded the output (more than ",

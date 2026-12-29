@@ -6860,6 +6860,11 @@ def v06_new():
     r = subprocess.run(TENAXO + ["build", "main.tnax"], capture_output=True, cwd=d2, env=env, timeout=300)
     check("v06/new/en-build", r.returncode == 0 and r.stdout == b"binary: main\n" and os.path.isfile(os.path.join(d2, "main")),
           (r.stdout + r.stderr)[-300:])
+    # (v0.7, árbitro r1) `new` no admite opciones: --json, --root o una repetida daban 0 y creaban el proyecto
+    for opts in (["--json"], ["--root", "."], ["--json", "--json"], ["--fast"]):
+        r = subprocess.run(TENAXO + ["new", "p3", *opts], capture_output=True, cwd=tmp, timeout=60)
+        check(f"v06/new/sin-opciones[{' '.join(opts)}]", r.returncode == 2 and not os.path.exists(os.path.join(tmp, "p3")), repr(r.stderr[-200:]))
+    check("v06/new/readme-ruta", "replace `tenaxo.py` with the path" in open(os.path.join(d2, "README.md"), encoding="utf-8").read())
     r = subprocess.run(TENAXO + ["new"], capture_output=True, cwd=tmp, timeout=60)
     check("v06/new/sin-nombre", r.returncode == 2, (r.stdout + r.stderr)[-200:])
 

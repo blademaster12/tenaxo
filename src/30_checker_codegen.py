@@ -2372,7 +2372,7 @@ class Gen:
         A = t[1]
         fa = args[1]
         fc, ft = self.ex(fa, ("Fn", (A,), None, True))
-        if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1 and assignable(ft, ("Fn", (A,), ft[2], True))):
+        if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1 and assignable(ft, ("Fn", (A,), ft[2], ft[3]))):
             self.err("K046", f"par_map(): la función debe ser pure fn({tstr(A)}) -> Int, Dec o Bool, no {tstr(ft)}", fa["tok"])
         if not ft[3]:
             self.err("K099", "par_map() necesita una función pure (se ejecuta en varios hilos a la vez)", fa["tok"],

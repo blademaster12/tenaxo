@@ -778,6 +778,9 @@ NEW_README = """# %(name)s
 
 Proyecto de Tenaxo: `main.tnax` (el programa), `lib.tnax` (la lógica) y `tests.tnax` (sus tests).
 
+Los comandos se escriben desde la carpeta que contiene `%(name)s/`; cambia `tenaxo.py` por la ruta donde lo tengas
+(por ejemplo `python3 ~/tenaxo/tenaxo.py`).
+
 ## Ejecutar
 
 ```sh
@@ -840,6 +843,9 @@ test fn double_twice(x: Int) {
 
 A Tenaxo project: `main.tnax` (the program), `lib.tnax` (the logic) and `tests.tnax` (its tests).
 
+Run the commands from the folder that contains `%(name)s/`; replace `tenaxo.py` with the path where you have it
+(for example `python3 ~/tenaxo/tenaxo.py`).
+
 ## Run
 
 ```sh
@@ -875,7 +881,7 @@ def run_new(name, flags, flag_list, allows, prog_args):
         print("tenaxo: --allow y los argumentos del programa no tienen efecto con `new`", file=sys.stderr)
         return 2
     if not NEW_NAME.match(name):
-        print(f"tenaxo: el nombre '{safe_path(name[:60])}' no vale: empieza por letra o '_' y sigue con letras, cifras, '_' o '-' "
+        print(f"tenaxo: el nombre '{safe_path(name[:64]) + ('…' if len(name) > 64 else '')}' no vale: empieza por letra o '_' y sigue con letras, cifras, '_' o '-' "
               "(hasta 64 caracteres)", file=sys.stderr)
         return 2
     d = name
@@ -1486,10 +1492,9 @@ def main(argv):
         if len(args) != 2:
             print("tenaxo: `new` admite un solo nombre de proyecto", file=sys.stderr)
             return 2
-        for f in flag_list:
-            if f != "--json":
-                print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
-                return 2
+        if flag_list or roots:      # (v0.7, árbitro r1) ni --json ni --root ni ninguna otra: no harían nada
+            print("tenaxo: `new` no admite opciones (solo el nombre del proyecto)", file=sys.stderr)
+            return 2
         return run_new(args[1], flags, flag_list, allows, prog_args)
     cmd, path = args[0], args[1]
     root = key = None
