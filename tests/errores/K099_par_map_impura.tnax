@@ -1,4 +1,0 @@
-// K099: par_map() necesita una función pure (se ejecuta en varios hilos a la vez).
-fn main() {
-    print(par_map(["a", "b"], fn(x: Text) -> Int { return len(x) }))
-}

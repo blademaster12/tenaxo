@@ -1,0 +1,5 @@
+// K099: par_map() necesita una lambda o el nombre de una función, no una variable de tipo función.
+fn main() {
+    let f = pure fn(x: Text) -> Int { return len(x) }
+    print(par_map(["a", "b"], f))
+}
