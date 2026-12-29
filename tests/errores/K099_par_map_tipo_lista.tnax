@@ -1,0 +1,4 @@
+// K099: par_map() reparte listas de Int, Dec o Bool; para otros tipos usa map().
+fn main() {
+    print(par_map(["a", "b"], fn(x: Text) -> Text { return x }))
+}

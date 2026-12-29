@@ -1,0 +1,6 @@
+// K077: el módulo importado no declara ese nombre.
+import "K012_modulo_auxiliar.tnax" as lib
+
+fn main() {
+    print(lib.no_existe)
+}

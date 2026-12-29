@@ -1,0 +1,7 @@
+// K060: la función declara -> Int pero devuelve un Text.
+fn f() -> Int {
+    return "hola"
+}
+fn main() {
+    print(f())
+}

@@ -1,0 +1,6 @@
+// Módulo auxiliar 27 de la cadena que dispara K029 (profundidad > 32).
+import "K012_modulo_28.tnax"
+
+pub fn f27() -> Int {
+    return 27
+}

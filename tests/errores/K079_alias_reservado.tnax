@@ -1,0 +1,6 @@
+// K079: el alias del módulo no puede ser un nombre reservado.
+import "no_existe_este_modulo.tnax" as main
+
+fn main() {
+    print(1)
+}

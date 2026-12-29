@@ -92,10 +92,6 @@ def type_measure(t, cap=MAX_TYPE_SIZE, memo=None):
     return r
 
 
-def type_depth(t):
-    return type_measure(t)[0]
-
-
 def is_num(t):
     return t in ("Int", "Dec")
 
@@ -2483,12 +2479,6 @@ static {rm} {name}({lm} xs, {fm} f) {{
         if t in PRIMS:
             return f"k_fmt_{t}({buf}, {c})"
         return f"k_fmt_{self.ctype(t)}({buf}, {c})"
-
-    def fmtv(self, t, c):
-        """Valor de text() para List/Maybe/Result/struct: formato de print entre comillas simples."""
-        self.ctype(t)  # registra el tipo y garantiza que exista k_fmtv_*
-        return f"k_fmtv_{self.ctype(t)}"
-        # se usa como: k_tostring_(k_fmtv_T)(kbuf, valor)
 
     # ----- instrucciones
     def terminates(self, stmts):

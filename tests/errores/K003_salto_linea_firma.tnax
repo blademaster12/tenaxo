@@ -1,0 +1,5 @@
+// K003: un salto de línea no se admite en la lista de parámetros (la firma va en una línea).
+fn main(a: Int,
+        b: Int) {
+    print(a + b)
+}

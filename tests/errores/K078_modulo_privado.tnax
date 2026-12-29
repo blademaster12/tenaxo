@@ -1,0 +1,6 @@
+// K078: ese nombre del módulo es privado (no es `pub`).
+import "K012_modulo_auxiliar.tnax" as lib
+
+fn main() {
+    print(lib.privada)
+}

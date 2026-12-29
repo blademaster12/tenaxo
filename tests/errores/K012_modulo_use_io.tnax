@@ -1,0 +1,7 @@
+// Módulo auxiliar para K085: usa `use io`, que solo puede declarar el módulo principal.
+// Como archivo suelto da K012 (le falta `main`); importado, dispara K085.
+use io
+
+pub fn f(ctx: Ctx) -> Int {
+    return 1
+}
