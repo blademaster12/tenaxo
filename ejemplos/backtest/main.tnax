@@ -210,12 +210,19 @@ fn lee_filas(texto: Text) -> Result[List[Fila]] {
     }
     // La primera fila es la cabecera.
     let cabeceras = filas_csv[0]
-    if cabeceras[0] != "time_ms" or cabeceras[1] != "exchange" or cabeceras[2] != "symbol" {
-        return Err("cabecera inesperada")
+    if len(cabeceras) != 5 or cabeceras[0] != "time_ms" or cabeceras[1] != "exchange" or cabeceras[2] != "symbol" or cabeceras[3] != "rate_8h" or cabeceras[4] != "price" {
+        return Err("cabecera inesperada (se esperaba time_ms,exchange,symbol,rate_8h,price)")
     }
     var filas: List[Fila] = []
     for r in 1..len(filas_csv) {
         let campos = filas_csv[r]
+        // una fila con otro número de columnas es un error del CSV, no un índice fuera de la lista (árbitro r1)
+        if len(campos) != 5 {
+            return Err("la fila \(r) tiene \(len(campos)) columnas (se esperaban 5)")
+        }
+        if campos[2] != "BTC" and campos[2] != "ETH" and campos[2] != "SOL" {
+            return Err("símbolo desconocido en la fila \(r): \(campos[2])")
+        }
         match parse_dec(campos[3]) {
             Some(tasa) => {
                 match parse_dec(campos[4]) {
@@ -254,10 +261,8 @@ pure fn simbolo_de(s: Text) -> Int {
 
 fn di(ctx: Ctx, t: Text) {
     match write_line(ctx, t) {
-        Ok(_) => {
-        }
-        Err(_) => {
-        }
+        Ok(_) => {}
+        Err(_) => {}
     }
 }
 
@@ -316,7 +321,7 @@ fn proceso(ctx: Ctx, filas: List[Fila]) {
             i: i,
             umbral: umbral_de(i),
             fee: fee_de(i),
-            pnl: par[i]
+            pnl: par[i],
         })
     }
     let ordenados = sort_by(combos, fn(a: Combo, b: Combo) -> Bool {
@@ -337,13 +342,22 @@ fn proceso(ctx: Ctx, filas: List[Fila]) {
     while r < 5 {
         let c = ordenados[r]
         let detalle = estrategia_b(filas, c.umbral, c.fee)
-        di(ctx, "  \(r + 1)  \(fmt_dec(c.umbral, 8))  \(fmt_dec(c.fee, 8))  \(fmt_dec(detalle.pnl, 10))  \(fmt_dec(detalle.max_dd, 10))  \(detalle.trades)")
+        di(
+            ctx,
+            "  \(r + 1)  \(fmt_dec(c.umbral, 8))  \(fmt_dec(c.fee, 8))  \(fmt_dec(detalle.pnl, 10))  \(fmt_dec(detalle.max_dd, 10))  \(detalle.trades)",
+        )
         r = r + 1
     }
 
     // ---- los totales --------------------------------------------------------
     di(ctx, "")
     di(ctx, "mejor: umbral=\(fmt_dec(mejor.umbral, 8)) fee=\(fmt_dec(mejor.fee, 8))")
-    di(ctx, "estrategia_a: pnl=\(fmt_dec(res_a.pnl, 10)) max_dd=\(fmt_dec(res_a.max_dd, 10)) trades=\(res_a.trades)")
-    di(ctx, "estrategia_c: pnl=\(fmt_dec(res_c.pnl, 10)) max_dd=\(fmt_dec(res_c.max_dd, 10)) trades=\(res_c.trades)")
+    di(
+        ctx,
+        "estrategia_a: pnl=\(fmt_dec(res_a.pnl, 10)) max_dd=\(fmt_dec(res_a.max_dd, 10)) trades=\(res_a.trades)",
+    )
+    di(
+        ctx,
+        "estrategia_c: pnl=\(fmt_dec(res_c.pnl, 10)) max_dd=\(fmt_dec(res_c.max_dd, 10)) trades=\(res_c.trades)",
+    )
 }
