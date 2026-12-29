@@ -6782,6 +6782,65 @@ def v07_par_map_caps():
     check("v07/par_map_caps/sin-hilos", r.returncode == 0 and b"#define K_THREADS 1" not in r.stdout)
 
 
+def v06_new():
+    """v0.6: `tenaxo new NOMBRE` crea un proyecto mínimo (main.tnax, lib.tnax, tests.tnax, README.md, .gitignore) que compila,
+    se ejecuta y pasa sus tests; el nombre tiene que ser un identificador válido y la carpeta no puede existir."""
+    tmp = tempfile.mkdtemp(prefix="tenaxo-new-")
+    r = subprocess.run(TENAXO + ["new", "proyecto"], capture_output=True, cwd=tmp, timeout=60)
+    check("v06/new/crea", r.returncode == 0 and r.stdout == b"", (r.stdout + r.stderr)[-300:])
+    d = os.path.join(tmp, "proyecto")
+    want = ("main.tnax", "lib.tnax", "tests.tnax", "README.md", ".gitignore")
+    got = tuple(sorted(os.listdir(d))) if os.path.isdir(d) else ()
+    check("v06/new/archivos", got == tuple(sorted(want)), repr(got))
+    if got != tuple(sorted(want)):
+        return
+    txt = {f: open(os.path.join(d, f), encoding="utf-8").read() for f in want}
+    check("v06/new/importa-lib", 'import "lib.tnax"' in txt["main.tnax"] and 'import "lib.tnax"' in txt["tests.tnax"], repr(txt["main.tnax"][:200]))
+    check("v06/new/pure", "pure fn doble(x: Int) -> Int" in txt["lib.tnax"], repr(txt["lib.tnax"][:200]))
+    check("v06/new/hola-mundo", "Hola, soy proyecto" in txt["lib.tnax"], repr(txt["lib.tnax"][:200]))
+    check("v06/new/dos-tests", txt["tests.tnax"].count("test fn ") == 2, repr(txt["tests.tnax"][:400]))
+    check("v06/new/test-por-propiedades", "test fn doble_es_puro(x: Int)" in txt["tests.tnax"], repr(txt["tests.tnax"][:400]))
+    check("v06/new/gitignore", "/main" in txt[".gitignore"].splitlines(), repr(txt[".gitignore"][:200]))
+    check("v06/new/readme", "tenaxo.py test proyecto/tests.tnax" in txt["README.md"], repr(txt["README.md"][:400]))
+    # el proyecto compila, se ejecuta y pasa sus tests
+    r = subprocess.run(TENAXO + ["check", os.path.join(d, "main.tnax")], capture_output=True, timeout=120)
+    check("v06/new/check-main", r.returncode == 0, (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["run", os.path.join(d, "main.tnax")], capture_output=True, timeout=300)
+    check("v06/new/run-main", r.returncode == 0 and r.stdout == b"Hola, soy proyecto\n42\n", (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["check", os.path.join(d, "tests.tnax")], capture_output=True, timeout=120)
+    check("v06/new/check-tests", r.returncode == 0, (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["test", os.path.join(d, "tests.tnax")], capture_output=True, timeout=600)
+    o = r.stdout.decode()
+    check("v06/new/test-tests", r.returncode == 0 and "2 pasados, 0 fallados" in o, o[-400:])
+    check("v06/new/propiedades", "(100 casos)" in o, o[-400:])
+    # el nombre tiene que ser un identificador de Tenaxo
+    for bad in ("1abc", "mi proyecto", "a" * 65, "con/palabra", ""):
+        r = subprocess.run(TENAXO + ["new", bad], capture_output=True, cwd=tmp, timeout=60)
+        check(f"v06/new/nombre-invalido[{bad[:12]}]", r.returncode == 2, (r.stdout + r.stderr)[-200:])
+    # la carpeta que ya existe no se toca
+    r = subprocess.run(TENAXO + ["new", "proyecto"], capture_output=True, cwd=tmp, timeout=60)
+    check("v06/new/ya-existe", r.returncode == 2 and b"ya existe" in r.stderr, repr(r.stderr[-200:]))
+    check("v06/new/no-toca", os.path.isfile(os.path.join(d, "main.tnax")) and len(os.listdir(d)) == 5, repr(sorted(os.listdir(d))))
+    # el mensaje va en inglés con --lang=en
+    env = dict(os.environ, TENAXO_LANG="en")
+    r = subprocess.run(TENAXO + ["new", "1abc"], capture_output=True, cwd=tmp, env=env, timeout=60)
+    check("v06/new/mensaje-en", r.returncode == 2 and b"is not valid" in r.stderr, repr(r.stderr[-200:]))
+    # en inglés, el proyecto también: se ejecuta, pasa sus tests y `build` deja el binario que ignora .gitignore
+    r = subprocess.run(TENAXO + ["new", "p2"], capture_output=True, cwd=tmp, env=env, timeout=60)
+    d2 = os.path.join(tmp, "p2")
+    check("v06/new/en-crea", r.returncode == 0 and "Hello, I am p2" in open(os.path.join(d2, "lib.tnax"), encoding="utf-8").read(),
+          (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["run", os.path.join(d2, "main.tnax")], capture_output=True, env=env, timeout=300)
+    check("v06/new/en-run", r.returncode == 0 and r.stdout == b"Hello, I am p2\n42\n", (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["test", os.path.join(d2, "tests.tnax")], capture_output=True, env=env, timeout=600)
+    check("v06/new/en-test", r.returncode == 0 and b"2 passed, 0 failed" in r.stdout, (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["build", "main.tnax"], capture_output=True, cwd=d2, env=env, timeout=300)
+    check("v06/new/en-build", r.returncode == 0 and r.stdout == b"binary: main\n" and os.path.isfile(os.path.join(d2, "main")),
+          (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["new"], capture_output=True, cwd=tmp, timeout=60)
+    check("v06/new/sin-nombre", r.returncode == 2, (r.stdout + r.stderr)[-200:])
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6878,6 +6937,7 @@ SUITE = [
     ("v06_sandbox", v06_sandbox),
     ("v06_wasm_io", v06_wasm_io),
     ("v07_par_map_caps", v07_par_map_caps),
+    ("v06_new", v06_new),
 ]
 
 

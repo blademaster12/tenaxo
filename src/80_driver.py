@@ -741,6 +741,173 @@ def open_regular(dfd, base, nofollow):
         os.close(fd)
 
 
+# (v0.6) `tenaxo new NOMBRE`: un proyecto mínimo que compila y pasa sus tests.
+NEW_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")
+NEW_MAIN = """// %(name)s: programa mínimo de Tenaxo
+import "lib.tnax" as lib
+
+fn main() {
+    print(lib.saludo())
+    print(lib.doble(21))
+}
+"""
+NEW_LIB = """// %(name)s: la lógica del programa (puede importarse desde main.tnax y desde tests.tnax)
+
+pub pure fn doble(x: Int) -> Int {
+    return x * 2
+}
+
+pub fn saludo() -> Text {
+    return "Hola, soy %(name)s"
+}
+"""
+NEW_TESTS = """// Tests de %(name)s
+import "lib.tnax" as lib
+
+test fn saludo() {
+    assert_eq(lib.saludo(), "Hola, soy %(name)s")
+}
+
+test fn doble_es_puro(x: Int) {
+    if x > -1000000 and x < 1000000 {
+        assert_eq(lib.doble(lib.doble(x)), 4 * x)
+    }
+}
+"""
+NEW_README = """# %(name)s
+
+Proyecto de Tenaxo: `main.tnax` (el programa), `lib.tnax` (la lógica) y `tests.tnax` (sus tests).
+
+## Ejecutar
+
+```sh
+tenaxo.py run %(name)s/main.tnax
+```
+
+## Comprobar
+
+```sh
+tenaxo.py check %(name)s/main.tnax
+tenaxo.py check %(name)s/tests.tnax
+```
+
+## Probar
+
+```sh
+tenaxo.py test %(name)s/tests.tnax
+```
+
+El segundo test es un test por propiedades: `tenaxo test` genera los valores de `x`
+y reduce el fallo al caso más pequeño.
+"""
+NEW_GITIGNORE = """# binario de `tenaxo build main.tnax`
+/main
+"""
+# (en inglés si los mensajes van en inglés)
+NEW_EN = {
+    "main.tnax": """// %(name)s: a minimal Tenaxo program
+import "lib.tnax" as lib
+
+fn main() {
+    print(lib.greeting())
+    print(lib.double(21))
+}
+""",
+    "lib.tnax": """// %(name)s: the program logic (importable from main.tnax and from tests.tnax)
+
+pub pure fn double(x: Int) -> Int {
+    return x * 2
+}
+
+pub fn greeting() -> Text {
+    return "Hello, I am %(name)s"
+}
+""",
+    "tests.tnax": """// Tests of %(name)s
+import "lib.tnax" as lib
+
+test fn greeting() {
+    assert_eq(lib.greeting(), "Hello, I am %(name)s")
+}
+
+test fn double_twice(x: Int) {
+    if x > -1000000 and x < 1000000 {
+        assert_eq(lib.double(lib.double(x)), 4 * x)
+    }
+}
+""",
+    "README.md": """# %(name)s
+
+A Tenaxo project: `main.tnax` (the program), `lib.tnax` (the logic) and `tests.tnax` (its tests).
+
+## Run
+
+```sh
+tenaxo.py run %(name)s/main.tnax
+```
+
+## Check
+
+```sh
+tenaxo.py check %(name)s/main.tnax
+tenaxo.py check %(name)s/tests.tnax
+```
+
+## Test
+
+```sh
+tenaxo.py test %(name)s/tests.tnax
+```
+
+The second test is a property test: `tenaxo test` generates the values of `x`
+and shrinks a failure to the smallest case.
+""",
+    ".gitignore": """# binary of `tenaxo build main.tnax`
+/main
+""",
+}
+
+
+def run_new(name, flags, flag_list, allows, prog_args):
+    """tenaxo new NOMBRE: crea la carpeta NOMBRE con main.tnax, lib.tnax, tests.tnax, README.md y .gitignore. El nombre tiene que ser un
+    identificador de Tenaxo ([A-Za-z_][A-Za-z0-9_-]{0,63}); si la carpeta ya existe, error de uso (2)."""
+    if allows or prog_args is not None:
+        print("tenaxo: --allow y los argumentos del programa no tienen efecto con `new`", file=sys.stderr)
+        return 2
+    if not NEW_NAME.match(name):
+        print(f"tenaxo: el nombre '{safe_path(name[:60])}' no vale: empieza por letra o '_' y sigue con letras, cifras, '_' o '-' "
+              "(hasta 64 caracteres)", file=sys.stderr)
+        return 2
+    d = name
+    if os.path.exists(d) or os.path.islink(d):
+        print(f"tenaxo: ya existe {safe_path(d)}: no se crea nada (usa otra carpeta o borra la anterior)", file=sys.stderr)
+        return 2
+    import shutil
+    files = [("main.tnax", NEW_MAIN), ("lib.tnax", NEW_LIB), ("tests.tnax", NEW_TESTS), ("README.md", NEW_README),
+             (".gitignore", NEW_GITIGNORE)]
+    if lang() == "en":
+        files = [(b, NEW_EN[b]) for b, _ in files]
+    # mkdir es exclusivo (no se pisa nada que exista); si falla una escritura se borra la carpeta recién creada: o queda el
+    # proyecto entero o no queda nada
+    try:
+        os.mkdir(d)
+    except FileExistsError:
+        print(f"tenaxo: ya existe {safe_path(d)}: no se crea nada (usa otra carpeta o borra la anterior)", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"tenaxo: no se puede crear la carpeta {safe_path(d)}: {e.strerror or safe(str(e))}", file=sys.stderr)
+        return 2
+    try:
+        for base, data in files:
+            with open(os.path.join(d, base), "x", encoding="utf-8", newline="\n") as fh:
+                fh.write(data % {"name": name})
+    except OSError as e:
+        shutil.rmtree(d, ignore_errors=True)
+        print(f"tenaxo: no se puede escribir en {safe_path(d)}: {e.strerror or safe(str(e))}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def run_fmt(path, flags, flag_list, allows, prog_args):
     """tenaxo fmt ARCHIVO [--check] [--write]: sin opciones escribe el resultado en stdout; --check sale con 1 si el archivo cambiaría
     (no escribe nada); --write lo reemplaza de forma atómica. Una entrada inválida da su error K0## y no toca nada."""
@@ -1309,12 +1476,21 @@ def main(argv):
     args = [a for a in rest if not a.startswith("--")]
     flag_list = [a for a in rest if a.startswith("--")]
     flags = set(flag_list)
-    if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test"):
+    if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new"):
         print(__doc__ if lang() == "es" else HELP_EN)
         return 2
     if any("\0" in a for a in argv):        # (imposible desde un shell; sí desde quien llame a main() como biblioteca)
         print("tenaxo: un argumento contiene un byte nulo", file=sys.stderr)
         return 2
+    if args[0] == "new":       # (v0.6) crea un proyecto: no compila nada, solo escribe archivos
+        if len(args) != 2:
+            print("tenaxo: `new` admite un solo nombre de proyecto", file=sys.stderr)
+            return 2
+        for f in flag_list:
+            if f != "--json":
+                print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
+                return 2
+        return run_new(args[1], flags, flag_list, allows, prog_args)
     cmd, path = args[0], args[1]
     root = key = None
     if roots:
@@ -1562,7 +1738,7 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
             except OSError as e:
                 print(f"tenaxo: no se puede escribir el binario en {safe_path(out)}: {e.strerror or e}", file=sys.stderr)
                 return 2
-            print(f"binario: {safe_path(out)}")
+            print(tr_line(f"binario: {safe_path(out)}"))
             return 0
         if cmd == "test":
             return run_tests(binary, path, allows, [f.split("=", 1)[1] for f in flags if f.startswith("--filter=")],

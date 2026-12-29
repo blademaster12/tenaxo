@@ -27,6 +27,7 @@ Usage:
   tenaxo.py c     file.tnax              show the generated C
   tenaxo.py fmt   file.tnax [--check] [--write]   format (stdout; --check: exit 1 if it would change; --write: atomic)
   tenaxo.py test  file.tnax [--allow CAP]... [--filter=TEXT] [--jobs=N]   run the `test fn`s (one process per test; N at a time)
+  tenaxo.py new   NAME   create the folder NAME with a minimal project (main.tnax, lib.tnax, tests.tnax, README.md, .gitignore)
   tenaxo.py check|test DIR/lib/m.tnax --root DIR   the file is a module of project DIR: its `import`s are looked up from DIR
 Options: --sanitize (ASan+UBSan, for testing), --mem-limit=MB (16..1024, default 1024; only run, build and test),
           --debug (with run, build and test: show gcc's output if the generated C fails, and gcc warnings that are not errors), --json (all subcommands),
