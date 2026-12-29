@@ -5128,14 +5128,24 @@ static K_TLS int64_t k_live = 0;        /* objetos vivos */
 /* (v0.7, árbitro r2) Node/uvwasi da stdin, stdout y stderr NO bloqueantes cuando son tuberías: EAGAIN no es un error,
    hay que esperar un poco y reintentar (antes: salida cortada con código 74 y líneas largas leídas como K094) */
 #include <errno.h>
+#include <poll.h>
 #include <time.h>
-static bool k_again(void) {
+/* (r3) la espera no es activa: poll() (poll_oneoff de WASI) duerme hasta que el descriptor está listo; si la máquina no lo
+   admite, se duerme con espera creciente de 1 a 64 ms */
+static bool k_again_fd(int fd, short ev) {
     if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
-    struct timespec ts = { 0, 1000000 }; nanosleep(&ts, NULL); return true;
+    static int k_back = 1;
+    struct pollfd p = { .fd = fd, .events = ev, .revents = 0 };
+    if (poll(&p, 1, -1) >= 0) { k_back = 1; return true; }
+    struct timespec ts = { 0, (long)k_back * 1000000L }; nanosleep(&ts, NULL);
+    if (k_back < 64) k_back *= 2;
+    return true;
 }
-#define K_AGAIN(w) ((w) < 0 && k_again())
+#define K_AGAIN(w) ((w) < 0 && k_again_fd(1, POLLOUT))
+#define K_AGAIN_FD(w, fd) ((w) < 0 && k_again_fd(fd, POLLOUT))
 #else
 #define K_AGAIN(w) 0
+#define K_AGAIN_FD(w, fd) 0
 #endif
 static void k_write_all(int fd, const char *s, size_t n) { while (n) { ssize_t w = write(fd, s, n); if (w <= 0) return; s += w; n -= (size_t)w; } }
 /* ---------- salida estándar: búfer propio (v0.3 H5/H6, arreglo m1) ----------
@@ -6083,7 +6093,7 @@ static @RI@ k_io_write_err(int64_t caps, ktext t) {
     while (n < t.n) {
         ssize_t w = write(2, t.p + k_sz(n), k_sz(t.n - n));
         if (w < 0 && errno == EINTR) continue;
-        if (K_AGAIN(w)) continue;
+        if (K_AGAIN_FD(w, 2)) continue;
         if (w <= 0) return (@RI@){ .ok = false, .err = K_ERR_TEXT("K095: no se pudo escribir en la salida de error") };
         n += w;
     }
@@ -6283,7 +6293,7 @@ static int k_wasi_getc(void) {      /* fgetc que espera si la tubería no bloque
         int c = fgetc(stdin);
         if (c != EOF || !ferror(stdin) || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return c;
         clearerr(stdin);
-        struct timespec ts = { 0, 1000000 }; nanosleep(&ts, NULL);
+        (void)k_again_fd(0, POLLIN);
     }
 }
 #define K_GETC() k_wasi_getc()
