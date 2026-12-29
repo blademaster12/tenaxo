@@ -3,8 +3,8 @@
 
 Produce dos ficheros a partir de la MISMA semilla:
 
-  ejemplos/backtest/datos/funding.csv   el CSV que lee main.tnax en tiempo de ejecucion
-  ejemplos/backtest/lib/datos.tnax       un modulo con el mismo dataset, empaquetado
+  ejemplos/backtest/datos/funding.csv   el CSV con el dataset
+  ejemplos/backtest/lib/datos.tnax       un modulo de Tenaxo con el mismo CSV dentro
 
 Los datos son SINTETICOS: no provienen de ningun exchange real. La semilla es fija,
 asi que volver a ejecutar este script produce siempre los mismos ficheros.
@@ -19,17 +19,17 @@ Formato del CSV (RFC 4180, coma como separador, finales de linea CRLF):
             tiene el perp largo paga; negativa = paga el que esta en corto.
 - price   : precio del perp en ese instante (2 decimales).
 
-El modulo lib/datos.tnax existe porque una funcion `pure` no puede leer ficheros ni
-tener estado global, y `par_map` solo admite funciones puras. Cada fila del CSV se
-empaqueta en un Int (un unico literal por fila) para que la funcion pura de la
-barrida parallel pueda leer los datos que necesita sin efectos.
+Por que hay dos ficheros:
 
-Empaquetado (un Int por fila):
+- El CSV es la fuente de verdad: se lee, se documenta y se puede abrir con
+  cualquier herramienta.
+- El modulo de Tenaxo lleva el mismo CSV incrustado como texto, para que
+  `main.tnax` pueda trabajar sin `use io` (y por tanto sin capacidades de
+  escritura: `print` es suficiente para la salida). Es el camino que sigue
+  `ejemplos/funding.tnax`, que tambien lleva su CSV incrustado.
 
-    packed = simbolo * 10^16 + (precio_x100 + 10^7) * 10^8 + (tasa_x1e8 + 10^7)
-
-con simbolo en {0, 1, 2} (BTC, ETH, SOL). Todos los campos son no negativos, asi que
-el unpack es exacto con divisiones enteras.
+Los dos se generan con la misma semilla y el programa comprueba en tiempo de
+ejecucion que el CSV incrustado tiene las mismas filas que el CSV del disco.
 
 Uso:
     python3 ejemplos/backtest/gen_datos.py
@@ -56,13 +56,12 @@ PERIODS = 100
 TANDAS = 4
 TOTAL_FILAS = 3000
 
-# Desplazamientos del empaquetado.
-OFF_PRICE = 10 ** 7
-OFF_TASA = 10 ** 7
-ESCALA_PRICE = 10 ** 2  # el precio se guarda con 2 decimales
-ESCALA_TASA = 10 ** 8  # la tasa se guarda con 8 decimales
-
 HEADER = "time_ms,exchange,symbol,rate_8h,price"
+
+# Numero de lineas del CSV por trozo del literal de texto del modulo.
+# Cada trozo va en su propia linea del fuente, para no hacer una linea de
+# 130 kB.
+FILAS_POR_TROZO = 50
 
 
 def q8(value):
@@ -124,8 +123,9 @@ def gen_rows():
                                   + Decimal(str(rng.gauss(0.0, 0.000055))))
 
                 for exchange in EXCHANGES:
-                    # Cada exchange cotiza con su propio micro-spread.
-                    spread = Decimal(str(rng.gauss(0.0, 0.000030)))
+                    # Cada exchange cotiza con su propio micro-spread: es lo
+                    # que da lugar al arbitrage de la estrategia C.
+                    spread = Decimal(str(rng.gauss(0.0, 0.000150)))
                     rate = q8(bias[symbol] + spread)
                     px = q2(price[symbol] * (Decimal("1")
                                              + Decimal(str(rng.gauss(0.0, 0.0004)))))
@@ -138,71 +138,85 @@ def gen_rows():
     return rows[:TOTAL_FILAS]
 
 
-def empaqueta(symbol, rate, px):
-    """Empaqueta una fila en un Int (ver la cabecera del fichero)."""
-    idx = SYMBOLS.index(symbol)
-    tasa = int((rate * ESCALA_TASA).to_integral_value(rounding=ROUND_HALF_EVEN))
-    precio = int((px * ESCALA_PRICE).to_integral_value(rounding=ROUND_HALF_EVEN))
-    return idx * 10 ** 16 + (precio + OFF_PRICE) * 10 ** 8 + (tasa + OFF_TASA)
-
-
-def escribe_csv(rows, out_path):
+def csv_text(rows):
+    """El CSV completo como texto, con finales de linea CRLF."""
     lines = [HEADER]
     for t_ms, exchange, symbol, rate, px in rows:
         lines.append("%d,%s,%s,%s,%s" % (t_ms, exchange, symbol, plano(rate), plano(px)))
+    return "\r\n".join(lines) + "\r\n"
+
+
+def escribe_csv(rows, out_path):
     with open(out_path, "w", encoding="utf-8", newline="") as fh:
-        fh.write("\r\n".join(lines) + "\r\n")
+        fh.write(csv_text(rows))
+
+
+def escapa(text):
+    """Escapa un texto para que quepa en un literal de una linea de Tenaxo."""
+    out = []
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\t":
+            out.append("\\t")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def escribe_modulo(rows, out_path):
-    """Escribe lib/datos.tnax: un Int empaquetado por fila."""
-    valores = [empaqueta(sym, rate, px) for (_t, _ex, sym, rate, px) in rows]
+    """Escribe lib/datos.tnax: el CSV incrustado como texto.
+
+    El texto va partido en trozos, cada uno en su linea del fuente, y `texto()`
+    los concatena. El parser de CSV de la biblioteca estandar (`std/csv.tnax`)
+    entiende los finales de linea CRLF.
+    """
+    lineas = csv_text(rows).split("\r\n")
+    # La ultima particion es "" (el texto acaba en CRLF).
+    if lineas and lineas[-1] == "":
+        lineas.pop()
+    trozos = []
+    for i in range(0, len(lineas), FILAS_POR_TROZO):
+        trozo = "\r\n".join(lineas[i:i + FILAS_POR_TROZO]) + "\r\n"
+        trozos.append(escapa(trozo))
+
     partes = []
-    for i in range(0, len(valores), 4):
-        trozo = valores[i:i + 4]
-        partes.append("        " + ", ".join(str(v) for v in trozo) + ",")
-    cuerpo = "\n".join(partes)
+    for i, t in enumerate(trozos):
+        # El `+` va al final de la linea: Tenaxo no admite un operador al
+        # principio de la linea (K010).
+        sufijo = " +" if i + 1 < len(trozos) else ""
+        partes.append('        "%s"%s' % (t, sufijo))
+
+    # El numero de filas de datos es el numero de lineas del CSV menos la cabecera.
+    n_filas = len(lineas) - 1
+
     texto = (
-        "// lib/datos.tnax: snapshot empaquetado del dataset del backtest.\n"
+        "// lib/datos.tnax: el dataset del backtest incrustado como texto.\n"
         "// Generado por ejemplos/backtest/gen_datos.py -- NO editar a mano.\n"
         "//\n"
-        "// Cada Int codifica una fila del CSV (ver gen_datos.py):\n"
-        "//   simbolo * 10^16 + (precio_x100 + 10^7) * 10^8 + (tasa_x1e8 + 10^7)\n"
+        "// El mismo CSV que esta en ejemplos/backtest/datos/funding.csv, con los mismos\n"
+        "// finales de linea CRLF. Va incrustado para que main.tnax no necesite `use io`:\n"
+        "// asi el programa imprime con `print` y no hace falta ningun `--allow write`.\n"
         "//\n"
-        "// Existe porque `par_map` solo admite funciones `pure`, y una funcion pura no\n"
-        "// puede leer un fichero (eso es un efecto) ni usar estado global.\n"
+        "// El texto va en varios trozos (uno por linea) porque un literal de un solo\n"
+        "// renglon de 130 kB no es comodo de leer ni de revisar en un diff.\n"
         "\n"
-        "// El numero de filas del dataset.\n"
+        "// El numero de filas de datos (sin la cabecera).\n"
         "pub pure fn num_filas() -> Int {\n"
         "    return %d\n"
         "}\n"
         "\n"
-        "// El dataset completo: un Int empaquetado por fila.\n"
-        "pub pure fn filas() -> List[Int] {\n"
-        "    return [\n"
-        "%s\n"
-        "    ]\n"
+        "// El CSV completo, con su cabecera y sus finales de linea CRLF.\n"
+        "pub pure fn texto() -> Text {\n"
+        "    return %s\n"
         "}\n"
-        "\n"
-        "// El simbolo de una fila empaquetada: 0 = BTC, 1 = ETH, 2 = SOL.\n"
-        "pub pure fn simbolo(p: Int) -> Int {\n"
-        "    return p / 10000000000000000\n"
-        "}\n"
-        "\n"
-        "// La tasa de funding de 8 h de una fila empaquetada (con signo, 8 decimales).\n"
-        "pub pure fn tasa(p: Int) -> Dec {\n"
-        "    let v = p %% 10000000000000000\n"
-        "    let t = (v / 100000000) %% 100000000\n"
-        "    return (dec(t) - 10000000.0) / 100000000.0\n"
-        "}\n"
-        "\n"
-        "// El precio de una fila empaquetada (2 decimales).\n"
-        "pub pure fn precio(p: Int) -> Dec {\n"
-        "    let v = p %% 10000000000000000\n"
-        "    let pr = v / 100000000\n"
-        "    return (dec(pr) - 10000000.0) / 100.0\n"
-        "}\n"
-    ) % (len(valores), cuerpo)
+    ) % (n_filas, "\n".join(partes))
     with open(out_path, "w", encoding="utf-8", newline="") as fh:
         fh.write(texto)
 

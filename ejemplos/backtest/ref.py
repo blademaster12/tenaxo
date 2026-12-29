@@ -23,9 +23,12 @@ Las reglas (identicas a las del README):
   maxima y la minima de los exchanges, por el precio medio; se pagan 2
   comisiones (fee * precio_medio) por operacion, y solo se opera si el spread
   es estrictamente positivo.
-- Drawdown: la mayor caida del PnL acumulado desde su maximo.
+- Equity: la suma acumulada del funding cobrado menos las comisiones pagadas.
+  El maximo drawdown es la mayor caida de esa equity desde su maximo anterior
+  (que empieza en 0).
 - La barrida prueba 200 combinaciones: umbral = (i % 20) * 0.00001 y
-  fee = (i / 20) * 0.0001, con i en 0..199 (division entera).
+  fee = (i / 20 + 1) * 0.0001, con i en 0..199 (division entera). Ninguna
+  comision es gratis: el rango va de 0.0001 a 0.0010 del nocional.
 """
 
 import csv
@@ -165,43 +168,29 @@ def estrategia_c(filas, fee):
 
 def parametros(i):
     """(umbral, fee) de la combinacion i."""
-    return D(i % 20) * D("0.00001"), D(i // 20) * D("0.0001")
+    return D(i % 20) * D("0.00001"), D(i // 20 + 1) * D("0.0001")
 
 
 def barrida(filas):
-    """Las 200 combinaciones: lista de (i, pnl_x100_truncado)."""
+    """Las 200 combinaciones: lista de (i, pnl)."""
     salida = []
     for i in range(200):
         umbral, fee = parametros(i)
         pnl, _dd, _n = estrategia_b(filas, umbral, fee)
-        # PnL * 100 truncado (hacia cero), igual que el Int que devuelve par_map
-        salida.append((i, int(pnl * 100)))
+        salida.append((i, pnl))
     return salida
 
 
 def top5(filas):
-    """Las 5 mejores combinaciones, ordenadas por el PnL * 100 truncado."""
+    """Las 5 mejores combinaciones, ordenadas por el PnL (de mayor a menor).
+
+    `sort_by` de Tenaxo es estable y su comparador es estricto, asi que los
+    empates conservan el orden del indice: aqui se ordena por (-pnl, i), que
+    es el mismo criterio.
+    """
     res = barrida(filas)
-    # sort_by es estable: sort_by(res, menor) con "menor" estricto.
-    orden = sorted(res, key=lambda par: par[1])
-    return orden[-5:][::-1]
-
-
-def principal():
-    filas = lee_csv()
-    print("datos: %d filas" % len(filas))
-    combos = top5(filas)
-    mejor_i = combos[0][0]
-    umbral, fee = parametros(mejor_i)
-    pnl_a, dd_a, n_a = estrategia_a(filas, fee)
-    pnl_c, dd_c, n_c = estrategia_c(filas, fee)
-    print("combinaciones: %d" % len(barrida(filas)))
-    for (rango, (i, x100)) in enumerate(combos, 1):
-        u, f = parametros(i)
-        print("combo %d: umbral=%s fee=%s pnl=%s pnl_x100=%d"
-              % (rango, u, f, fmt(D(x100) / 100, 10), x100))
-    print("estrategia_a: pnl=%s max_dd=%s trades=%d" % (fmt(pnl_a, 10), fmt(dd_a, 10), n_a))
-    print("estrategia_c: pnl=%s max_dd=%s trades=%d" % (fmt(pnl_c, 10), fmt(dd_c, 10), n_c))
+    orden = sorted(res, key=lambda par: (-par[1], par[0]))
+    return orden[:5]
 
 
 def fmt(d, decimales):
@@ -225,6 +214,22 @@ def fmt(d, decimales):
     digitos = str(frac.scaleb(decimales).to_integral_value())
     digitos = digitos.rjust(decimales + 1, "0")
     return "%s%s.%s" % (signo, entero, digitos[-decimales:])
+
+
+def principal():
+    filas = lee_csv()
+    print("datos: %d filas" % len(filas))
+    combos = top5(filas)
+    mejor_i = combos[0][0]
+    umbral, fee = parametros(mejor_i)
+    pnl_a, dd_a, n_a = estrategia_a(filas, fee)
+    pnl_c, dd_c, n_c = estrategia_c(filas, fee)
+    print("combinaciones: %d" % len(barrida(filas)))
+    for (rango, (i, pnl)) in enumerate(combos, 1):
+        u, f = parametros(i)
+        print("combo %d: umbral=%s fee=%s pnl=%s" % (rango, u, f, fmt(pnl, 10)))
+    print("estrategia_a: pnl=%s max_dd=%s trades=%d" % (fmt(pnl_a, 10), fmt(dd_a, 10), n_a))
+    print("estrategia_c: pnl=%s max_dd=%s trades=%d" % (fmt(pnl_c, 10), fmt(dd_c, 10), n_c))
 
 
 if __name__ == "__main__":

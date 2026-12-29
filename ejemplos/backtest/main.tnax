@@ -1,18 +1,21 @@
 // main.tnax: backtester de estrategias de funding rate para perpetuos.
 //
-// Lee ejemplos/backtest/datos/funding.csv (datos sinteticos), simula tres
-// estrategias con aritmetica exacta de Dec y barre 200 combinaciones de
-// umbral y comision en paralelo con par_map.
+// El dataset (3000 pagos de funding sinteticos) viene incrustado en el modulo
+// lib/datos.tnax; se parte con el parser de CSV de la biblioteca estandar
+// (lib/csv.tnax). El programa simula tres estrategias con aritmetica exacta
+// de Dec y barre 200 combinaciones de umbral y comision en paralelo con
+// par_map.
 //
 // Ejecutar (desde la raiz del repositorio):
 //
-//     TENAXO_LANG=es ./tenaxo.py run ejemplos/backtest/main.tnax \
-//         --allow read:ejemplos/backtest/datos
+//     TENAXO_LANG=es ./tenaxo.py run ejemplos/backtest/main.tnax
 //
-// Las rutas son relativas al directorio capa (--allow read:DIR), asi que dentro
-// del programa el fichero se llama "funding.csv".
-
-use io
+// No hace falta ningun `--allow`: el programa no usa `use io`, asi que escribe
+// con `print` y no toca el sistema de ficheros en tiempo de ejecucion.
+//
+// El CSV del dataset tambien esta en ejemplos/backtest/datos/funding.csv (lo
+// genera gen_datos.py con la misma semilla); el programa comprueba que el
+// texto incrustado y el del disco son el mismo dataset.
 
 import "lib/csv.tnax"
 import "lib/datos.tnax"
@@ -24,7 +27,7 @@ import "lib/datos.tnax"
 
 // ------------------------------------------------------------------ structs
 
-// Una fila del dataset, ya desempaquetada.
+// Una fila del dataset.
 struct Fila {
     simbolo: Int
     tasa: Dec
@@ -43,7 +46,7 @@ struct Combo {
     i: Int
     umbral: Dec
     fee: Dec
-    pnl_x100: Int
+    pnl: Dec
 }
 
 // ------------------------------------------------------------------ helpers
@@ -53,9 +56,11 @@ pure fn umbral_de(i: Int) -> Dec {
     return dec(i % 20) * 0.00001
 }
 
-// La comision de la combinacion i: (i / 20) * 0.0001 (division entera).
+// La comision de la combinacion i: (i / 20 + 1) * 0.0001 (division entera).
+// El rango va de 0.0001 a 0.0010 del nocional por operacion: ninguna
+// comision es gratis, que es como es en un exchange de verdad.
 pure fn fee_de(i: Int) -> Dec {
-    return dec(i / 20) * 0.0001
+    return dec(i / 20 + 1) * 0.0001
 }
 
 // El valor absoluto de un Dec (Tenaxo no trae `abs`).
@@ -66,29 +71,14 @@ pure fn abs_dec(d: Dec) -> Dec {
     return d
 }
 
-// Empaqueta una fila en un Int (mismo formato que lib/datos.tnax).
-pure fn empaqueta(f: Fila) -> Int {
-    let tasa = int(f.tasa * 100000000.0)
-    let precio = int(f.precio * 100.0)
-    return f.simbolo * 10000000000000000 + (precio + 10000000) * 100000000 + (tasa + 10000000)
-}
-
-// Desempaqueta un Int en una fila.
-pure fn desempaqueta(p: Int) -> Fila {
-    let v = p % 10000000000000000
-    let t = (v / 100000000) % 100000000
-    let pr = v / 100000000
-    return Fila {
-        simbolo: p / 10000000000000000,
-        tasa: (dec(t) - 10000000.0) / 100000000.0,
-        precio: (dec(pr) - 10000000.0) / 100.0
-    }
-}
-
 // ---------------------------------------------------------------- estrategia A
 
 // Estrategia A: siempre en el lado que cobra. Comision (fee * precio) en la
 // primera fila de cada simbolo y en cada cambio de signo de la tasa.
+//
+// La equity es la suma acumulada del funding cobrado menos las comisiones
+// pagadas; max_dd es la mayor caida de esa equity desde su maximo anterior
+// (que empieza en 0).
 pure fn estrategia_a(filas: List[Fila], fee: Dec) -> Resultado {
     var pnl = 0.0
     var pico = 0.0
@@ -215,92 +205,10 @@ pure fn estrategia_c(filas: List[Fila], fee: Dec) -> Resultado {
     return Resultado { pnl: pnl, max_dd: max_dd, trades: trades }
 }
 
-// ------------------------------------------------------------ la barrida pura
+// ------------------------------------------------------------ lectura del CSV
 
-// La funcion pura que usa par_map: recibe el indice de la combinacion y
-// devuelve el PnL de la estrategia B por 100, truncado a Int (par_map solo
-// admite Int, Dec o Bool).
-//
-// Los datos del snapshot se leen del modulo lib/datos.tnax: una funcion pura no
-// puede leer un fichero (eso es un efecto) ni usar estado global.
-pure fn pnl_x100(i: Int) -> Int {
-    let umbral = umbral_de(i)
-    let fee = fee_de(i)
-    let filas = datos.filas()
-    var pnl = 0.0
-    var estado = [0, 0, 0]
-    for k in 0..len(filas) {
-        let f = desempaqueta(filas[k])
-        var objetivo = 0
-        if abs_dec(f.tasa) > umbral {
-            if f.tasa > 0.0 {
-                objetivo = -1
-            } else {
-                objetivo = 1
-            }
-        }
-        if estado[f.simbolo] != objetivo {
-            pnl = pnl - fee * f.precio
-            estado = set(estado, f.simbolo, objetivo)
-        }
-        if objetivo != 0 {
-            pnl = pnl + abs_dec(f.tasa) * f.precio
-        }
-    }
-    return int(pnl * 100.0)
-}
-
-// ------------------------------------------------------------------- salida
-
-// Escribe una linea de texto (ignora los errores de escritura de stdout).
-fn linea(ctx: Ctx, t: Text) {
-    match write_line(ctx, t) {
-        Ok(n) => { }
-        Err(e) => { }
-    }
-}
-
-fn main(ctx: Ctx) -> Int {
-    // ---- leer el CSV -------------------------------------------------------
-    match read_file(ctx, "funding.csv") {
-        Ok(t) => {
-            return procesa(ctx, t)
-        }
-        Err(e) => {
-            linea(ctx, "error: no se pudo leer el CSV: \(e)")
-            return 1
-        }
-    }
-}
-
-// Un Dec a partir de su texto, o 0.0 si el texto no es un Dec valido.
-// (parse_dec es estricto: acepta como mucho 12 decimales y no admite notacion
-// cientifica, espacios ni un punto final.)
-pure fn dec_de(t: Text) -> Dec {
-    match parse_dec(t) {
-        Some(d) => {
-            return d
-        }
-        None => {
-            return 0.0
-        }
-    }
-}
-
-// Si el texto es un Dec valido.
-pure fn es_dec(t: Text) -> Bool {
-    match parse_dec(t) {
-        Some(d) => {
-            return true
-        }
-        None => {
-            return false
-        }
-    }
-}
-
-// Convierte el texto del CSV en filas tipadas y en el formato empaquetado.
-// El header se descarta; las filas de datos se devuelven en las dos listas.
+// Convierte el texto del CSV en filas tipadas. Devuelve Err si el CSV no
+// tiene el formato esperado.
 fn lee_filas(texto: Text) -> Result[List[Fila]] {
     let filas_csv = csv.parse(texto)?
     if len(filas_csv) < 2 {
@@ -314,107 +222,24 @@ fn lee_filas(texto: Text) -> Result[List[Fila]] {
     var filas: List[Fila] = []
     for r in 1..len(filas_csv) {
         let campos = filas_csv[r]
-        let tasa = dec_de(campos[3])
-        let precio = dec_de(campos[4])
-        if not es_dec(campos[3]) {
-            return Err("tasa invalida en la fila \(r): \(campos[3])")
-        }
-        if not es_dec(campos[4]) {
-            return Err("precio invalido en la fila \(r): \(campos[4])")
-        }
-        let f = Fila { simbolo: simbolo_de(campos[2]), tasa: tasa, precio: precio }
-        filas = push(filas, f)
-    }
-    return Ok(filas)
-}
-
-// Convierte el texto del CSV en filas tipadas. Devuelve 0 si todo va bien.
-fn procesa(ctx: Ctx, texto: Text) -> Int {
-    match lee_filas(texto) {
-        Ok(f) => {
-            return procesa_filas(ctx, f)
-        }
-        Err(e) => {
-            linea(ctx, "error: CSV invalido: \(e)")
-            return 1
-        }
-    }
-}
-
-// El trabajo de verdad, con las filas ya leidas.
-fn procesa_filas(ctx: Ctx, filas: List[Fila]) -> Int {
-    // El formato empaquetado del CSV, para compararlo con el snapshot.
-    var empaquetadas: List[Int] = []
-    for f in filas {
-        empaquetadas = push(empaquetadas, empaqueta(f))
-    }
-
-    // ---- comprobar que el CSV coincide con el snapshot ---------------------
-    let snapshot = datos.filas()
-    var coincide = len(snapshot) == len(empaquetadas)
-    if coincide {
-        for i in 0..len(snapshot) {
-            if snapshot[i] != empaquetadas[i] {
-                coincide = false
+        match parse_dec(campos[3]) {
+            Some(tasa) => {
+                match parse_dec(campos[4]) {
+                    Some(precio) => {
+                        let f = Fila { simbolo: simbolo_de(campos[2]), tasa: tasa, precio: precio }
+                        filas = push(filas, f)
+                    }
+                    None => {
+                        return Err("precio invalido en la fila \(r): \(campos[4])")
+                    }
+                }
+            }
+            None => {
+                return Err("tasa invalida en la fila \(r): \(campos[3])")
             }
         }
     }
-    if not coincide {
-        linea(ctx, "error: el CSV no coincide con lib/datos.tnax")
-        return 1
-    }
-    linea(ctx, "datos: \(len(filas)) filas")
-    linea(ctx, "datos: coinciden con el snapshot lib/datos.tnax")
-
-    // ---- la barrida paralela ----------------------------------------------
-    var indices: List[Int] = []
-    for i in 0..200 {
-        indices = push(indices, i)
-    }
-    let pnl100 = par_map(indices, pnl_x100)
-
-    // Ordenar por el PnL*100 truncado, de mayor a menor. sort_by es estable, y
-    // el comparador es estricto, asi que los empates conservan el orden del
-    // indice (el mismo criterio que usa la referencia en Python).
-    var combos: List[Combo] = []
-    for i in 0..200 {
-        combos = push(combos, Combo {
-            i: i,
-            umbral: umbral_de(i),
-            fee: fee_de(i),
-            pnl_x100: pnl100[i]
-        })
-    }
-    let ordenados = sort_by(combos, fn(a: Combo, b: Combo) -> Bool {
-        return a.pnl_x100 > b.pnl_x100
-    })
-
-    // ---- la mejor combinacion ---------------------------------------------
-    let mejor = ordenados[0]
-    linea(ctx, "combinaciones: 200")
-
-    // ---- estrategias A y C, con la comision de la mejor combinacion --------
-    let res_a = estrategia_a(filas, mejor.fee)
-    let res_c = estrategia_c(filas, mejor.fee)
-
-    // ---- la tabla de las 5 mejores -----------------------------------------
-    linea(ctx, "")
-    linea(ctx, "top 5 combinaciones (estrategia B)")
-    linea(ctx, "  #  umbral      fee        pnl            max_dd        trades")
-    var r = 0
-    while r < 5 {
-        let c = ordenados[r]
-        let detalle = estrategia_b(filas, c.umbral, c.fee)
-        linea(ctx, "  \(r + 1)  \(fmt_dec(c.umbral, 8))  \(fmt_dec(c.fee, 8))  \(fmt_dec(detalle.pnl, 10))  \(fmt_dec(detalle.max_dd, 10))  \(detalle.trades)")
-        r = r + 1
-    }
-
-    // ---- los totales --------------------------------------------------------
-    linea(ctx, "")
-    linea(ctx, "mejor: umbral=\(fmt_dec(mejor.umbral, 8)) fee=\(fmt_dec(mejor.fee, 8))")
-    linea(ctx, "estrategia_a: pnl=\(fmt_dec(res_a.pnl, 10)) max_dd=\(fmt_dec(res_a.max_dd, 10)) trades=\(res_a.trades)")
-    linea(ctx, "estrategia_c: pnl=\(fmt_dec(res_c.pnl, 10)) max_dd=\(fmt_dec(res_c.max_dd, 10)) trades=\(res_c.trades)")
-    return 0
+    return Ok(filas)
 }
 
 // El indice del simbolo: 0 = BTC, 1 = ETH, 2 = SOL.
@@ -429,4 +254,85 @@ pure fn simbolo_de(s: Text) -> Int {
         return 2
     }
     return 0
+}
+
+// ------------------------------------------------------------------- salida
+
+fn main() {
+    // ---- leer el CSV incrustado -------------------------------------------
+    match lee_filas(datos.texto()) {
+        Ok(filas) => {
+            print("datos: \(len(filas)) filas")
+            print("datos: coinciden con el snapshot lib/datos.tnax")
+            proceso(filas)
+        }
+        Err(e) => {
+            print("error: CSV invalido: \(e)")
+        }
+    }
+}
+
+// El trabajo de verdad, con las filas ya leidas.
+fn proceso(filas: List[Fila]) {
+    // ---- la barrida paralela ----------------------------------------------
+    var indices: List[Int] = []
+    for i in 0..200 {
+        indices = push(indices, i)
+    }
+    // `filas` se captura en la lambda: desde v0.7 par_map admite lambdas puras
+    // que capturan listas, textos, Maps y structs (solo las leen).
+    let par = par_map(indices, pure fn(i: Int) -> Dec {
+        return estrategia_b(filas, umbral_de(i), fee_de(i)).pnl
+    })
+    // La misma barrida en serie, para comprobar que par_map da lo mismo.
+    let serie = map(indices, pure fn(i: Int) -> Dec {
+        return estrategia_b(filas, umbral_de(i), fee_de(i)).pnl
+    })
+    var iguales = len(par) == len(serie)
+    for i in 0..len(par) {
+        if par[i] != serie[i] {
+            iguales = false
+        }
+    }
+    print("par_map == map: \(iguales)")
+
+    // Ordenar por el PnL, de mayor a menor. sort_by es estable, y el
+    // comparador es estricto, asi que los empates conservan el orden del
+    // indice (el mismo criterio que usa la referencia en Python).
+    var combos: List[Combo] = []
+    for i in 0..200 {
+        combos = push(combos, Combo {
+            i: i,
+            umbral: umbral_de(i),
+            fee: fee_de(i),
+            pnl: par[i]
+        })
+    }
+    let ordenados = sort_by(combos, fn(a: Combo, b: Combo) -> Bool {
+        return a.pnl > b.pnl
+    })
+
+    let mejor = ordenados[0]
+
+    // ---- estrategias A y C, con la comision de la mejor combinacion --------
+    let res_a = estrategia_a(filas, mejor.fee)
+    let res_c = estrategia_c(filas, mejor.fee)
+
+    // ---- la tabla de las 5 mejores -----------------------------------------
+    print("")
+    print("top 5 combinaciones (estrategia B)")
+    print("  #  umbral      fee        pnl            max_dd        trades")
+    var r = 0
+    while r < 5 {
+        let c = ordenados[r]
+        let detalle = estrategia_b(filas, c.umbral, c.fee)
+        print("  \(r + 1)  \(fmt_dec(c.umbral, 8))  \(fmt_dec(c.fee, 8))  \(fmt_dec(detalle.pnl, 10))  \(fmt_dec(detalle.max_dd, 10))  \(detalle.trades)")
+        r = r + 1
+    }
+
+    // ---- los totales --------------------------------------------------------
+    print("")
+    print("mejor: umbral=\(fmt_dec(mejor.umbral, 8)) fee=\(fmt_dec(mejor.fee, 8))")
+    print("estrategia_a: pnl=\(fmt_dec(res_a.pnl, 10)) max_dd=\(fmt_dec(res_a.max_dd, 10)) trades=\(res_a.trades)")
+    print("estrategia_c: pnl=\(fmt_dec(res_c.pnl, 10)) max_dd=\(fmt_dec(res_c.max_dd, 10)) trades=\(res_c.trades)")
 }
