@@ -2,6 +2,22 @@
 
 The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 
+## 0.7.0 — 2026-12-29
+
+New
+- `par_map` over lists of any type, with pure lambdas that capture texts, lists, Maps and structs (threads only read them). In programs that use `par_map`, reference counts are atomic, a `push` or concatenation that shares a buffer claims its slot atomically, and all threads share one memory limit (the same as `map`). Results are still `Int`, `Dec` or `Bool`. Programs without `par_map` compile to the same binary as before. Checked with ThreadSanitizer (gcc and clang).
+- `use io` in WebAssembly: files, arguments and clock through WASI preopens (`node tools/run-wasm.mjs prog.wasm --allow read:DIR …`). Symbolic links, `..`, absolute paths, FIFOs and devices are refused as in the native binary; only `http_get`/`http_post` are refused at compile time.
+- `tenaxo new NAME`: a minimal project (program, library, tests with a property test, README, .gitignore) that runs and passes its tests, in English or Spanish.
+- `std/money` (exact rounding modes, money formatting and parsing, largest-remainder allocation) and `std/stats` (mean, median, variance, stddev, percentile; never aborts on overflow), each checked against Python's `decimal`.
+- `ejemplos/backtest/`: a funding-rate strategy backtester (CSV with `use io`, 200-point parallel sweep with `par_map`), checked number by number against an independent Python reference.
+- Tests for every compile error code that had none.
+
+Fixed (found by adversarial referees)
+- WebAssembly: reading or writing a FIFO inside an allowed folder hung forever; large reads and writes through pipes failed (Node gives non-blocking pipes).
+- The exit-74 message ("error writing the output") was written with a fixed length: in English it printed 3 bytes past the string.
+- `par_map` gave each thread a fixed share of the memory limit (1/(n+1) each), so it ran out of memory long before the limit.
+- Runtime messages that were still in Spanish with `--lang=en` (disk full, too many open files, the binary's usage line, the leak check), and the i18n check that could not see them.
+
 ## 0.6.0 — 2026-12-29
 
 New
