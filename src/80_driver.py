@@ -1111,8 +1111,8 @@ def _prop_test(binary, i, name, props, argf, seed, cases):
             if changed:
                 break
     shown = ", ".join(f"{n} = {_prop_show(t, v)}" for (n, t), v in zip(props, vals))
-    note = (f"caso mínimo (caso {c + 1} de {cases}, {runs} {"prueba" if runs == 1 else "pruebas"} para reducirlo): {shown}; repetir con --seed={seed}" if lang() == "es"
-            else f"smallest case (case {c + 1} of {cases}, {runs} {"run" if runs == 1 else "runs"} to shrink it): {shown}; repeat with --seed={seed}")
+    note = (f"caso mínimo (caso {c + 1} de {cases}, {runs} {'prueba' if runs == 1 else 'pruebas'} para reducirlo): {shown}; repetir con --seed={seed}" if lang() == "es"
+            else f"smallest case (case {c + 1} of {cases}, {runs} {'run' if runs == 1 else 'runs'} to shrink it): {shown}; repeat with --seed={seed}")
     return best, note
 
 
