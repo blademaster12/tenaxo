@@ -1,0 +1,8 @@
+// K029: la cadena de importaciones supera los 32 niveles.
+// El programa principal importa modulos/m01, que a su vez importa
+// m02 ... hasta m32: 33 módulos en cadena.
+import "modulos/m01.tnax"
+
+fn main() {
+    print(1)
+}

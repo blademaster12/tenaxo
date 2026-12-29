@@ -1,0 +1,4 @@
+// Módulo auxiliar (no es un caso de error) 32 de la cadena que dispara K029 (profundidad > 32).
+pub fn f32() -> Int {
+    return 32
+}

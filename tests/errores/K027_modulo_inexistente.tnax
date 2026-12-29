@@ -1,0 +1,6 @@
+// K027: el módulo importado no existe (o no se puede leer).
+import "no_existe_este_modulo.tnax"
+
+fn main() {
+    print(1)
+}

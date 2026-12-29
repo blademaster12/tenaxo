@@ -1,0 +1,5 @@
+// K054: a la variable 'x' (Int) no se le puede asignar un Text.
+fn main() {
+    var x = 1
+    x = "hola"
+}

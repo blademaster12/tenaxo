@@ -1,0 +1,3 @@
+// K005: falta la llave '}' que cierra el bloque de main.
+fn main() {
+    print(1)

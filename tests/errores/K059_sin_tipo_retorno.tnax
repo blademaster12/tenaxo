@@ -1,0 +1,7 @@
+// K059: la función devuelve un valor pero no declara tipo de retorno.
+fn f() {
+    return 1
+}
+fn main() {
+    print(f())
+}

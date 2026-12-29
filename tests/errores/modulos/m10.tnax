@@ -1,0 +1,6 @@
+// Módulo auxiliar (no es un caso de error) 10 de la cadena que dispara K029 (profundidad > 32).
+import "modulos/m11.tnax"
+
+pub fn f10() -> Int {
+    return 10
+}

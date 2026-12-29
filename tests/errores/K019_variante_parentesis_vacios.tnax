@@ -1,0 +1,7 @@
+// K019: una variante con paréntesis vacíos: escribe solo el nombre de la variante.
+enum E {
+    A()
+}
+fn main() {
+    print(1)
+}

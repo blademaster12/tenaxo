@@ -1,0 +1,4 @@
+// K035: '%' no está definido para Dec.
+fn main() {
+    print(1.5 % 2.5)
+}

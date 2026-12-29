@@ -129,6 +129,8 @@ def examples():
 def compile_errors():
     d = os.path.join(ROOT, "tests", "errores")
     for f in sorted(os.listdir(d)):
+        if not f.endswith(".tnax"):     # tests/errores/modulos/: módulos que importan los casos, no casos
+            continue
         want = f.split("_")[0]
         try:
             r = run(["check", os.path.join(d, f), "--json"])
