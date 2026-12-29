@@ -6760,6 +6760,27 @@ def v06_wasm_io():
           r[0].stdout.decode()[-400:])
     r = both(src, ["--allow", "write"])
     check("v06/wasm-io/sin-capacidad", r[0].stdout.count(b"K090") == 5, r[0].stdout.decode()[-300:])
+    # (v0.7, árbitro r1) una FIFO dentro de la capa: en WASI no hay O_PATH y abrirla para mirarla se quedaba colgado para siempre;
+    # ahora se mira sin abrir (fstatat) y da K092 como en nativo, al leer y al escribir; también una carpeta y un componente FIFO
+    fd = os.path.join(tmp, "fifos")
+    os.makedirs(os.path.join(fd, "carpeta"))
+    os.mkfifo(os.path.join(fd, "tubo"))
+    src = os.path.join(tmp, "fifo.tnax")
+    with open(src, "w") as fh:
+        fh.write('use io\n\nfn di(ctx: Ctx, t: Text) {\n    match write_line(ctx, t) {\n        Ok(_) => {\n        }\n        Err(_) => {\n        }\n    }\n}\n\n'
+                 'fn lee(ctx: Ctx, p: Text) {\n    match read_file(ctx, p) {\n        Ok(t) => {\n            di(ctx, "LEIDO")\n        }\n        Err(e) => {\n            di(ctx, e)\n        }\n    }\n}\n\n'
+                 'fn escribe(ctx: Ctx, p: Text) {\n    match write_file(ctx, p, "x") {\n        Ok(_) => {\n            di(ctx, "ESCRITO")\n        }\n        Err(e) => {\n            di(ctx, e)\n        }\n    }\n}\n\n'
+                 'fn main(ctx: Ctx) {\n    lee(ctx, "tubo")\n    lee(ctx, "carpeta")\n    lee(ctx, "tubo/x")\n    escribe(ctx, "tubo")\n    escribe(ctx, "carpeta")\n}\n')
+    w = wasm(src)
+    try:
+        a = subprocess.run([node, "--no-warnings", runner, w, "--allow", "write", "--allow", "read:" + fd, "--allow", "write:" + fd],
+                           capture_output=True, timeout=60)
+        b = subprocess.run([*TENAXO, "run", src, "--allow", "write", "--allow", "read:" + fd, "--allow", "write:" + fd], capture_output=True, timeout=120)
+        check("v06/wasm-io/fifo-sin-bloqueo", a.stdout == b.stdout and a.stdout.count(b"K092") == 5 and b"LEIDO" not in a.stdout,
+              repr((a.stdout, b.stdout)))
+    except subprocess.TimeoutExpired:
+        check("v06/wasm-io/fifo-sin-bloqueo", False, "colgado con una FIFO")
+    check("v06/wasm-io/fifo-intacta", sorted(os.listdir(fd)) == ["carpeta", "tubo"], repr(sorted(os.listdir(fd))))
 
 
 def v07_par_map_caps():
@@ -6776,6 +6797,8 @@ def v07_par_map_caps():
             r = subprocess.run([*TENAXO, "run", *extra, f], capture_output=True, timeout=600, env=dict(os.environ, **env))
             check(f"v07/par_map_caps/{'+'.join(extra + list(env.values())) or 'gcc'}/{rep}", r.returncode == 0 and r.stdout == want,
                   repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+    r = run(["run", "--mem-limit=64", os.path.join(ROOT, "tests", "v07", "par_map_mem.tnax")], timeout=600)
+    check("v07/par_map_caps/memoria-comun", r.returncode == 0 and r.stdout == b"2000000\n", repr((r.returncode, r.stderr[-300:])))
     r = run(["c", f])
     check("v07/par_map_caps/atomicos", r.returncode == 0 and b"#define K_THREADS 1" in r.stdout and b"k_claim(&" in r.stdout)
     r = run(["c", os.path.join(ROOT, "ejemplos", "funcional.tnax")])
