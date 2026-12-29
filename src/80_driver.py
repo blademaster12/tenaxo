@@ -961,17 +961,175 @@ def show_line(s, width=300):
     return s if len(s) <= width else s[:width] + f"… (+{len(s) - width} caracteres)"
 
 
-def _run_test_procs(binary, sel, allow_args, jobs):
+# ---------------------------------------------------------------- (v0.6) tests por propiedades
+PROP_CASES = 100        # casos por test (--cases=N)
+PROP_SHRINK_MAX = 400   # ejecuciones como mucho para reducir un fallo
+
+
+def _prop_gen(rnd, t, size):
+    """Un valor aleatorio del tipo t; size (0..100) crece con el número de caso, como en QuickCheck."""
+    small = max(1, size // 4)
+    if t == "Int":
+        k = rnd.random()
+        if k < 0.1:
+            return rnd.choice([0, 1, -1, 2 ** 63 - 1, -2 ** 63])
+        if k < 0.7:
+            return rnd.randint(-small * 4, small * 4)
+        if k < 0.9:
+            return rnd.randint(-10 ** 6, 10 ** 6)
+        return rnd.randint(-2 ** 62, 2 ** 62)
+    if t == "Bool":
+        return rnd.random() < 0.5
+    if t == "Dec":
+        if rnd.random() < 0.1:
+            return (0, 0)
+        k = rnd.randint(0, 12)
+        return (rnd.randint(-small * 40 * 10 ** min(k, 6), small * 40 * 10 ** min(k, 6)), k)
+    if t == "Text":
+        alpha = "ab Z09,.-_\n\tñé€𝄞\\\""
+        return "".join(rnd.choice(alpha) for _ in range(rnd.randint(0, small + 2)))
+    return [_prop_gen(rnd, t[1], size) for _ in range(rnd.randint(0, small + 2))]
+
+
+def _prop_dec_text(v):
+    m, k = v
+    sgn, m = ("-" if m < 0 else ""), abs(m)
+    i, f = divmod(m, 10 ** k) if k else (m, 0)
+    return f"{sgn}{i}" + (f".{f:0{k}d}" if k else "")
+
+
+def _prop_enc(t, v):
+    if t == "Int":
+        return str(v)
+    if t == "Bool":
+        return "1" if v else "0"
+    if t == "Dec":
+        return _prop_dec_text(v)
+    if t == "Text":
+        return v.encode("utf-8").hex()
+    return ",".join(_prop_enc(t[1], x) for x in v)
+
+
+def _prop_show(t, v):
+    """El valor escrito como en Tenaxo (para el informe del caso mínimo)."""
+    if t == "Int":
+        return str(v)
+    if t == "Bool":
+        return "true" if v else "false"
+    if t == "Dec":
+        s_ = _prop_dec_text(v)
+        return s_ if "." in s_ else s_ + ".0"
+    if t == "Text":
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t") + '"'
+    return "[" + ", ".join(_prop_show(t[1], x) for x in v) + "]"
+
+
+def _prop_smaller(t, v):
+    """Valores más simples que v, del más simple al menos (para reducir un fallo)."""
+    if t == "Int":
+        out = [0] if v else []
+        if v < 0:
+            out.append(-v if v != -2 ** 63 else 2 ** 63 - 1)
+        h = v // 2 if v > 0 else -((-v) // 2)
+        out += [h, v - 1 if v > 0 else v + 1]
+        # solo valores estrictamente más simples (|x| menor, o el positivo del mismo tamaño): la reducción siempre termina
+        return [x for x in dict.fromkeys(out) if abs(x) < abs(v) or (v < 0 and x == -v)]
+    if t == "Bool":
+        return [False] if v else []
+    if t == "Dec":
+        m, k = v
+        out = [(0, 0), (m // 10 ** k if m >= 0 else -((-m) // 10 ** k), 0)] if k else [(0, 0)]
+        if k:
+            out.append((m // 10 if m >= 0 else -((-m) // 10), k - 1))
+        out.append((m // 2 if m >= 0 else -((-m) // 2), k))
+        key = lambda d: (abs(d[0]) * 10 ** (12 - d[1]), d[1])
+        return [x for x in dict.fromkeys(out) if key(x) < key(v)]
+    if t == "Text":
+        out = [""] if v else []
+        if len(v) > 1:
+            out += [v[:len(v) // 2], v[len(v) // 2:]]
+        out += [v[:i] + v[i + 1:] for i in range(min(len(v), 16))]
+        out += [v[:i] + "a" + v[i + 1:] for i in range(min(len(v), 16)) if v[i] != "a"]
+        return [x for x in dict.fromkeys(out) if x != v]
+    out = [[]] if v else []
+    if len(v) > 1:
+        out += [v[:len(v) // 2], v[len(v) // 2:]]
+    out += [v[:i] + v[i + 1:] for i in range(min(len(v), 16))]
+    for i, x in enumerate(v[:16]):
+        out += [v[:i] + [y] + v[i + 1:] for y in _prop_smaller(t[1], x)[:3]]
+    seen, res = set(), []
+    for x in out:
+        k_ = repr(x)
+        if x != v and k_ not in seen:
+            seen.add(k_)
+            res.append(x)
+    return res
+
+
+def _prop_run(binary, i, argf, types, vals):
+    args, extra, done = argf()
+    env = dict(os.environ, **extra)
+    env["TENAXO_TEST_INDEX"] = str(i)
+    env["TENAXO_PROP_ARGS"] = "\t".join(_prop_enc(t, v) for t, v in zip(types, vals))
+    try:
+        return run_capped([binary] + args, env, chan=True)
+    except OSError as e:
+        raise cannot_exec(e, binary) from None
+    finally:
+        done()
+
+
+def _prop_test(binary, i, name, props, argf, seed, cases):
+    """Ejecuta el test i con `cases` casos generados; si uno falla, lo reduce. Devuelve (resultado del proceso, nota para el informe)."""
+    import random, zlib
+    types = [t for _, t in props]
+    rnd = random.Random(seed * 1000003 + zlib.crc32(name.encode()))
+    for c in range(cases):
+        _check_signal()
+        vals = [_prop_gen(rnd, t, c * 100 // max(1, cases - 1)) for t in types]
+        r = _prop_run(binary, i, argf, types, vals)
+        if r[0] != 0:
+            break
+    else:
+        return r, (f"{cases} casos" if lang() == "es" else f"{cases} cases")
+    # reducir: se acepta un valor más simple si el test sigue fallando
+    runs, best = 0, r
+    changed = True
+    while changed and runs < PROP_SHRINK_MAX:
+        changed = False
+        for j, t in enumerate(types):
+            for cand in _prop_smaller(t, vals[j]):
+                if runs >= PROP_SHRINK_MAX:
+                    break
+                _check_signal()
+                trial = vals[:j] + [cand] + vals[j + 1:]
+                rr = _prop_run(binary, i, argf, types, trial)
+                runs += 1
+                if rr[0] not in (0, -999):
+                    vals, best, changed = trial, rr, True
+                    break
+            if changed:
+                break
+    shown = ", ".join(f"{n} = {_prop_show(t, v)}" for (n, t), v in zip(props, vals))
+    note = (f"caso mínimo (caso {c + 1} de {cases}, {runs} {'prueba' if runs == 1 else 'pruebas'} para reducirlo): {shown}; repetir con --seed={seed}" if lang() == "es"
+            else f"smallest case (case {c + 1} of {cases}, {runs} {'run' if runs == 1 else 'runs'} to shrink it): {shown}; repeat with --seed={seed}")
+    return best, note
+
+
+def _run_test_procs(binary, sel, argf, jobs):
     """(v0.4) Arranca el proceso de cada test; con jobs > 1, hasta `jobs` a la vez (hilos que solo esperan a su hijo). Devuelve
     los resultados EN EL ORDEN de `sel` (el informe no depende de cuál acabe antes). Una señal se atiende en el hilo principal:
     Interrupted sale de aquí y cleanup_all mata a los hijos que sigan vivos."""
     def one(i):
-        env = dict(os.environ)
+        args, extra, done = argf()
+        env = dict(os.environ, **extra)
         env["TENAXO_TEST_INDEX"] = str(i)
         try:
-            return run_capped([binary] + allow_args, env, chan=True)
+            return run_capped([binary] + args, env, chan=True)
         except OSError as e:
             raise cannot_exec(e, binary) from None       # es del equipo (noexec, sin procesos...), no del test: K903, no «falló»
+        finally:
+            done()
     if jobs <= 1 or len(sel) <= 1:
         for i, _, _ in sel:
             _check_signal()
@@ -1002,7 +1160,29 @@ def _run_test_procs(binary, sel, allow_args, jobs):
         ex.shutdown(wait=True)
 
 
-def run_tests(binary, path, allows, filt, jobs=1):
+TEST_CLOCK = 1767225600000     # (v0.6) --sandbox: now_ms da siempre esto (2026-01-01 00:00 UTC) salvo --clock=MS
+
+
+def _copy_fixtures(src, dst, budget=64 << 20):
+    """Copia los archivos regulares de src (sin seguir enlaces) a dst, con tope de tamaño total."""
+    import shutil, stat
+    for root, dirs, files in os.walk(src, followlinks=False):
+        rel = os.path.relpath(root, src)
+        for d_ in dirs:
+            if not os.path.islink(os.path.join(root, d_)):
+                os.makedirs(os.path.join(dst, rel, d_), mode=0o700, exist_ok=True)
+        for f_ in files:
+            sp_ = os.path.join(root, f_)
+            st = os.lstat(sp_)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            budget -= st.st_size
+            if budget < 0:
+                raise EnvProblem("--fixtures: más de 64 MiB de archivos")
+            shutil.copyfile(sp_, os.path.join(dst, rel, f_), follow_symlinks=False)
+
+
+def run_tests(binary, path, allows, filt, jobs=1, seed=0, cases=PROP_CASES, sandbox=False, clock=TEST_CLOCK, fixtures=None):
     """tenaxo test: ejecuta cada `test fn` en SU PROCESO (el ejecutable se arranca una vez por test con TENAXO_TEST_INDEX=N): un assert
     fallido (código 72), un error de ejecución (70), una señal o un test que no acaba no impiden los demás. stdin es /dev/null.
     La salida de cada test se lee con tope (`run_capped`): un test que inunda la salida falla solo ese test."""
@@ -1010,9 +1190,36 @@ def run_tests(binary, path, allows, filt, jobs=1):
     ok = bad = 0
     sp = safe_path(path)
     allow_args = [x for a in allows for x in ("--allow", a)]
+
+    def argf():
+        """Argumentos y entorno de UNA ejecución de un test. Con --sandbox, una carpeta nueva y vacía (o con los --fixtures) que el test
+        lee y escribe con read:/write: (rutas relativas a ella), el reloj fijo y stderr; se borra al terminar."""
+        if not sandbox:
+            return allow_args, {}, lambda: None
+        d = make_temp("tenaxo-sb-")
+        if fixtures:
+            _copy_fixtures(fixtures, d)
+        args = ["--allow", "read:" + d, "--allow", "write:" + d, "--allow", "clock", "--allow", "stderr"] + allow_args
+
+        def done():
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+            if d in _TEMPS:
+                _TEMPS.remove(d)
+        return args, {"TENAXO_TEST_CLOCK": str(clock)}, done
     if filt and not sel:        # (o3) una errata en el filtro no debe pasar por «todo bien» en silencio
         print(f"tenaxo: ningún test contiene '{safe_path(filt[0])[:60]}' en su nombre (--filter): no se ejecutó ninguno", file=sys.stderr)
-    for (i, name, line), (rc, out_b, err_b, tot) in zip(sel, _run_test_procs(binary, sel, allow_args, jobs)):
+    props_of = dict(enumerate(LAST_TEST_PROPS))
+    plain = [x for x in sel if not props_of.get(x[0])]
+    results, notes = {}, {}
+    for x, r in zip(plain, _run_test_procs(binary, plain, argf, jobs)):
+        results[x[0]] = r
+    for x in sel:
+        if props_of.get(x[0]):
+            results[x[0]], notes[x[0]] = _prop_test(binary, x[0], x[1], props_of[x[0]], argf, seed, cases)
+    for (i, name, line) in sel:
+        rc, out_b, err_b, tot = results[i]
+        note = notes.get(i)
         err = err_b.decode("utf-8", "replace")
         # (H8 fix2 n1) el diagnóstico de un test sale SOLO del canal del runtime (nunca de lo que el test escribió en stderr:
         # sin «última línea», sin falsificación, aunque stderr se haya truncado, cerrado o acabe sin salto de línea)
@@ -1023,7 +1230,7 @@ def run_tests(binary, path, allows, filt, jobs=1):
         trunc = [(n_, tot[k]) for n_, k in (("stdout", "out"), ("stderr", "err")) if tot[k] > TEST_OUT_CAP]
         if rc == 0:
             ok += 1
-            print(tr_line(f"  ok      {name}"))
+            print(tr_line(f"  ok      {name}") + (f" ({note})" if note else ""))
             continue
         bad += 1
         if rc == 72 and rec_lines:
@@ -1048,6 +1255,8 @@ def run_tests(binary, path, allows, filt, jobs=1):
         else:
             print(tr_line(f"  FALLO   {name}"))
             print(f"          terminó con el código {rc}" + (f": {show_line(diag)}" if diag else ""))
+        if note:
+            print(f"          {show_line(note, 600)}")
         if out_b.strip():
             for ln_ in out_b.decode("utf-8", "replace").rstrip("\n").split("\n")[:10]:      # solo \n separa líneas (un \r se escapa al mostrarlo)
                 print(tr_line(f"          | {show_line(ln_)}"))
@@ -1119,7 +1328,7 @@ def main(argv):
     # (m5) nada desconocido se ignora: una errata como --alow=write no puede dar un programa «sin permisos» en silencio
     for f in flag_list:
         if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
-                or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and f.startswith(("--filter=", "--jobs=")))):
+                or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and (f == "--sandbox" or f.startswith(("--filter=", "--jobs=", "--seed=", "--cases=", "--clock=", "--fixtures="))))):
             print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
             return 2
     # (r2) una opción repetida no se acepta en silencio (--sanitize --sanitize, --mem-limit=16 --mem-limit=32) ni una opción
@@ -1141,6 +1350,26 @@ def main(argv):
             print(f"tenaxo: opción repetida '{safe_path(opt)}'", file=sys.stderr)
             return 2
         seen.add(opt)
+        if opt in ("--sandbox", "--fixtures", "--clock"):
+            if opt != "--sandbox" and "--sandbox" not in flag_list:
+                print(f"tenaxo: {opt} solo tiene efecto con --sandbox", file=sys.stderr)
+                return 2
+            if opt == "--fixtures" and not os.path.isdir(f.split("=", 1)[1]):
+                print(f"tenaxo: --fixtures necesita una carpeta, no '{safe_path(f.split('=', 1)[1][:60])}'", file=sys.stderr)
+                return 2
+            if opt == "--clock" and not re.fullmatch(r"-?[0-9]{1,18}", f.split("=", 1)[1]):
+                print("tenaxo: --clock=MS necesita los milisegundos desde 1970 (un entero)", file=sys.stderr)
+                return 2
+            if opt == "--sandbox" and any(a_.split(":")[0] in ("read", "write", "clock") for a_ in allows):
+                print("tenaxo: con --sandbox, read, write y clock los da la propia caja de arena (quita esos --allow)", file=sys.stderr)
+                return 2
+            continue
+        if opt in ("--seed", "--cases"):     # (v0.6) tests por propiedades: semilla 0..2^31-1; casos 1..100000
+            v = f.split("=", 1)[1]
+            if not (v.isascii() and v.isdigit() and len(v) <= 10 and (int(v) < 2 ** 31 if opt == "--seed" else 1 <= int(v) <= 100000)):
+                print(f"tenaxo: {opt} necesita un número entero (--seed=0..2147483647, --cases=1..100000), no '{safe_path(v[:20])}'", file=sys.stderr)
+                return 2
+            continue
         if opt == "--jobs":          # (v0.4) tests a la vez: 1..64 en ASCII (por defecto 1, uno tras otro)
             v = f.split("=", 1)[1]
             if not (v.isascii() and v.isdigit() and 1 <= int(v) <= 64):
@@ -1337,7 +1566,12 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
             return 0
         if cmd == "test":
             return run_tests(binary, path, allows, [f.split("=", 1)[1] for f in flags if f.startswith("--filter=")],
-                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--jobs=")), 1))
+                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--jobs=")), 1),
+                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--seed=")), 0),
+                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--cases=")), PROP_CASES),
+                             "--sandbox" in flags,
+                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--clock=")), TEST_CLOCK),
+                             next((f.split("=", 1)[1] for f in flags if f.startswith("--fixtures=")), None))
         sys.stdout.flush()
         try:
             p = spawn([binary] + [x for a in allows for x in ("--allow", a)] + (["--"] + prog_args if prog_args is not None else []), False)

@@ -641,6 +641,7 @@ def show(text):
     return re.sub(r"[A-Za-z_][A-Za-z0-9_]*", lambda mo: DISPLAY.get(mo.group(0), mo.group(0)), text)
 
 
+LAST_TEST_PROPS = []
 LAST_TESTS = []     # (H8) [(nombre, línea)] de los `test fn` del último programa compilado con tests="run"/"check"
 
 
@@ -665,6 +666,9 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
     csrc = tr_c(g.gen())
     LAST_IO = g.io
     LAST_TESTS = [(t["name"], t["tok"].line) for t in g.tests]
+    # (v0.6) tipos de los valores que genera `tenaxo test` para cada test por propiedades ([] si no tiene)
+    global LAST_TEST_PROPS
+    LAST_TEST_PROPS = [[(n, pt) for n, pt, _ in g.prop_params(tf)] for tf in g.test_fns] if tests != "ignore" else []
     return csrc
 
 

@@ -1,0 +1,6 @@
+struct P {
+    x: Int
+}
+
+test fn t(p: P) {
+}

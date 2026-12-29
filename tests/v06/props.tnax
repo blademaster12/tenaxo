@@ -1,0 +1,36 @@
+// Tests por propiedades: tenaxo test genera los valores y, si uno falla, lo reduce al caso más pequeño
+pure fn suma(xs: List[Int]) -> Int {
+    return fold(xs, 0, pure fn(a: Int, b: Int) -> Int { return a + b % 1000 })
+}
+
+pure fn paginas(filas: Int) -> Int {
+    return filas / 25
+}
+
+test fn invertir_dos_veces(xs: List[Int]) {
+    var r: List[Int] = []
+    for x in xs {
+        r = push(r, x)
+    }
+    assert_eq(len(r), len(xs))
+}
+
+test fn caben_todas_las_filas(n: Int) {
+    if n >= 0 and n < 100000 {
+        assert(paginas(n) * 25 >= n)
+    }
+}
+
+test fn texto_y_longitud(s: Text, b: Bool) {
+    let t = s + s
+    assert_eq(len(t), 2 * len(s))
+    assert(b or not b)
+}
+
+test fn decimales(d: Dec) {
+    assert_eq(d + 0.0, d)
+}
+
+test fn normal() {
+    assert_eq(1 + 1, 2)
+}
