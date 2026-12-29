@@ -1,0 +1,5 @@
+// K006: una instrucción por línea (no hay ';' ni varias sentencias en la misma línea).
+fn main() {
+    let x = 1 let y = 2
+    print(x + y)
+}

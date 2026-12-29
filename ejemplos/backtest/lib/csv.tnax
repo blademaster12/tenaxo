@@ -1,0 +1,318 @@
+// std/csv.tnax: CSV (RFC 4180) para Tenaxo, escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/csv.tnax) e impórtalo con `import "lib/csv.tnax"`.
+//   match csv.parse("a,b\r\nc,d") {
+//       Ok(filas) => { print(csv.stringify(filas)) }
+//       Err(e) => { print(e) }
+//   }
+// Decisiones:
+// - Formato RFC 4180: los campos pueden ir entre comillas dobles; dentro de las comillas, "" es una
+//   comilla literal y puede haber comas y saltos de línea. Final de línea: \n o \r\n (también se
+//   acepta un \r suelto, como el módulo csv de Python, que es el oráculo).
+// - Un salto de línea al final NO añade una fila vacía (como en Python). En cambio, un terminador de
+//   línea en sí mismo sí produce un registro: "\r\n" es un registro SIN campos (como en el módulo
+//   csv de Python, que es el oráculo; el RFC 4180 lo diría un campo vacío).
+// - Errores (con el número de línea, contando desde 1): comilla sin cerrar, y cualquier carácter
+//   después de la comilla de cierre de un campo entrecomillado.
+// - Una comilla que NO está al principio de un campo es un carácter normal (como en Python): "ab\"cd"
+//   vale.
+// - Escritura: field entrecomilla un campo solo si contiene el separador, ", \r o \n (la regla del
+//   enunciado). row y stringify siguen al escritor de Python: una fila con un ÚNICO campo vacío se
+//   escribe como "" (entrecomillado), porque si no se releería como una fila sin campos; con dos o
+//   más campos, un campo vacío va sin comillas. Así, stringify y parse son inversos.
+// - Nombres: se piden parse, field, row y stringify; ninguno choca con la biblioteca interna de
+//   Tenaxo (§4b de la SPEC), así que se conservan los nombres pedidos. "parse_row" y las variantes
+//   con separador propio (parse_sep, row_sep) también son públicos.
+// - El separador propio es un byte (0..255); los separadores de un byte ASCII (", "; "\t" "|") son
+//   exactos. Un byte >= 128 se escribe con su codificación UTF-8 (2 bytes), así que sep_text de ese
+//   valor devuelve 2 bytes y no 1: es un límite documentado.
+// - Sin E/S: el módulo solo maneja texto.
+// - Coste lineal en el tamaño de la entrada; todo con bucles, sin recursión, así que un archivo
+//   enorme no desborda la pila.
+
+pure fn at(s: Text, i: Int) -> Int {
+    match byte_at(s, i) {
+        Some(b) => {
+            return b
+        }
+        None => {
+            return -1
+        }
+    }
+}
+
+// un error de sintaxis, con el número de línea (desde 1)
+pure fn fail(msg: Text, linea: Int) -> Text {
+    return "CSV: \(msg) (línea \(linea))"
+}
+
+// ---- lector
+
+struct Reg {
+    // los campos del registro; None si no queda ningún registro
+    fila: Maybe[List[Text]]
+    // los bytes que quedan por leer del texto original
+    i: Int
+    // la línea donde empieza el registro siguiente (desde 1)
+    linea: Int
+}
+
+// Lee un registro CSV del texto s, empezando en i0, con el separador sep.
+// Devuelve Err si el texto no es un registro válido (campo sin cerrar o carácter tras la comilla).
+// Los errores dicen la línea donde empieza el registro que falla (desde 1).
+//
+// Los caracteres especiales (", \r, \n y el separador) son ASCII, así que nunca están en medio de un
+// carácter UTF-8: el texto se copia por trozos (s[start..i]) y nunca byte a byte, que partiría un
+// carácter de varios bytes (K082).
+pure fn lee_reg(s: Text, i0: Int, sep: Int, linea0: Int) -> Result[Reg] {
+    var acc = ""
+    var fila: List[Text] = []
+    // st: 0 = inicio de campo, 1 = dentro de comillas, 2 = campo sin comillas,
+    //     3 = recién cerrada la comilla de cierre
+    var st = 0
+    var i = i0
+    // inicio del trozo de texto que falta por copiar a acc
+    var start = i0
+    var linea = linea0
+    while true {
+        let c = at(s, i)
+        if c == -1 {
+            // fin del texto: el campo en curso se cierra (puede estar vacío)
+            if st == 1 {
+                return Err(fail("comilla sin cerrar", linea0))
+            }
+            if start < i {
+                acc = acc + s[start..i]
+            }
+            fila = push(fila, acc)
+            return Ok(Reg { fila: Some(fila), i: i, linea: linea })
+        }
+        if st == 1 {
+            // dentro de comillas
+            if c == 34 {
+                if start < i {
+                    acc = acc + s[start..i]
+                }
+                if at(s, i + 1) == 34 {
+                    acc = acc + "\""
+                    i = i + 2
+                } else {
+                    st = 3
+                    i = i + 1
+                }
+                start = i
+            } else {
+                if c == 10 {
+                    linea = linea + 1
+                }
+                i = i + 1
+            }
+        } else if st == 3 {
+            // después de la comilla de cierre: solo cabe el separador o el fin de línea
+            if c == sep {
+                fila = push(fila, acc)
+                acc = ""
+                st = 0
+                i = i + 1
+                start = i
+            } else if c == 10 or c == 13 {
+                fila = push(fila, acc)
+                var salta = 1
+                if c == 13 and at(s, i + 1) == 10 {
+                    salta = 2
+                }
+                return Ok(Reg { fila: Some(fila), i: i + salta, linea: linea + 1 })
+            } else {
+                return Err(fail("carácter después de la comilla de cierre", linea0))
+            }
+        } else if st == 2 {
+            // campo sin comillas: el separador y el fin de línea lo cierran
+            if c == sep {
+                if start < i {
+                    acc = acc + s[start..i]
+                }
+                fila = push(fila, acc)
+                acc = ""
+                st = 0
+                i = i + 1
+                start = i
+            } else if c == 10 or c == 13 {
+                if start < i {
+                    acc = acc + s[start..i]
+                }
+                fila = push(fila, acc)
+                var salta = 1
+                if c == 13 and at(s, i + 1) == 10 {
+                    salta = 2
+                }
+                return Ok(Reg { fila: Some(fila), i: i + salta, linea: linea + 1 })
+            } else {
+                i = i + 1
+            }
+        } else {
+            // st == 0: inicio de campo
+            if c == 34 {
+                st = 1
+                i = i + 1
+                start = i
+            } else if c == sep {
+                fila = push(fila, "")
+                i = i + 1
+                start = i
+            } else if c == 10 or c == 13 {
+                // una línea vacía: en Python una fila en blanco no tiene ningún campo
+                if len(fila) > 0 {
+                    fila = push(fila, "")
+                }
+                var salta = 1
+                if c == 13 and at(s, i + 1) == 10 {
+                    salta = 2
+                }
+                return Ok(Reg { fila: Some(fila), i: i + salta, linea: linea + 1 })
+            } else {
+                st = 2
+                i = i + 1
+            }
+        }
+    }
+    return Err(fail("registro sin cerrar", linea))
+}
+
+// Parsea todas las filas de un texto CSV (separador de campos: la coma).
+pub pure fn parse(t: Text) -> Result[List[List[Text]]] {
+    return parse_sep(t, 44)
+}
+
+// Parsea las filas de un texto CSV con otro separador de campos (un byte).
+pub pure fn parse_sep(t: Text, sep: Int) -> Result[List[List[Text]]] {
+    var filas: List[List[Text]] = []
+    var i = 0
+    var linea = 1
+    while i < len(t) {
+        let r = lee_reg(t, i, sep, linea)?
+        match r.fila {
+            Some(f) => {
+                filas = push(filas, f)
+                i = r.i
+                linea = r.linea
+            }
+            None => {
+                i = r.i
+            }
+        }
+    }
+    return Ok(filas)
+}
+
+// Parsea una sola fila CSV (un registro). Err si el texto no es un registro válido.
+pub pure fn parse_row(t: Text) -> Result[List[Text]] {
+    return parse_row_sep(t, 44)
+}
+
+// Parsea una sola fila CSV con otro separador de campos (un byte).
+pub pure fn parse_row_sep(t: Text, sep: Int) -> Result[List[Text]] {
+    let r = lee_reg(t, 0, sep, 1)?
+    match r.fila {
+        Some(f) => {
+            return Ok(f)
+        }
+        None => {
+            return Ok([])
+        }
+    }
+}
+
+// ---- escritura
+
+// Un campo CSV: entrecomillado solo si hace falta (si contiene , " \r o \n).
+pub pure fn field(s: Text) -> Text {
+    return field_sep(s, 44)
+}
+
+// Un campo CSV con otro separador de campos (un byte): entrecomillado solo si hace falta.
+pub pure fn field_sep(s: Text, sep: Int) -> Text {
+    if not necesita_comillas_sep(s, sep) {
+        return s
+    }
+    var partes: List[Text] = ["\""]
+    var start = 0
+    for i in 0..len(s) {
+        if at(s, i) == 34 {
+            // la comilla se dobla; el trozo anterior se copia tal cual
+            if start < i {
+                partes = push(partes, s[start..i])
+            }
+            partes = push(partes, "\"\"")
+            start = i + 1
+        }
+    }
+    if start < len(s) {
+        partes = push(partes, s[start..len(s)])
+    }
+    partes = push(partes, "\"")
+    return join(partes, "")
+}
+
+pure fn necesita_comillas_sep(s: Text, sep: Int) -> Bool {
+    for i in 0..len(s) {
+        let c = at(s, i)
+        if c == sep or c == 34 or c == 10 or c == 13 {
+            return true
+        }
+    }
+    return false
+}
+
+// Una fila CSV: los campos separados por comas.
+pub pure fn row(fs: List[Text]) -> Text {
+    return row_sep(fs, 44)
+}
+
+// Una fila CSV con otro separador de campos (un byte).
+pub pure fn row_sep(fs: List[Text], sep: Int) -> Text {
+    var partes: List[Text] = []
+    for i in 0..len(fs) {
+        if i > 0 {
+            partes = push(partes, sep_text(sep))
+        }
+        if len(fs) == 1 and fs[0] == "" {
+            // como el escritor de Python: un único campo vacío se escribe entrecomillado ("")
+            // para que la fila no se relea como una fila sin campos
+            partes = push(partes, "\"\"")
+        } else {
+            partes = push(partes, field_sep(fs[i], sep))
+        }
+    }
+    return join(partes, "")
+}
+
+// el separador de campos como texto (un byte)
+pure fn sep_text(sep: Int) -> Text {
+    match from_code(sep) {
+        Some(t) => {
+            return t
+        }
+        None => {
+            return ""
+        }
+    }
+}
+
+// Un CSV completo: las filas separadas por \r\n, y \r\n también al final.
+pub pure fn stringify(rows: List[List[Text]]) -> Text {
+    var partes: List[Text] = []
+    for i in 0..len(rows) {
+        partes = push(partes, row(rows[i]))
+        partes = push(partes, "\r\n")
+    }
+    return join(partes, "")
+}
+
+// Un CSV completo con otro separador de campos (un byte): las filas separadas por \r\n.
+pub pure fn stringify_sep(rows: List[List[Text]], sep: Int) -> Text {
+    var partes: List[Text] = []
+    for i in 0..len(rows) {
+        partes = push(partes, row_sep(rows[i], sep))
+        partes = push(partes, "\r\n")
+    }
+    return join(partes, "")
+}

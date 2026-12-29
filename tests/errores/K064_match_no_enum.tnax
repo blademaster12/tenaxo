@@ -1,0 +1,7 @@
+// K064: match trabaja con Maybe, Result o un enum, no con un Int.
+fn main() {
+    match 1 {
+        Some(x) => { print(x) }
+        None => { print(0) }
+    }
+}

@@ -129,6 +129,8 @@ def examples():
 def compile_errors():
     d = os.path.join(ROOT, "tests", "errores")
     for f in sorted(os.listdir(d)):
+        if not f.endswith(".tnax"):     # tests/errores/modulos/: módulos que importan los casos, no casos
+            continue
         want = f.split("_")[0]
         try:
             r = run(["check", os.path.join(d, f), "--json"])
@@ -4407,6 +4409,9 @@ def h8_fmt_fuzz(n_mut=200, seed=88):
             with open(tmp, "wb") as fh:
                 fh.write(text.encode())
             a, b = diag(f, src), diag(tmp, text.encode())
+            # (v0.7) un mensaje que nombra el archivo (K029: la cadena de importaciones) nombra la copia temporal
+            if len(b) == 3:
+                b = (b[0], b[1], b[2].replace(".fmt_fuzz_tmp.tnax", os.path.basename(f)))
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -6486,7 +6491,9 @@ def v04_wasm():
     b = run(["build", rec, "--wasm", "-o", os.path.join(tmp, "rec.wasm")])
     r = subprocess.run(["node", "--no-warnings", runner, os.path.join(tmp, "rec.wasm")], capture_output=True, timeout=120)
     check("v04/wasm: recursión sin fin = trap, código 70, sin salida", b.returncode == 0 and r.returncode == 70 and r.stdout == b"", repr((b, r)))
-    for args, why in ((["build", os.path.join(ROOT, "ejemplos", "io_eco.tnax"), "--wasm", "-o", os.path.join(tmp, "x.wasm")], "use io"),
+    htp = os.path.join(tmp, "h.tnax")
+    open(htp, "w").write('use io\n\nfn main(ctx: Ctx) {\n    match http_get(ctx, "http://127.0.0.1/") {\n        Ok(_) => {\n        }\n        Err(_) => {\n        }\n    }\n}\n')
+    for args, why in ((["build", htp, "--wasm", "-o", os.path.join(tmp, "x.wasm")], "http (v0.6: use io sí)"),
                       (["build", hello, "--wasm", "--sanitize", "-o", os.path.join(tmp, "y.wasm")], "--sanitize"),
                       (["run", hello, "--wasm"], "run")):
         r = run(args)
@@ -6622,7 +6629,7 @@ def v05_ffi():
 
 def v05_par_map():
     """v0.5: par_map da lo mismo que map (también con --sanitize y clang); un desbordamiento de pila o un error en un hilo
-    terminan con el mensaje y el código 70 de siempre; los tipos y capturas que podrían compartirse entre hilos son K099; y un
+    terminan con el mensaje y el código 70 de siempre; una función impura, un resultado con referencias o una variable de tipo función son K099 (v0.7: elementos y capturas de cualquier tipo); y un
     programa sin par_map no lleva hilos (el C no define K_THREADS ni se enlaza con pthread)."""
     import shutil as _sh
     d = os.path.join(ROOT, "tests", "v05")
@@ -6638,10 +6645,8 @@ def v05_par_map():
         r = run(["run", os.path.join(d, f)], timeout=300)
         check(f"v05/par_map/{f}", r.returncode == 70 and msg.encode() in r.stderr, repr((r.returncode, r.stderr[-300:])))
     tmp = tempfile.mkdtemp(prefix="tenaxo-par-")
-    for name, body in (("texto", 'fn main() {\n    print(par_map(["a"], pure fn(x: Text) -> Int { return len(x) }))\n}\n'),
-                       ("impura", "fn main() {\n    print(par_map([1], fn(x: Int) -> Int { return x }))\n}\n"),
+    for name, body in (("impura", "fn main() {\n    print(par_map([1], fn(x: Int) -> Int { return x }))\n}\n"),
                        ("resultado", "fn main() {\n    print(par_map([1], pure fn(x: Int) -> Text { return text(x) }))\n}\n"),
-                       ("captura", 'fn main() {\n    let s = "ab"\n    print(par_map([1], pure fn(x: Int) -> Int { return x + len(s) }))\n}\n'),
                        ("variable", "fn main() {\n    let f = pure fn(x: Int) -> Int { return x }\n    print(par_map([1], f))\n}\n")):
         f = os.path.join(tmp, name + ".tnax")
         with open(f, "w") as fh:
@@ -6699,6 +6704,211 @@ def v06_sandbox():
     check("v06/sandbox/allow-repetido", r.returncode == 2, repr(r.stderr[-200:]))
     r = run(["test", "--sandbox", "--fixtures=/no/existe", f])
     check("v06/sandbox/fixtures-mal", r.returncode == 2, repr(r.stderr[-200:]))
+
+
+def v06_wasm_io():
+    """v0.6: `use io` en WebAssembly: io_eco, io_csv y cli_args dan lo mismo que el binario nativo con node tools/run-wasm.mjs; los enlaces
+    simbólicos (también hacia fuera del directorio capa), '..', rutas absolutas y la falta de capacidad se rechazan como en nativo."""
+    import shutil as _sh
+    node = _sh.which("node")
+    if not node:
+        print("  (v06_wasm_io omitido: no hay node)")
+        return
+    tmp = tempfile.mkdtemp(prefix="tenaxo-wio-")
+    runner = os.path.join(ROOT, "tools", "run-wasm.mjs")
+
+    def wasm(src):
+        out = os.path.join(tmp, os.path.basename(src) + ".wasm")
+        r = run(["build", "--wasm", src, "-o", out], timeout=300)
+        if r.returncode != 0 and b"K903" in r.stderr:
+            return None
+        check(f"v06/wasm-io/build {os.path.basename(src)}", r.returncode == 0, repr(r.stderr[-300:]))
+        return out
+
+    def both(src, args, stdin=b""):
+        w = wasm(src)
+        if w is None:
+            return None
+        a = subprocess.run([node, "--no-warnings", runner, w, *args], input=stdin, capture_output=True, timeout=120)
+        b = subprocess.run([*TENAXO, "run", src, *args], input=stdin, capture_output=True, timeout=120)
+        return a, b
+    ex = os.path.join(ROOT, "ejemplos")
+    r = both(os.path.join(ex, "io_eco.tnax"), ["--allow", "read", "--allow", "write"], b"a\n\nb\r\n\xc3\xb1")
+    if r is None:
+        print("  (v06_wasm_io omitido: falta wasi-libc)")
+        return
+    check("v06/wasm-io/io_eco", (r[0].returncode, r[0].stdout) == (r[1].returncode, r[1].stdout), repr((r[0].stdout, r[1].stdout)))
+    args = ["--allow", "args", "--allow", "write", "--allow", "stderr", "--allow", "read:" + os.path.join(ex, "datos"), "--", "funding.csv"]
+    r = both(os.path.join(ex, "cli_args.tnax"), args)
+    check("v06/wasm-io/cli_args", (r[0].returncode, r[0].stdout, r[0].stderr) == (r[1].returncode, r[1].stdout, r[1].stderr), repr((r[0].stdout[-200:], r[0].stderr[-200:])))
+    datos, salida = os.path.join(tmp, "datos"), os.path.join(tmp, "salida")
+    os.makedirs(datos); os.makedirs(salida); os.makedirs(os.path.join(datos, "sub"))
+    open(os.path.join(datos, "cartera.csv"), "w").write("BTC,2,43000.5\nETH,10,2250.25\nSOL,100,98.4\n")
+    w = wasm(os.path.join(ex, "io_csv.tnax"))
+    a = subprocess.run([node, "--no-warnings", runner, w, "--allow", "write", "--allow", "read:" + datos, "--allow", "write:" + salida], capture_output=True, timeout=120)
+    check("v06/wasm-io/io_csv", a.returncode == 0 and a.stdout == b"total 118343.5 (89 bytes escritos)\n" and
+          open(os.path.join(salida, "resumen.txt")).read().endswith("total 118343.5\n") and os.listdir(salida) == ["resumen.txt"], repr((a.stdout, a.stderr[-200:])))
+    os.symlink("/etc/passwd", os.path.join(datos, "enlace.txt"))
+    os.symlink("/etc", os.path.join(datos, "subenlace"))
+    src = os.path.join(tmp, "esc.tnax")
+    with open(src, "w") as fh:
+        fh.write('use io\n\nfn prueba(ctx: Ctx, p: Text) {\n    match read_file(ctx, p) {\n        Ok(t) => {\n            let n = write_line(ctx, "LEIDO")\n'
+                 '            match n {\n                Ok(_) => {\n                }\n                Err(_) => {\n                }\n            }\n        }\n'
+                 '        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(_) => {\n                }\n                Err(_) => {\n                }\n            }\n        }\n    }\n}\n\n'
+                 'fn main(ctx: Ctx) {\n    prueba(ctx, "enlace.txt")\n    prueba(ctx, "subenlace/passwd")\n    prueba(ctx, "sub/../cartera.csv")\n'
+                 '    prueba(ctx, "/etc/passwd")\n    prueba(ctx, "cartera.csv")\n}\n')
+    r = both(src, ["--allow", "write", "--allow", "read:" + datos])
+    lines = r[0].stdout.decode().split("\n")
+    check("v06/wasm-io/sin-escapes", r[0].stdout.count(b"LEIDO") == 1 and lines[4] == "LEIDO" and b"K092" in r[0].stdout and b"K091" in r[0].stdout,
+          r[0].stdout.decode()[-400:])
+    r = both(src, ["--allow", "write"])
+    check("v06/wasm-io/sin-capacidad", r[0].stdout.count(b"K090") == 5, r[0].stdout.decode()[-300:])
+    # (v0.7, árbitro r1) una FIFO dentro de la capa: en WASI no hay O_PATH y abrirla para mirarla se quedaba colgado para siempre;
+    # ahora se mira sin abrir (fstatat) y da K092 como en nativo, al leer y al escribir; también una carpeta y un componente FIFO
+    fd = os.path.join(tmp, "fifos")
+    os.makedirs(os.path.join(fd, "carpeta"))
+    os.mkfifo(os.path.join(fd, "tubo"))
+    src = os.path.join(tmp, "fifo.tnax")
+    with open(src, "w") as fh:
+        fh.write('use io\n\nfn di(ctx: Ctx, t: Text) {\n    match write_line(ctx, t) {\n        Ok(_) => {\n        }\n        Err(_) => {\n        }\n    }\n}\n\n'
+                 'fn lee(ctx: Ctx, p: Text) {\n    match read_file(ctx, p) {\n        Ok(t) => {\n            di(ctx, "LEIDO")\n        }\n        Err(e) => {\n            di(ctx, e)\n        }\n    }\n}\n\n'
+                 'fn escribe(ctx: Ctx, p: Text) {\n    match write_file(ctx, p, "x") {\n        Ok(_) => {\n            di(ctx, "ESCRITO")\n        }\n        Err(e) => {\n            di(ctx, e)\n        }\n    }\n}\n\n'
+                 'fn main(ctx: Ctx) {\n    lee(ctx, "tubo")\n    lee(ctx, "carpeta")\n    lee(ctx, "tubo/x")\n    escribe(ctx, "tubo")\n    escribe(ctx, "carpeta")\n}\n')
+    w = wasm(src)
+    try:
+        a = subprocess.run([node, "--no-warnings", runner, w, "--allow", "write", "--allow", "read:" + fd, "--allow", "write:" + fd],
+                           capture_output=True, timeout=60)
+        b = subprocess.run([*TENAXO, "run", src, "--allow", "write", "--allow", "read:" + fd, "--allow", "write:" + fd], capture_output=True, timeout=120)
+        check("v06/wasm-io/fifo-sin-bloqueo", a.stdout == b.stdout and a.stdout.count(b"K092") == 5 and b"LEIDO" not in a.stdout,
+              repr((a.stdout, b.stdout)))
+    except subprocess.TimeoutExpired:
+        check("v06/wasm-io/fifo-sin-bloqueo", False, "colgado con una FIFO")
+    check("v06/wasm-io/fifo-intacta", sorted(os.listdir(fd)) == ["carpeta", "tubo"], repr(sorted(os.listdir(fd))))
+    # (v0.7, árbitro r2) Node da tuberías no bloqueantes: una línea de 200 KB por una tubería se leía como K094 y una salida grande
+    # se cortaba con código 74 (EAGAIN tratado como error); además el mensaje del 74 se leía 3 bytes de más en inglés
+    w = wasm(os.path.join(ex, "io_eco.tnax"))
+    big = b"x" * 200000 + b"\n"
+    bad = 0
+    for _ in range(5):
+        a = subprocess.run([node, "--no-warnings", runner, w, "--allow", "read", "--allow", "write"], input=big, capture_output=True, timeout=120)
+        b = subprocess.run([*TENAXO, "run", os.path.join(ex, "io_eco.tnax"), "--allow", "read", "--allow", "write"], input=big, capture_output=True, timeout=120)
+        bad += (a.returncode, a.stdout) != (b.returncode, b.stdout)
+    check("v06/wasm-io/tuberia-lectura-grande", bad == 0, f"{bad}/5 distintos")
+    a = subprocess.run(f"{node} --no-warnings {runner} {w} --allow read --allow write | wc -c", shell=True, input=big * 40, capture_output=True, timeout=300)
+    b = subprocess.run([*TENAXO, "run", os.path.join(ex, "io_eco.tnax"), "--allow", "read", "--allow", "write"], input=big * 40, capture_output=True, timeout=300)
+    check("v06/wasm-io/tuberia-salida-grande", a.stdout.strip() == str(len(b.stdout)).encode() and b.returncode == 0, repr((a.stdout, len(b.stdout), a.stderr[-200:])))
+
+
+def v07_par_map_caps():
+    """v0.7: par_map con elementos de cualquier tipo y lambdas que capturan textos, listas, mapas y structs. Los hilos
+    amplían a la vez el mismo texto y la misma lista capturados (comparten búfer): el resultado debe ser idéntico al de
+    map() con gcc, --sanitize y clang. Un programa sin par_map sigue sin atómicos (binario de siempre)."""
+    import shutil as _sh
+    f = os.path.join(ROOT, "tests", "v07", "par_map_caps.tnax")
+    want = b"true true 202138890 61764131 [13, 13, 10] 21 64\n"
+    for extra, env in (([], {}), (["--sanitize"], {}), ([], {"TENAXO_CC": "clang"} if _sh.which("clang") else None)):
+        if env is None:
+            continue
+        for rep in range(3):
+            r = subprocess.run([*TENAXO, "run", *extra, f], capture_output=True, timeout=600, env=dict(os.environ, **env))
+            check(f"v07/par_map_caps/{'+'.join(extra + list(env.values())) or 'gcc'}/{rep}", r.returncode == 0 and r.stdout == want,
+                  repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+    r = run(["run", "--mem-limit=64", os.path.join(ROOT, "tests", "v07", "par_map_mem.tnax")], timeout=600)
+    check("v07/par_map_caps/memoria-comun", r.returncode == 0 and r.stdout == b"2000000\n", repr((r.returncode, r.stderr[-300:])))
+    r = run(["c", f])
+    check("v07/par_map_caps/atomicos", r.returncode == 0 and b"#define K_THREADS 1" in r.stdout and b"k_claim(&" in r.stdout)
+    r = run(["c", os.path.join(ROOT, "ejemplos", "funcional.tnax")])
+    check("v07/par_map_caps/sin-hilos", r.returncode == 0 and b"#define K_THREADS 1" not in r.stdout)
+
+
+def v06_new():
+    """v0.6: `tenaxo new NOMBRE` crea un proyecto mínimo (main.tnax, lib.tnax, tests.tnax, README.md, .gitignore) que compila,
+    se ejecuta y pasa sus tests; el nombre tiene que ser un identificador válido y la carpeta no puede existir."""
+    tmp = tempfile.mkdtemp(prefix="tenaxo-new-")
+    r = subprocess.run(TENAXO + ["new", "proyecto"], capture_output=True, cwd=tmp, timeout=60)
+    check("v06/new/crea", r.returncode == 0 and r.stdout == b"", (r.stdout + r.stderr)[-300:])
+    d = os.path.join(tmp, "proyecto")
+    want = ("main.tnax", "lib.tnax", "tests.tnax", "README.md", ".gitignore")
+    got = tuple(sorted(os.listdir(d))) if os.path.isdir(d) else ()
+    check("v06/new/archivos", got == tuple(sorted(want)), repr(got))
+    if got != tuple(sorted(want)):
+        return
+    txt = {f: open(os.path.join(d, f), encoding="utf-8").read() for f in want}
+    check("v06/new/importa-lib", 'import "lib.tnax"' in txt["main.tnax"] and 'import "lib.tnax"' in txt["tests.tnax"], repr(txt["main.tnax"][:200]))
+    check("v06/new/pure", "pure fn doble(x: Int) -> Int" in txt["lib.tnax"], repr(txt["lib.tnax"][:200]))
+    check("v06/new/hola-mundo", "Hola, soy proyecto" in txt["lib.tnax"], repr(txt["lib.tnax"][:200]))
+    check("v06/new/dos-tests", txt["tests.tnax"].count("test fn ") == 2, repr(txt["tests.tnax"][:400]))
+    check("v06/new/test-por-propiedades", "test fn doble_es_puro(x: Int)" in txt["tests.tnax"], repr(txt["tests.tnax"][:400]))
+    check("v06/new/gitignore", "/main" in txt[".gitignore"].splitlines(), repr(txt[".gitignore"][:200]))
+    check("v06/new/readme", "tenaxo.py test proyecto/tests.tnax" in txt["README.md"], repr(txt["README.md"][:400]))
+    # el proyecto compila, se ejecuta y pasa sus tests
+    r = subprocess.run(TENAXO + ["check", os.path.join(d, "main.tnax")], capture_output=True, timeout=120)
+    check("v06/new/check-main", r.returncode == 0, (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["run", os.path.join(d, "main.tnax")], capture_output=True, timeout=300)
+    check("v06/new/run-main", r.returncode == 0 and r.stdout == b"Hola, soy proyecto\n42\n", (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["check", os.path.join(d, "tests.tnax")], capture_output=True, timeout=120)
+    check("v06/new/check-tests", r.returncode == 0, (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["test", os.path.join(d, "tests.tnax")], capture_output=True, timeout=600)
+    o = r.stdout.decode()
+    check("v06/new/test-tests", r.returncode == 0 and "2 pasados, 0 fallados" in o, o[-400:])
+    check("v06/new/propiedades", "(100 casos)" in o, o[-400:])
+    # el nombre tiene que ser un identificador de Tenaxo
+    for bad in ("1abc", "mi proyecto", "a" * 65, "con/palabra", ""):
+        r = subprocess.run(TENAXO + ["new", bad], capture_output=True, cwd=tmp, timeout=60)
+        check(f"v06/new/nombre-invalido[{bad[:12]}]", r.returncode == 2, (r.stdout + r.stderr)[-200:])
+    # la carpeta que ya existe no se toca
+    r = subprocess.run(TENAXO + ["new", "proyecto"], capture_output=True, cwd=tmp, timeout=60)
+    check("v06/new/ya-existe", r.returncode == 2 and b"ya existe" in r.stderr, repr(r.stderr[-200:]))
+    check("v06/new/no-toca", os.path.isfile(os.path.join(d, "main.tnax")) and len(os.listdir(d)) == 5, repr(sorted(os.listdir(d))))
+    # el mensaje va en inglés con --lang=en
+    env = dict(os.environ, TENAXO_LANG="en")
+    r = subprocess.run(TENAXO + ["new", "1abc"], capture_output=True, cwd=tmp, env=env, timeout=60)
+    check("v06/new/mensaje-en", r.returncode == 2 and b"is not valid" in r.stderr, repr(r.stderr[-200:]))
+    # en inglés, el proyecto también: se ejecuta, pasa sus tests y `build` deja el binario que ignora .gitignore
+    r = subprocess.run(TENAXO + ["new", "p2"], capture_output=True, cwd=tmp, env=env, timeout=60)
+    d2 = os.path.join(tmp, "p2")
+    check("v06/new/en-crea", r.returncode == 0 and "Hello, I am p2" in open(os.path.join(d2, "lib.tnax"), encoding="utf-8").read(),
+          (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["run", os.path.join(d2, "main.tnax")], capture_output=True, env=env, timeout=300)
+    check("v06/new/en-run", r.returncode == 0 and r.stdout == b"Hello, I am p2\n42\n", (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["test", os.path.join(d2, "tests.tnax")], capture_output=True, env=env, timeout=600)
+    check("v06/new/en-test", r.returncode == 0 and b"2 passed, 0 failed" in r.stdout, (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["build", "main.tnax"], capture_output=True, cwd=d2, env=env, timeout=300)
+    check("v06/new/en-build", r.returncode == 0 and r.stdout == b"binary: main\n" and os.path.isfile(os.path.join(d2, "main")),
+          (r.stdout + r.stderr)[-300:])
+    # (v0.7, árbitro r1) `new` no admite opciones: --json, --root o una repetida daban 0 y creaban el proyecto
+    for opts in (["--json"], ["--root", "."], ["--json", "--json"], ["--fast"]):
+        r = subprocess.run(TENAXO + ["new", "p3", *opts], capture_output=True, cwd=tmp, timeout=60)
+        check(f"v06/new/sin-opciones[{' '.join(opts)}]", r.returncode == 2 and not os.path.exists(os.path.join(tmp, "p3")), repr(r.stderr[-200:]))
+    rd = open(os.path.join(d2, "README.md"), encoding="utf-8").read()
+    cmd = next((l for l in rd.splitlines() if l.endswith(" run p2/main.tnax")), "")
+    r = subprocess.run(cmd, shell=True, cwd=tmp, capture_output=True, timeout=300, env=env) if cmd else None
+    check("v06/new/readme-ruta", r is not None and r.returncode == 0 and r.stdout == b"Hello, I am p2\n42\n", repr(cmd))
+    r = subprocess.run(TENAXO + ["new"], capture_output=True, cwd=tmp, timeout=60)
+    check("v06/new/sin-nombre", r.returncode == 2, (r.stdout + r.stderr)[-200:])
+
+
+def v07_backtest():
+    """v0.7: ejemplos/backtest (lee el CSV con `use io` y read:DIR, barrida con par_map que captura las filas) da exactamente
+    los números de la referencia en Python (ref.py) y par_map == map."""
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "ejemplos", "backtest", "check.py")], capture_output=True, timeout=900,
+                       env=dict(os.environ, TENAXO_LANG="es"))
+    check("v07/backtest/igual", r.returncode == 0 and b"backtest: igual" in r.stdout and b"par_map == map: true" in r.stdout,
+          repr((r.returncode, r.stdout[-300:], r.stderr[-300:])))
+
+
+def v07_salida_llena():
+    """v0.7 (árbitro r2): el mensaje del código 74 («no se pudo escribir la salida») se escribía con una longitud fija de 36 bytes:
+    en inglés (33) salían 3 bytes de más de la memoria. Ahora es exactamente el mensaje, en los dos idiomas."""
+    if not os.path.exists("/dev/full"):
+        return
+    f = os.path.join(ROOT, "ejemplos", "hola.tnax")
+    if not os.path.exists(f):
+        f = os.path.join(ROOT, "ejemplos", "funcional.tnax")
+    for lang_, want in (("es", b"tenaxo: error al escribir la salida\n"), ("en", b"tenaxo: error writing the output\n")):
+        with open("/dev/full", "wb") as full:
+            r = subprocess.run([*TENAXO, "run", f], stdout=full, stderr=subprocess.PIPE, timeout=300, env=dict(os.environ, TENAXO_LANG=lang_))
+        check(f"v07/salida-llena/{lang_}", r.returncode == 74 and r.stderr.endswith(want) and r.stderr.count(b"tenaxo:") == 1, repr(r.stderr[-120:]))
 
 
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
@@ -6795,6 +7005,11 @@ SUITE = [
     ("v05_par_map", v05_par_map),
     ("v06_props", v06_props),
     ("v06_sandbox", v06_sandbox),
+    ("v06_wasm_io", v06_wasm_io),
+    ("v07_par_map_caps", v07_par_map_caps),
+    ("v06_new", v06_new),
+    ("v07_backtest", v07_backtest),
+    ("v07_salida_llena", v07_salida_llena),
 ]
 
 

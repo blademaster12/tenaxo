@@ -1,0 +1,4 @@
+// K030: 'not' necesita Bool.
+fn main() {
+    print(not 1)
+}

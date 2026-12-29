@@ -1,0 +1,92 @@
+struct Cfg {
+    nombre: Text
+    pesos: List[Int]
+}
+
+pure fn suma(xs: List[Int]) -> Int {
+    var s = 0
+    for x in xs {
+        s = s + x
+    }
+    return s
+}
+
+fn main() {
+    var base: List[Int] = []
+    for i in 0..64 {
+        base = push(base, i)
+    }
+    var m: Map[Text, Int] = {}
+    for i in 0..100 {
+        m = put(m, "k" + text(i), i * i)
+    }
+    var t = "x"
+    for i in 0..20 {
+        t = t + "y"
+    }
+    var xs: List[Int] = []
+    var ws: List[Text] = []
+    for i in 0..20000 {
+        xs = push(xs, i)
+        ws = push(ws, "w" + text(i % 97))
+    }
+    let tt = t
+    let bb = base
+    let mm = m
+    let cfg = Cfg { nombre: "cfg", pesos: [3, 1, 4, 1, 5] }
+    // cada hilo amplía el mismo texto y la misma lista capturados (comparten el búfer): solo uno puede quedarse el hueco
+    let f = pure fn(x: Int) -> Int {
+        let s = tt + text(x)
+        let l = push(bb, x)
+        return len(s) + l[64] + len(l) + suma(cfg.pesos) + len(cfg.nombre)
+    }
+    let a = par_map(xs, pure fn(x: Int) -> Int {
+        let s = tt + text(x)
+        let l = push(bb, x)
+        return len(s) + l[64] + len(l) + suma(cfg.pesos) + len(cfg.nombre)
+    })
+    let b = map(xs, f)
+    var ok = len(a) == len(b)
+    for i in 0..len(a) {
+        if a[i] != b[i] {
+            ok = false
+        }
+    }
+    let g = pure fn(w: Text) -> Int {
+        match get(mm, "k" + w[1..len(w)]) {
+            Some(v) => {
+                return v + len(w)
+            }
+            None => {
+                return -1
+            }
+        }
+    }
+    let c = par_map(ws, pure fn(w: Text) -> Int {
+        match get(mm, "k" + w[1..len(w)]) {
+            Some(v) => {
+                return v + len(w)
+            }
+            None => {
+                return -1
+            }
+        }
+    })
+    let d = map(ws, g)
+    var ok2 = len(c) == len(d)
+    for i in 0..len(c) {
+        if c[i] != d[i] {
+            ok2 = false
+        }
+    }
+    let ls = par_map([[1, 2], [3], []], pure fn(l: List[Int]) -> Int { return suma(push(l, 10)) })
+    print(
+        ok,
+        ok2,
+        fold(a, 0, fn(s: Int, x: Int) -> Int { return s + x }),
+        fold(c, 0, fn(s: Int, x: Int) -> Int { return s + x }),
+        ls,
+        len(t),
+        len(base),
+    )
+}

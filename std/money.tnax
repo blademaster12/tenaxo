@@ -1,0 +1,640 @@
+// std/money.tnax: dinero exacto para Tenaxo, escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/money.tnax) e impórtalo con `import "lib/money.tnax"`.
+//   match money.round_to(2.675, 2, "half_even") { Ok(v) => { print(v) } Err(e) => { print(e) } }
+//   print(money.format_money(1234567.5, 2, ".", ","))   // 1.234.567,50
+// Decisiones y límites:
+// - `Dec` es un decimal EXACTO de 12 decimales (punto fijo). Todo el módulo trabaja con ese
+//   decimal exacto: no hay coma flotante ni redondeo perdido.
+// - `round_to(d, places, mode)` redondea a `places` decimales (0..12) con el modo indicado:
+//   "half_even" (mitad al par, como el `round` de Tenaxo), "half_up" (mitad hacia el infinito
+//   absoluto), "down" (hacia cero), "up" (lejos de cero), "ceiling" (hacia +infinito) y "floor"
+//   (hacia -infinito). Con otro modo, `Err`; con `places` fuera de 0..12, `Err`.
+//   El redondeo se hace sobre la representación decimal exacta (la cadena de `text(d)`), así que
+//   no hay ningún error de coma flotante. Si el resultado ya no cabe en un `Dec` (por ejemplo,
+//   redondeando hacia arriba el Dec máximo), `Err`.
+// - `format_money(d, places, thousands, decimal)` escribe el importe con el separador de miles y
+//   el separador decimal que se le pidan: `format_money(1234567.5, 2, ".", ",")` da
+//   "1.234.567,50". Redondea a `places` con "half_even" (como `fmt_dec`). `places` negativo cuenta
+//   como 0; `places` mayor que 12 añade ceros a la derecha (un `Dec` solo tiene 12 decimales).
+//   Con `places` == 0 no pone separador decimal. El cero no lleva signo (nunca "-0,00").
+// - `parse_money(t, thousands, decimal)` deshace lo anterior: `Err` si el texto no es un importe
+//   válido. Reglas: se recorta el texto; el signo ("-" o "+") es opcional; el primer grupo de
+//   dígitos tiene 1..3 cifras y los siguientes exactamente 3, unidos por el separador de miles;
+//   después, opcionalmente, el separador decimal y 1..12 dígitos. Los separadores no pueden
+//   estar vacíos, no pueden ser iguales entre sí y no pueden contener dígitos (si no, `Err`).
+// - `allocate(total, weights, places)` reparte `total` (redondeado a `places` decimales) entre
+//   los pesos con el MÉTODO DEL MAYOR RESTO: la suma de las partes es EXACTAMENTE `total`, sin
+//   perder ni ganar un céntimo. En un empate de resto gana el índice menor. `Err` si `places`
+//   está fuera de 0..12, si algún peso es negativo, si la lista de pesos está vacía, si la suma de
+//   los pesos es 0, o si el importe en unidades (importe * 10^places) o algún producto
+//   unidades * peso pasa de 9·10^18 (un poco por debajo del máximo de `Int`, a propósito: deja margen
+//   a las sumas; con 2 decimales, importes de hasta 9·10^16).
+//   El reparto se calcula sobre el valor ABSOLUTO del total y luego se devuelve el signo: con un
+//   total negativo, la parte más grande en valor absoluto es la más negativa
+//   (allocate(-10.00, [1, 1, 1], 2) == Ok([-3.34, -3.33, -3.33])).
+// - `percent(d, p)` es `d * p / 100` con la aritmética normal de `Dec`: NO devuelve `Err`; si `d * p` no cabe en un
+//   `Dec` (|d * p| > ~1,7·10^26), el programa termina con el error 70 de desbordamiento, como cualquier operación.
+// - Sin E/S: el módulo solo maneja texto y números.
+
+struct Partes {
+    // true si el número es negativo
+    neg: Bool
+    // los dígitos de la parte entera (sin signo); siempre al menos "0"
+    ent: Text
+    // los dígitos de la parte decimal (sin ceros a la derecha); puede estar vacía
+    frac: Text
+}
+
+// el byte en la posición i, o -1 si está fuera del texto
+pure fn byte(s: Text, i: Int) -> Int {
+    match byte_at(s, i) {
+        Some(b) => {
+            return b
+        }
+        None => {
+            return -1
+        }
+    }
+}
+
+// ¿es el byte c un dígito decimal?
+pure fn es_digito(c: Int) -> Bool {
+    if c < 48 {
+        return false
+    }
+    if c > 57 {
+        return false
+    }
+    return true
+}
+
+// el valor del dígito c (0..9)
+pure fn valor_digito(c: Int) -> Int {
+    return c - 48
+}
+
+// separa un Dec en signo, parte entera y parte decimal (usando su texto exacto)
+pure fn partes_de(d: Dec) -> Partes {
+    let t = text(d)
+    var neg = false
+    var cuerpo = t
+    if len(cuerpo) > 0 and byte(cuerpo, 0) == 45 {
+        neg = true
+        cuerpo = cuerpo[1..len(cuerpo)]
+    }
+    let trozos = split(cuerpo, ".")
+    var ent = trozos[0]
+    var frac = ""
+    if len(trozos) > 1 {
+        frac = trozos[1]
+    }
+    if len(ent) == 0 {
+        ent = "0"
+    }
+    return Partes { neg: neg, ent: ent, frac: frac }
+}
+
+// ¿el texto t contiene algún dígito?
+pure fn tiene_digito(t: Text) -> Bool {
+    for i in 0..len(t) {
+        if es_digito(byte(t, i)) {
+            return true
+        }
+    }
+    return false
+}
+
+// ¿el texto t contiene el byte c?
+pure fn contiene_byte(t: Text, c: Int) -> Bool {
+    for i in 0..len(t) {
+        if byte(t, i) == c {
+            return true
+        }
+    }
+    return false
+}
+
+// --- redondeo ------------------------------------------------------------------
+
+// el valor absoluto de un Dec (aquí, sin depender de std/math.tnax)
+pure fn valor_absoluto(d: Dec) -> Dec {
+    if d < 0.0 {
+        return -d
+    }
+    return d
+}
+
+// ¿el modo de redondeo es uno de los seis conocidos?
+pure fn modo_valido(mode: Text) -> Bool {
+    if mode == "half_even" {
+        return true
+    }
+    if mode == "half_up" {
+        return true
+    }
+    if mode == "down" {
+        return true
+    }
+    if mode == "up" {
+        return true
+    }
+    if mode == "ceiling" {
+        return true
+    }
+    if mode == "floor" {
+        return true
+    }
+    return false
+}
+
+// ¿el dígito del texto t en la posición i es distinto de '0'?
+pure fn digito_no_cero(t: Text, i: Int) -> Bool {
+    return byte(t, i) != 48
+}
+
+// suma 1 a la cadena de dígitos d (propaga el acarreo a la izquierda)
+// d: dígitos (puede estar vacía); devuelve la nueva cadena
+pure fn suma_uno(d: Text) -> Text {
+    if len(d) == 0 {
+        return "1"
+    }
+    var i = len(d) - 1
+    var salida = ""
+    var lleva = true
+    while i >= 0 and lleva {
+        let c = byte(d, i)
+        let v = valor_digito(c) + 1
+        if v == 10 {
+            // el dígito era un 9: se vuelve 0 y sigue el acarreo
+            salida = "0" + salida
+            i = i - 1
+        } else {
+            match from_code(v + 48) {
+                Some(t) => {
+                    salida = t + salida
+                }
+                None => {
+                    salida = "0" + salida
+                }
+            }
+            lleva = false
+        }
+    }
+    if lleva {
+        // todos los dígitos eran 9: sale un 1 delante
+        return "1" + salida
+    }
+    // los dígitos anteriores al que cambió se copian tal cual
+    return d[0..i] + salida
+}
+
+// el último dígito de la cadena s (o -1 si está vacía)
+pure fn ultimo_digito(s: Text) -> Int {
+    if len(s) == 0 {
+        return -1
+    }
+    return valor_digito(byte(s, len(s) - 1))
+}
+
+// Redondea d a `places` decimales (0..12) con el modo indicado.
+// Modos: "half_even", "half_up", "down", "up", "ceiling", "floor".
+// `Err` si el modo no es conocido, si `places` está fuera de 0..12 o si el resultado no cabe
+// en un `Dec`.
+pub pure fn round_to(d: Dec, places: Int, mode: Text) -> Result[Dec] {
+    if places < 0 or places > 12 {
+        return Err("money: places debe estar entre 0 y 12")
+    }
+    if not modo_valido(mode) {
+        return Err("money: modo de redondeo desconocido: \(mode)")
+    }
+    let p = partes_de(d)
+    if len(p.frac) <= places {
+        // no hay decimales que discarded: el valor ya está redondeado
+        return Ok(d)
+    }
+    let quitados = p.frac[places..len(p.frac)]
+    let primera = valor_digito(byte(quitados, 0))
+    var hay_mas = false
+    for i in 1..len(quitados) {
+        if digito_no_cero(quitados, i) {
+            hay_mas = true
+        }
+    }
+    var incremento = false
+    if mode == "down" {
+        incremento = false
+    } else if mode == "up" {
+        incremento = hay_mas or primera != 0
+    } else if mode == "ceiling" {
+        if not p.neg {
+            incremento = hay_mas or primera != 0
+        } else {
+            incremento = false
+        }
+    } else if mode == "floor" {
+        if p.neg {
+            incremento = hay_mas or primera != 0
+        } else {
+            incremento = false
+        }
+    } else if mode == "half_up" {
+        incremento = primera >= 5
+    } else {
+        // half_even: la mitad exacta va al par; más de la mitad, al away de cero
+        if primera > 5 {
+            incremento = true
+        } else if primera < 5 {
+            incremento = false
+        } else {
+            // primera == 5: es exactamente la mitad solo si no hay más dígitos distintos de 0
+            if hay_mas {
+                incremento = true
+            } else {
+                // empate: al par (se incrementa solo si la parte conservada es impar)
+                let conservada = p.frac[0..places]
+                var par = true
+                if places == 0 {
+                    par = ultimo_digito(p.ent) % 2 == 0
+                } else {
+                    par = ultimo_digito(conservada) % 2 == 0
+                }
+                incremento = not par
+            }
+        }
+    }
+    var enteros = p.ent
+    var decimales = p.frac[0..places]
+    if incremento {
+        if places == 0 {
+            enteros = suma_uno(enteros)
+        } else {
+            decimales = suma_uno(decimales)
+            if len(decimales) > places {
+                // acarreo hacia la parte entera: "99" + 1 = "100"
+                enteros = suma_uno(enteros)
+                decimales = decimales[places..len(decimales)]
+            }
+        }
+    }
+    var res = enteros
+    if places > 0 {
+        res = res + "." + decimales
+    }
+    // el cero no lleva signo
+    if es_cero(enteros, decimales) {
+        res = enteros
+        if places > 0 {
+            res = res + "." + decimales
+        }
+        match parse_dec(res) {
+            Some(v) => {
+                return Ok(v)
+            }
+            None => {
+                return Err("money: el resultado del redondeo no cabe en un Dec")
+            }
+        }
+    }
+    if p.neg {
+        res = "-" + res
+    }
+    match parse_dec(res) {
+        Some(v) => {
+            return Ok(v)
+        }
+        None => {
+            return Err("money: el resultado del redondeo no cabe en un Dec")
+        }
+    }
+}
+
+// ¿el número formado por enteros y decimales es cero?
+pure fn es_cero(enteros: Text, decimales: Text) -> Bool {
+    if not contiene_byte(enteros, 48) {
+        return false
+    }
+    for i in 0..len(enteros) {
+        if byte(enteros, i) != 48 {
+            return false
+        }
+    }
+    for i in 0..len(decimales) {
+        if byte(decimales, i) != 48 {
+            return false
+        }
+    }
+    return true
+}
+
+// --- formato -------------------------------------------------------------------
+
+// Escribe el importe d con `places` decimales, el separador de miles `thousands` y el separador
+// decimal `decimal`.
+//   format_money(1234567.5, 2, ".", ",") == "1.234.567,50"
+//   format_money(-1234567.5, 2, ".", ",") == "-1.234.567,50"
+// Redondea con "half_even" (como `fmt_dec`). `places` negativo cuenta como 0; `places` mayor que
+// 12 añade ceros a la derecha. Con `places` == 0 no pone separador decimal. El cero no lleva signo.
+pub pure fn format_money(d: Dec, places: Int, thousands: Text, decimal: Text) -> Text {
+    var pl = places
+    if pl < 0 {
+        pl = 0
+    }
+    // el redondeo solo puede llegar a 12 decimales (un Dec no tiene más)
+    var pr = pl
+    if pr > 12 {
+        pr = 12
+    }
+    var rd = 0.0
+    match round_to(d, pr, "half_even") {
+        Ok(v) => {
+            rd = v
+        }
+        Err(e) => {
+            // si no se puede redondear (no cabe en Dec), se escribe el valor tal cual
+            rd = d
+        }
+    }
+    let p = partes_de(rd)
+    var enteros = p.ent
+    var decimales = p.frac
+    if len(decimales) > pr {
+        decimales = decimales[0..pr]
+    }
+    // los decimales a la derecha se rellenan con ceros hasta "pl"
+    while len(decimales) < pl {
+        decimales = decimales + "0"
+    }
+    var neg = p.neg
+    if es_cero(enteros, decimales) {
+        neg = false
+    }
+    var salida = ""
+    if neg {
+        salida = "-"
+    }
+    salida = salida + agrupar(enteros, thousands)
+    if pl > 0 {
+        salida = salida + decimal + decimales
+    }
+    return salida
+}
+
+// agrupa los dígitos de la parte entera de tres en tres con el separador `thousands`
+pure fn agrupar(digitos: Text, thousands: Text) -> Text {
+    if len(thousands) == 0 {
+        return digitos
+    }
+    if len(digitos) <= 3 {
+        return digitos
+    }
+    var salida = ""
+    var i = 0
+    var n = len(digitos)
+    while i < n {
+        if i > 0 and (n - i) % 3 == 0 {
+            salida = salida + thousands
+        }
+        salida = salida + digitos[i..i + 1]
+        i = i + 1
+    }
+    return salida
+}
+
+// --- lectura -------------------------------------------------------------------
+
+// Convierte un texto en un importe, con el separador de miles `thousands` y el separador decimal
+// `decimal`.
+//   parse_money("1.234.567,50", ".", ",") == Ok(1234567.50)
+// `Err` si el texto no es un importe válido.
+pub pure fn parse_money(t: Text, thousands: Text, decimal: Text) -> Result[Dec] {
+    if len(thousands) == 0 or len(decimal) == 0 {
+        return Err("money: los separadores no pueden estar vacíos")
+    }
+    if thousands == decimal {
+        return Err("money: los separadores de miles y decimal deben ser distintos")
+    }
+    if tiene_digito(thousands) or tiene_digito(decimal) {
+        return Err("money: los separadores no pueden contener dígitos")
+    }
+    var s = trim(t)
+    var neg = false
+    if len(s) > 0 and byte(s, 0) == 45 {
+        neg = true
+        s = s[1..len(s)]
+    } else if len(s) > 0 and byte(s, 0) == 43 {
+        s = s[1..len(s)]
+    }
+    // parte entera: el primer grupo tiene 1..3 dígitos y los siguientes exactamente 3
+    var ent = ""
+    var i = 0
+    var primero = true
+    var seguir = true
+    while seguir and i < len(s) {
+        var n = 0
+        var mas = true
+        while mas and i < len(s) {
+            if es_digito(byte(s, i)) {
+                n = n + 1
+                i = i + 1
+            } else {
+                mas = false
+            }
+        }
+        if n == 0 {
+            seguir = false
+        } else {
+            if primero {
+                if n > 3 {
+                    return Err("money: el separador de miles no está bien colocado")
+                }
+                primero = false
+            } else {
+                if n != 3 {
+                    return Err("money: el separador de miles no está bien colocado")
+                }
+            }
+            ent = ent + s[i - n..i]
+            // ¿después del grupo viene otro grupo?
+            if i >= len(s) {
+                seguir = false
+            } else {
+                let resto = s[i..len(s)]
+                if not starts_with(resto, thousands) {
+                    seguir = false
+                } else {
+                    i = i + len(thousands)
+                    if i >= len(s) {
+                        return Err("money: el separador de miles no está bien colocado")
+                    }
+                }
+            }
+        }
+    }
+    // parte decimal (opcional)
+    var frac = ""
+    if i < len(s) {
+        let resto = s[i..len(s)]
+        if not starts_with(resto, decimal) {
+            if len(ent) == 0 and not tiene_digito(resto) {
+                return Err("money: el importe no tiene dígitos")
+            }
+            return Err("money: se esperaba el separador decimal")
+        }
+        i = i + len(decimal)
+        var mas2 = true
+        while mas2 and i < len(s) {
+            if es_digito(byte(s, i)) {
+                frac = frac + s[i..i + 1]
+                i = i + 1
+            } else {
+                mas2 = false
+            }
+        }
+        if len(frac) == 0 {
+            return Err("money: faltan dígitos tras el separador decimal")
+        }
+        if len(frac) > 12 {
+            return Err("money: más de 12 decimales")
+        }
+    }
+    if i < len(s) {
+        return Err("money: sobran caracteres al final")
+    }
+    if len(ent) == 0 and len(frac) == 0 {
+        return Err("money: el importe no tiene dígitos")
+    }
+    var cuerpo = ent
+    if len(cuerpo) == 0 {
+        cuerpo = "0"
+    }
+    if len(frac) > 0 {
+        cuerpo = cuerpo + "." + frac
+    }
+    if neg {
+        cuerpo = "-" + cuerpo
+    }
+    match parse_dec(cuerpo) {
+        Some(v) => {
+            return Ok(v)
+        }
+        None => {
+            return Err("money: el importe no cabe en un Dec")
+        }
+    }
+}
+
+// --- reparto -------------------------------------------------------------------
+
+// Reparte `total` entre los pesos con el método del mayor resto: la suma de las partes es
+// EXACTAMENTE `total` (redondeado a `places` decimales), sin perder ni un céntimo.
+//   allocate(10.00, [1, 1, 1], 2) == Ok([3.34, 3.33, 3.33])
+// En un empate de resto gana el índice menor. `Err` si `places` está fuera de 0..12, si algún
+// peso es negativo, si la lista está vacía, si la suma de los pesos es 0, o si el importe en
+// unidades (importe * 10^places) o un producto unidades * peso pasa de 9·10^18.
+pub pure fn allocate(total: Dec, weights: List[Int], places: Int) -> Result[List[Dec]] {
+    if places < 0 or places > 12 {
+        return Err("money: places debe estar entre 0 y 12")
+    }
+    if len(weights) == 0 {
+        return Err("money: la lista de pesos está vacía")
+    }
+    // se acumula la suma de los pesos con saturación: si se pasa de 9·10^18 se corta
+    var suma_pesos = 0
+    var saturado = false
+    for i in 0..len(weights) {
+        if weights[i] < 0 {
+            return Err("money: los pesos no pueden ser negativos")
+        }
+        if not saturado {
+            if suma_pesos > 9000000000000000000 - weights[i] {
+                saturado = true
+            } else {
+                suma_pesos = suma_pesos + weights[i]
+            }
+        }
+    }
+    if not saturado and suma_pesos == 0 {
+        return Err("money: la suma de los pesos es cero")
+    }
+    let redondeado = round_to(total, places, "half_even")?
+    // el importe en unidades (10^-places)
+    var factor = 1
+    var k = 0
+    while k < places {
+        factor = factor * 10
+        k = k + 1
+    }
+    // antes de multiplicar: un importe enorme desbordaría el producto (error 70) en vez de dar Err (árbitro r1)
+    let tope = 9000000000000000000.0 / dec(factor)
+    if redondeado > tope or redondeado < 0.0 - tope {
+        return Err("money: el importe es demasiado grande para repartirse")
+    }
+    let unidades_dec = redondeado * dec(factor)
+    if unidades_dec > 9000000000000000000.0 or unidades_dec < -9000000000000000000.0 {
+        return Err("money: el importe es demasiado grande para repartirse")
+    }
+    // el reparto se hace sobre el valor absoluto y luego se devuelve el signo
+    let negativo = unidades_dec < 0.0
+    var unidades = int(valor_absoluto(unidades_dec))
+    // con pesos desbordados el reparto no es representable: se devuelve un error
+    if saturado {
+        return Err("money: el importe es demasiado grande para repartirse")
+    }
+    // las partes enteras de cada peso y sus restos
+    var partes: List[Int] = []
+    var restos: List[Int] = []
+    var repartidas = 0
+    for i in 0..len(weights) {
+        let w = weights[i]
+        // se evita el desbordamiento de `unidades * w`: el producto cabe si el peso
+        // no supera el máximo dividiendo por |unidades|
+        if unidades != 0 and w > 9000000000000000000 / unidades {
+            return Err("money: el importe es demasiado grande para repartirse")
+        }
+        let exacta = unidades * w
+        let entera = exacta / suma_pesos
+        let resto = exacta % suma_pesos
+        partes = push(partes, entera)
+        restos = push(restos, resto)
+        repartidas = repartidas + entera
+    }
+    // el sobrante se reparte por el mayor resto (empate: el índice menor)
+    var sobrante = unidades - repartidas
+    var quedan = len(weights)
+    while sobrante > 0 and quedan > 0 {
+        var mejor = -1
+        var mejor_resto = -1
+        for i in 0..len(restos) {
+            if restos[i] > mejor_resto {
+                mejor_resto = restos[i]
+                mejor = i
+            }
+        }
+        if mejor >= 0 {
+            partes = set(partes, mejor, partes[mejor] + 1)
+            restos = set(restos, mejor, -1)
+            sobrante = sobrante - 1
+            quedan = quedan - 1
+        } else {
+            quedan = 0
+        }
+    }
+    // a cada parte se le devuelve su parte decimal (y el signo del total)
+    var salida: List[Dec] = []
+    for i in 0..len(partes) {
+        var p = partes[i]
+        if negativo {
+            p = -p
+        }
+        salida = push(salida, dec(p) / dec(factor))
+    }
+    return Ok(salida)
+}
+
+// --- porcentaje ----------------------------------------------------------------
+
+// El `p` por ciento de `d`: d * p / 100.
+//   percent(200.0, 15.0) == 30.0
+pub pure fn percent(d: Dec, p: Dec) -> Dec {
+    return d * p / 100.0
+}

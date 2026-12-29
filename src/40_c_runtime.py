@@ -34,7 +34,22 @@ typedef struct kobj { int64_t rc; size_t bytes; void (*drop)(struct kobj *); str
 #else
 #define K_TLS
 #endif
+#ifdef K_THREADS
+/* (v0.7) con par_map, un solo contador para todos los hilos (atómico): el programa entero tiene el mismo límite que con map(),
+   sin cuotas por hilo que fallen antes de tiempo, y un objeto reservado en un hilo puede soltarse en otro */
+static size_t k_mem_used = 0;
+#define K_MEM_USED __atomic_load_n(&k_mem_used, __ATOMIC_RELAXED)
+static inline bool k_mem_take(size_t n, size_t slack) {    /* reserva n bytes si caben n + slack */
+    size_t u = __atomic_load_n(&k_mem_used, __ATOMIC_RELAXED);
+    do { if (n > TENAXO_MEM_LIMIT || slack > TENAXO_MEM_LIMIT - n || u > TENAXO_MEM_LIMIT - n - slack) return false; }
+    while (!__atomic_compare_exchange_n(&k_mem_used, &u, u + n, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    return true;
+}
+#define k_mem_give(n) __atomic_fetch_sub(&k_mem_used, (size_t)(n), __ATOMIC_RELAXED)
+#else
 static K_TLS size_t k_mem_used = 0;     /* bytes vivos (estimación con K_OVERHEAD por objeto) */
+#define K_MEM_USED k_mem_used
+#endif
 static K_TLS int64_t k_live = 0;        /* objetos vivos */
 #define K_OVERHEAD ((size_t)32)
 #define KCLEAN(f) __attribute__((cleanup(f)))
@@ -49,6 +64,29 @@ static K_TLS int64_t k_live = 0;        /* objetos vivos */
 #ifndef K_MUSTTAIL
 #define K_MUSTTAIL
 #endif
+#ifdef __wasi__
+/* (v0.7, árbitro r2) Node/uvwasi da stdin, stdout y stderr NO bloqueantes cuando son tuberías: EAGAIN no es un error,
+   hay que esperar un poco y reintentar (antes: salida cortada con código 74 y líneas largas leídas como K094) */
+#include <errno.h>
+#include <poll.h>
+#include <time.h>
+/* (r3) la espera no es activa: poll() (poll_oneoff de WASI) duerme hasta que el descriptor está listo; si la máquina no lo
+   admite, se duerme con espera creciente de 1 a 64 ms */
+static bool k_again_fd(int fd, short ev) {
+    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
+    static int k_back = 1;
+    struct pollfd p = { .fd = fd, .events = ev, .revents = 0 };
+    if (poll(&p, 1, -1) >= 0) { k_back = 1; return true; }
+    struct timespec ts = { 0, (long)k_back * 1000000L }; nanosleep(&ts, NULL);
+    if (k_back < 64) k_back *= 2;
+    return true;
+}
+#define K_AGAIN(w) ((w) < 0 && k_again_fd(1, POLLOUT))
+#define K_AGAIN_FD(w, fd) ((w) < 0 && k_again_fd(fd, POLLOUT))
+#else
+#define K_AGAIN(w) 0
+#define K_AGAIN_FD(w, fd) 0
+#endif
 static void k_write_all(int fd, const char *s, size_t n) { while (n) { ssize_t w = write(fd, s, n); if (w <= 0) return; s += w; n -= (size_t)w; } }
 /* ---------- salida estándar: búfer propio (v0.3 H5/H6, arreglo m1) ----------
    print escribe en k_obuf (estático, nunca se libera ni se mueve) y se vacía con write(). k_obuf_n solo crece
@@ -61,6 +99,7 @@ static bool k_tty = false;      /* stdout es una terminal: se vacía tras cada p
 static int k_flush_raw(void) {
     while (k_obuf_off < k_obuf_n) {
         ssize_t w = write(1, k_obuf + k_obuf_off, k_obuf_n - k_obuf_off);
+        if (K_AGAIN(w)) continue;
         if (w <= 0) return -1;
         k_obuf_off += (size_t)w;
     }
@@ -80,7 +119,7 @@ __attribute__((noreturn)) static void k_panic(int line, const char *m) {
     static int k_pan_once = 0;
     if (__atomic_exchange_n(&k_pan_once, 1, __ATOMIC_SEQ_CST)) { for (;;) pause(); }   /* otro hilo ya está informando */
 #endif
-    if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", 36); }
+    if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", sizeof "tenaxo: error al escribir la salida\n" - 1); }
     char b[512];
 #ifdef K_MODFILES
     int n = (line >> 24) > 0 ? snprintf(b, sizeof b, "tenaxo: error en %s, línea %d: %s\n", k_modfiles[line >> 24], line & 0xFFFFFF, m)
@@ -100,11 +139,19 @@ __attribute__((noreturn)) static void k_panic_index(int line, int64_t i, int64_t
 static void *k_alloc_obj(size_t head, size_t elem, int64_t n, void (*drop)(kobj *)) {
     size_t body, total, real;
     if (n < 0 || __builtin_mul_overflow(elem, (size_t)n, &body) || __builtin_add_overflow(head, body, &total)
+#ifdef K_THREADS
+        || __builtin_add_overflow(total, K_OVERHEAD, &real) || !k_mem_take(real, 0))
+        k_panic(0, "memoria agotada (límite de Tenaxo)");
+    kobj *o = malloc(total);
+    if (!o) k_panic(0, "memoria agotada");
+    k_live++;
+#else
         || __builtin_add_overflow(total, K_OVERHEAD, &real) || real > TENAXO_MEM_LIMIT - k_mem_used)
         k_panic(0, "memoria agotada (límite de Tenaxo)");
     kobj *o = malloc(total);
     if (!o) k_panic(0, "memoria agotada");
     k_mem_used += real; k_live++;
+#endif
     o->rc = 1; o->bytes = real; o->drop = drop; o->next = NULL;
     return o;
 }
@@ -115,16 +162,39 @@ static uint64_t k_mix64(uint64_t z) {
 }
 static K_TLS kobj *k_dead = NULL;
 static K_TLS bool k_draining = false;
+/* (v0.7) con par_map, las lambdas pueden capturar listas, textos y mapas (de solo lectura) que varios hilos retienen y
+   sueltan a la vez: el contador es atómico. K_RC lee el contador (dueño único = 1); K_USED lee lo usado de un búfer que
+   otro hilo puede ampliar; k_claim reserva el hueco tras `used` (push/concatenación que comparten el prefijo).
+   Sin K_THREADS todo es la operación normal y el binario no cambia. */
+#ifdef K_THREADS
+static inline void k_inc(kobj *o) { __atomic_fetch_add(&o->rc, 1, __ATOMIC_RELAXED); }
+#define K_RC(o) __atomic_load_n(&(o)->rc, __ATOMIC_ACQUIRE)
+#define K_USED(b) __atomic_load_n(&(b)->used, __ATOMIC_ACQUIRE)
+static inline bool k_claim(int64_t *u, int64_t from, int64_t to) {
+    return __atomic_compare_exchange_n(u, &from, to, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+#else
 static inline void k_inc(kobj *o) { o->rc++; }
+#define K_RC(o) ((o)->rc)
+#define K_USED(b) ((b)->used)
+#endif
 static void k_dec(kobj *o) {
+#ifdef K_THREADS
+    if (__atomic_sub_fetch(&o->rc, 1, __ATOMIC_ACQ_REL) > 0) return;
+#else
     if (--o->rc > 0) return;
+#endif
     o->next = k_dead; k_dead = o;
     if (k_draining) return;
     k_draining = true;
     while (k_dead) {
         kobj *x = k_dead; k_dead = x->next;
         if (x->drop) x->drop(x);          /* suelta sus hijos: los que llegan a 0 entran en k_dead */
+#ifdef K_THREADS
+        k_mem_give(x->bytes); k_live--;
+#else
         k_mem_used -= x->bytes; k_live--;
+#endif
         free(x);
     }
     k_draining = false;
@@ -203,7 +273,7 @@ static void k_init(void) {
 
 /* ---------- salida ---------- */
 static void k_flush_out(void) {
-    if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", 36); _exit(74); }
+    if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", sizeof "tenaxo: error al escribir la salida\n" - 1); _exit(74); }
 }
 /* copia por trozos a k_obuf: nunca se escribe directamente desde un búfer que el manejador no conoce */
 static void k_write_out(const unsigned char *p, int64_t n) {
@@ -260,9 +330,15 @@ static ktext kt_cat(ktext a, ktext b, int line) {
     if (__builtin_add_overflow(a.n, b.n, &n)) k_panic(line, "texto demasiado grande");
     if (b.n == 0) return k_ret_Text(a);
     if (a.n == 0) return k_ret_Text(b);
+#ifdef K_THREADS
+    if (a.b && a.p == a.b->data && n <= a.b->cap && k_claim(&a.b->used, a.n, n)) {
+        memcpy(a.b->data + k_sz(a.n), b.p, k_sz(b.n)); k_inc(&a.b->h); return (ktext){ a.b->data, n, a.b };
+    }
+#else
     if (a.b && a.p == a.b->data && a.b->used == a.n && n <= a.b->cap) {
         memcpy(a.b->data + k_sz(a.n), b.p, k_sz(b.n)); a.b->used = n; k_inc(&a.b->h); return (ktext){ a.b->data, n, a.b };
     }
+#endif
     int64_t cap = n < 32 ? 32 : n;
     if (a.b && cap <= INT64_MAX / 2) cap *= 2;     /* solo crece geométricamente si ya se estaba concatenando */
     ktbuf *nb = k_new_tbuf(cap);
@@ -310,7 +386,7 @@ static ktext kt_slice(ktext t, int64_t a, int64_t b, int line) {
     /* sin copiar si el recorte es texto estático o cubre al menos la mitad de lo usado del búfer (así `s = s[1..len(s)]`
        en un bucle es O(1) por vuelta y un recorte nunca retiene más del doble de sus bytes); si no, copia */
     if (!t.b) return (ktext){ t.p + k_sz(a), b - a, NULL };
-    if ((b - a) * 2 >= t.b->used) { k_inc(&t.b->h); return (ktext){ t.p + k_sz(a), b - a, t.b }; }
+    if ((b - a) * 2 >= K_USED(t.b)) { k_inc(&t.b->h); return (ktext){ t.p + k_sz(a), b - a, t.b }; }
     return k_copy(t.p + k_sz(a), b - a);
 }
 /* UTF-8 estricto (RFC 3629: sin formas largas, sin sustitutos D800–DFFF, máximo U+10FFFF). k_u8_len: longitud
@@ -372,11 +448,17 @@ static void kb_put(kbuf *b, const unsigned char *s, int64_t n) {
         int64_t cap = b->cap < 64 ? 64 : b->cap;
         while (cap < need) { if (cap > INT64_MAX / 2) { cap = need; break; } cap *= 2; }
         {
+#ifdef K_THREADS
+            if ((size_t)cap > TENAXO_MEM_LIMIT || !k_mem_take((size_t)cap - (size_t)b->cap, K_OVERHEAD)) k_panic(0, "memoria agotada (límite de Tenaxo)");
+            unsigned char *q = realloc(b->p, (size_t)cap);
+            if (!q) k_panic(0, "memoria agotada");
+#else
             size_t used = k_mem_used + K_OVERHEAD;
             if ((size_t)cap > TENAXO_MEM_LIMIT || used > TENAXO_MEM_LIMIT - (size_t)cap + (size_t)b->cap) k_panic(0, "memoria agotada (límite de Tenaxo)");
             unsigned char *q = realloc(b->p, (size_t)cap);
             if (!q) k_panic(0, "memoria agotada");
             k_mem_used = k_mem_used - (size_t)b->cap + (size_t)cap;
+#endif
             b->p = q;
         }
         b->cap = cap;
@@ -387,7 +469,11 @@ static K_TLS kbuf k_out = { NULL, 0, 0, 1 };
 static void k_out_free(void) { free(k_out.p); k_out.p = NULL; }
 static void kb_lit(kbuf *b, const char *s) { kb_put(b, (const unsigned char *)s, (int64_t)strlen(s)); }
 static void kb_text(kbuf *b, ktext t) { kb_put(b, t.p, t.n); }
+#ifdef K_THREADS
+static void kb_free(kbuf *b) { if (b->heap == 1 && b->p) { free(b->p); k_mem_give(b->cap); b->p = NULL; b->cap = b->n = 0; } }
+#else
 static void kb_free(kbuf *b) { if (b->heap == 1 && b->p) { free(b->p); k_mem_used -= (size_t)b->cap; b->p = NULL; b->cap = b->n = 0; } }
+#endif
 static void kb_quote(kbuf *b, ktext t) {
     kb_lit(b, "\"");
     int64_t run = 0;
@@ -573,10 +659,20 @@ PRELUDE_CAPS = r"""
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#ifdef __wasi__
+/* (v0.6) WebAssembly (WASI): no hay O_PATH ni /proc; el aislamiento lo da la propia máquina WASI (cada directorio capa es un
+   «preopen» y ninguna ruta sale de él). tools/run-wasm.mjs abre como preopen cada --allow read:DIR / write:DIR. */
+#include <unistd.h>
+#define O_PATH O_RDONLY       /* en WASI O_RDONLY no es 0: abrir sin modo de acceso es EINVAL */
+#ifndef O_NOCTTY
+#define O_NOCTTY 0
+#endif
+#else
 #include <sys/vfs.h>
 #include <sys/random.h>
 #ifndef O_PATH
 #define O_PATH 010000000          /* Linux: descriptor «solo ruta» (no exige permiso de lectura de la carpeta) */
+#endif
 #endif
 #define K_CAP_READ 1
 #define K_CAP_WRITE 2
@@ -655,13 +751,13 @@ static int64_t k_parse_args(int argc, char **argv) {
             if (!*d) k_usage("falta el directorio en", v);
             if ((r ? k_fd_r : k_fd_w) >= 0) k_usage("solo se admite un directorio capa por tipo de acceso:", v);
 #if K_FILES
-            int fd = open(d, O_PATH | O_DIRECTORY | O_CLOEXEC);
+            int fd = open(d, O_PATH | O_DIRECTORY | O_CLOEXEC | (O_PATH ? 0 : O_RDONLY));
             /* o2-r6: si el invocador cerró stdin/stdout/stderr (`2>&-`), open() devolvería 0, 1 o 2 y el directorio capa
                ocuparía ese número (los errores de salida K088/K095 irían a un descriptor que no es el suyo). Se reabre hasta
                obtener uno >= 3 y se sueltan los bajos: un descriptor 0–2 cerrado sigue cerrado (error 74 / K095, como antes);
                no se redirige a /dev/null ni se importa nada nuevo. */
             int hold[3], nh = 0;
-            while (fd >= 0 && fd < 3) { hold[nh++] = fd; fd = open(d, O_PATH | O_DIRECTORY | O_CLOEXEC); }
+            while (fd >= 0 && fd < 3) { hold[nh++] = fd; fd = open(d, O_PATH | O_DIRECTORY | O_CLOEXEC | (O_PATH ? 0 : O_RDONLY)); }
             for (int j = 0; j < nh; j++) close(hold[j]);
             if (fd < 0) k_usage("no se puede abrir el directorio capa", d);
             if (r) { k_fd_r = fd; caps |= K_CAP_RDIR; } else { k_fd_w = fd; caps |= K_CAP_WDIR; }
@@ -705,6 +801,19 @@ static ktext k_errmsg(int e) {
 #ifndef PROC_SUPER_MAGIC
 #define PROC_SUPER_MAGIC 0x9fa0
 #endif
+#ifdef __wasi__
+/* WASI: algunas máquinas (Node/uvwasi) SIGUEN los enlaces simbólicos aunque se pida O_NOFOLLOW, también hacia fuera del
+   directorio capa. Antes de abrir cada componente se mira con fstatat(AT_SYMLINK_NOFOLLOW) y un enlace se rechaza. (Queda una
+   carrera si OTRO proceso del sistema anfitrión cambia la carpeta entre mirar y abrir: ver SPEC §5e.) */
+static int k_wasi_nolink(int dfd, const char *name, bool dir) {
+    struct stat st;
+    if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return -1;
+    if (S_ISLNK(st.st_mode)) { errno = dir ? ENOTDIR : ELOOP; return -1; }
+    if (dir && !S_ISDIR(st.st_mode)) { errno = ENOTDIR; return -1; }
+    return 0;
+}
+#endif
+#ifndef __wasi__
 static int k_reopen(int pf, const struct stat *a, int fl) {
     /* m3-r5: /proc se abre UNA vez como descriptor (O_PATH|O_DIRECTORY|O_NOFOLLOW), se comprueba con fstatfs que ESE
        descriptor es procfs, y «self/fd/N» se resuelve con openat() desde él: no hay un segundo recorrido de «/proc» por
@@ -727,6 +836,7 @@ static int k_reopen(int pf, const struct stat *a, int fl) {
     if (fstat(fd, &b) != 0 || b.st_dev != a->st_dev || b.st_ino != a->st_ino) { close(fd); errno = ENXIO; return -1; }
     return fd;
 }
+#endif
 /* Lectura del archivo final: primero se mira qué es el destino con O_PATH|O_NOFOLLOW (sin abrirlo: abrir una FIFO para
    leer ya desbloquea a su escritor y este recibe EPIPE; O_NONBLOCK no lo evita) y solo si es regular se abre. Un enlace
    simbólico es ELOOP y cualquier otra cosa que no sea un archivo regular (carpeta, FIFO, dispositivo, socket) es ENXIO
@@ -735,6 +845,22 @@ static int k_reopen(int pf, const struct stat *a, int fl) {
    (La ESCRITURA no abre nunca un archivo existente: ver k_write_in.) */
 static int k_open_leaf(int dfd, const char *name, int oflags, mode_t mode) {
     (void)mode;
+#ifdef __wasi__
+    /* WASI (no hay O_PATH): se MIRA el destino sin abrirlo (fstatat sin seguir enlaces) y solo un archivo regular se abre:
+       abrir una FIFO para leer bloquearía para siempre (r1 del árbitro v0.7). La apertura lleva O_NONBLOCK por si otro
+       proceso del anfitrión cambia el archivo por una FIFO entre mirar y abrir, y fstat sobre el MISMO descriptor comprueba
+       que es el mismo inodo regular */
+    struct stat a;
+    if (fstatat(dfd, name, &a, AT_SYMLINK_NOFOLLOW) != 0) return -1;
+    if (S_ISLNK(a.st_mode)) { errno = ELOOP; return -1; }
+    if (!S_ISREG(a.st_mode)) { errno = ENXIO; return -1; }
+    int wf = openat(dfd, name, oflags | O_NOFOLLOW | O_NONBLOCK);
+    if (wf < 0) return -1;
+    struct stat wa;
+    if (fstat(wf, &wa) != 0) { int er = errno; close(wf); errno = er; return -1; }
+    if (!S_ISREG(wa.st_mode) || wa.st_dev != a.st_dev || wa.st_ino != a.st_ino) { close(wf); errno = ENXIO; return -1; }
+    return wf;
+#else
     const int base = O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY;
     int pf = openat(dfd, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
     if (pf < 0) return -1;
@@ -743,6 +869,7 @@ static int k_open_leaf(int dfd, const char *name, int oflags, mode_t mode) {
     if (S_ISLNK(a.st_mode)) { close(pf); errno = ELOOP; return -1; }
     if (!S_ISREG(a.st_mode)) { close(pf); errno = ENXIO; return -1; }
     return k_reopen(pf, &a, oflags | base);
+#endif
 }
 /* Resuelve `p` DENTRO del directorio capa `base` (relativo, sin '..', sin '/' inicial ni final, sin NUL). Cada carpeta
    intermedia se abre con openat(O_PATH|O_NOFOLLOW|O_DIRECTORY) (basta el permiso de paso `x`) desde la anterior: un enlace
@@ -770,7 +897,10 @@ static int k_walk(int base, ktext p, char *buf, char **leaf, int *dfd_out, bool 
     if (nc == 0) { *why = "K091: ruta no permitida: no nombra un archivo"; return -1; }
     int dfd = base; bool own = false;
     for (int i = 0; i < nc - 1; i++) {
-        int nfd = openat(dfd, comps[i], O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#ifdef __wasi__
+        if (k_wasi_nolink(dfd, comps[i], true) != 0) { int er0 = errno; if (own) close(dfd); errno = er0; return -1; }
+#endif
+        int nfd = openat(dfd, comps[i], O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | (O_PATH ? 0 : O_RDONLY));
         int er = errno;
         if (own) close(dfd);
         if (nfd < 0) { errno = er; return -1; }
@@ -800,12 +930,18 @@ static int64_t k_write_in(int base, ktext p, ktext data, const char **why) {
     if (k_walk(base, p, buf, &leaf, &dfd, &own, why) != 0) return -1;
     int64_t res = -1; int er = 0;
     mode_t mode = 0600; bool exists = false; gid_t gid_old = 0;
+#ifdef __wasi__
+    /* WASI (no hay O_PATH): se mira sin abrir; abrir una FIFO para mirarla bloquearía para siempre (r1 del árbitro v0.7) */
+    struct stat a;
+    if (fstatat(dfd, leaf, &a, AT_SYMLINK_NOFOLLOW) == 0) {
+#else
     int pf = openat(dfd, leaf, O_PATH | O_NOFOLLOW | O_CLOEXEC);
     if (pf >= 0) {
         struct stat a;
         int fe = fstat(pf, &a) != 0 ? errno : 0;
         close(pf);
         if (fe) { er = fe; goto out; }
+#endif
         if (S_ISLNK(a.st_mode)) { er = ELOOP; goto out; }
         if (S_ISDIR(a.st_mode)) { er = EISDIR; goto out; }
         if (!S_ISREG(a.st_mode)) { er = ENXIO; goto out; }
@@ -822,8 +958,12 @@ static int64_t k_write_in(int base, ktext p, ktext data, const char **why) {
         char tmp[48]; int fd = -1;
         for (int i = 0; i < 32 && fd < 0; i++) {
             uint64_t rnd = 0;
+#ifdef __wasi__
+            if (getentropy(&rnd, sizeof rnd) != 0) rnd = k_mix64(++ctr ^ k_seed0);
+#else
             ssize_t g = getrandom(&rnd, sizeof rnd, GRND_NONBLOCK);
             if (g != (ssize_t)sizeof rnd) rnd = k_mix64(++ctr ^ k_seed0);
+#endif
             snprintf(tmp, sizeof tmp, ".tenaxo-w.%016llx", (unsigned long long)rnd);
             fd = openat(dfd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY, 0600);
             if (fd < 0 && errno != EEXIST) { er = errno; goto out; }
@@ -835,8 +975,12 @@ static int64_t k_write_in(int base, ktext p, ktext data, const char **why) {
                puede, se QUITAN los bits de grupo (mode & ~070): así los permisos de grupo nunca pasan a otro grupo. */
             struct stat nb;
             if (fstat(fd, &nb) != 0) { er = errno; close(fd); unlinkat(dfd, tmp, 0); goto out; }
+#ifndef __wasi__
             if (nb.st_gid != gid_old && fchown(fd, (uid_t)-1, gid_old) != 0) mode &= ~(mode_t)070;
             if (fchmod(fd, mode) != 0) { er = errno; close(fd); unlinkat(dfd, tmp, 0); goto out; }
+#else
+            (void)gid_old; (void)nb;      /* WASI no tiene dueños ni fchmod: los permisos los pone la máquina (Node: 0666 & ~umask; SPEC §5e) */
+#endif
         }
         int64_t n = 0;
         while (n < data.n) {
@@ -889,6 +1033,7 @@ static @RI@ k_io_write_err(int64_t caps, ktext t) {
     while (n < t.n) {
         ssize_t w = write(2, t.p + k_sz(n), k_sz(t.n - n));
         if (w < 0 && errno == EINTR) continue;
+        if (K_AGAIN_FD(w, 2)) continue;
         if (w <= 0) return (@RI@){ .ok = false, .err = K_ERR_TEXT("K095: no se pudo escribir en la salida de error") };
         n += w;
     }
@@ -936,7 +1081,7 @@ static @RT@ k_io_read_file(int64_t caps, ktext path) {
     if (st.st_size > K_MAX_FILE) { close(fd); return (@RT@){ .ok = false, .err = K_ERR_TEXT("K092: archivo demasiado grande (máx. 64 MiB)") }; }
     int64_t size = (int64_t)st.st_size;
     if (size == 0) { close(fd); return (@RT@){ .ok = true, .v = K_EMPTY }; }
-    if ((size_t)size + sizeof(ktbuf) + K_OVERHEAD > TENAXO_MEM_LIMIT - k_mem_used) { close(fd); return (@RT@){ .ok = false, .err = K_ERR_TEXT("K092: no cabe en la memoria del programa") }; }
+    if ((size_t)size + sizeof(ktbuf) + K_OVERHEAD > TENAXO_MEM_LIMIT - K_MEM_USED) { close(fd); return (@RT@){ .ok = false, .err = K_ERR_TEXT("K092: no cabe en la memoria del programa") }; }
     ktbuf *b = k_new_tbuf(size);
     int64_t n = 0;
     while (n < size) {
@@ -1082,6 +1227,19 @@ out:
 
 PRELUDE_IO = r"""
 #define K_MAX_LINE ((int64_t)16 << 20)
+#ifdef __wasi__
+static int k_wasi_getc(void) {      /* fgetc que espera si la tubería no bloqueante aún no tiene datos (ver k_again) */
+    for (;;) {
+        int c = fgetc(stdin);
+        if (c != EOF || !ferror(stdin) || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return c;
+        clearerr(stdin);
+        (void)k_again_fd(0, POLLIN);
+    }
+}
+#define K_GETC() k_wasi_getc()
+#else
+#define K_GETC() fgetc(stdin)
+#endif
 static unsigned char *k_line_buf = NULL;
 static int64_t k_line_cap = 0;
 static void k_line_free(void) { free(k_line_buf); k_line_buf = NULL; }
@@ -1091,7 +1249,7 @@ static int k_read_line_raw(int64_t *np, int line) {
     k_flush_out();      /* el prompt escrito antes de leer llega a su destino */
     if (!k_line_buf) { k_line_cap = 4096; k_line_buf = malloc((size_t)k_line_cap); if (!k_line_buf) k_panic(line, "memoria agotada"); atexit(k_line_free); }
     int64_t n = 0; int c; bool big = false;
-    while ((c = fgetc(stdin)) != EOF && c != '\n') {
+    while ((c = K_GETC()) != EOF && c != '\n') {
         if (big) continue;
         if (n > K_MAX_LINE) { big = true; continue; }       /* se admite 1 byte extra: un \r final */
         if (n == k_line_cap) {
@@ -1144,7 +1302,7 @@ PRELUDE_THREADS = r"""
 #ifndef __wasi__
 #include <pthread.h>
 #endif
-typedef struct { void (*run)(void *ctx, int64_t i); void *ctx; int64_t n; int64_t next; size_t budget, stack; } kpar;
+typedef struct { void (*run)(void *ctx, int64_t i); void *ctx; int64_t n; int64_t next; size_t stack; } kpar;
 static void k_par_chunk(kpar *p) {
     for (;;) {
         int64_t i = __atomic_fetch_add(&p->next, 64, __ATOMIC_RELAXED);
@@ -1158,13 +1316,12 @@ static void *k_par_worker(void *arg) {
     kpar *p = (kpar *)arg;
     char here; k_stack_top = &here;
     k_stack_size = p->stack;
-    k_mem_used = TENAXO_MEM_LIMIT - p->budget;      /* este hilo solo puede usar su parte */
 #ifndef TENAXO_NO_SIGNALS
     stack_t ss = { .ss_sp = malloc(1 << 16), .ss_size = 1 << 16, .ss_flags = 0 };
     if (ss.ss_sp) sigaltstack(&ss, NULL);
 #endif
     k_par_chunk(p);
-    free(k_out.p); k_out.p = NULL;
+    kb_free(&k_out);
 #ifndef TENAXO_NO_SIGNALS
     if (ss.ss_sp) { stack_t off = { .ss_flags = SS_DISABLE }; sigaltstack(&off, NULL); free(ss.ss_sp); }
 #endif
@@ -1172,7 +1329,7 @@ static void *k_par_worker(void *arg) {
 }
 #endif
 static void k_par_run(void (*run)(void *, int64_t), void *ctx, int64_t n) {
-    kpar p = { run, ctx, n, 0, 0, 0 };
+    kpar p = { run, ctx, n, 0, 0 };
     int64_t nt = 1;
 #ifndef __wasi__
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
@@ -1181,18 +1338,13 @@ static void k_par_run(void (*run)(void *, int64_t), void *ctx, int64_t n) {
 #endif
     if (nt <= 1) { k_par_chunk(&p); return; }
 #ifndef __wasi__
-    size_t left = TENAXO_MEM_LIMIT > k_mem_used ? TENAXO_MEM_LIMIT - k_mem_used : 0;
-    p.budget = left / (size_t)(nt + 1);
     pthread_t th[64]; pthread_attr_t at; int64_t made = 0;
     pthread_attr_init(&at);
     p.stack = k_stack_size > ((size_t)8 << 20) ? k_stack_size : ((size_t)8 << 20);
     pthread_attr_setstacksize(&at, p.stack);
     for (int64_t t = 0; t < nt - 1; t++) { if (pthread_create(&th[made], &at, k_par_worker, &p) == 0) made++; }
     pthread_attr_destroy(&at);
-    size_t mine = k_mem_used;                     /* el hilo principal trabaja también, con su parte */
-    k_mem_used = TENAXO_MEM_LIMIT - p.budget > mine ? TENAXO_MEM_LIMIT - p.budget : mine;
-    k_par_chunk(&p);
-    k_mem_used = mine;
+    k_par_chunk(&p);                              /* el hilo principal trabaja también */
     for (int64_t t = 0; t < made; t++) pthread_join(th[t], NULL);
 #endif
 }

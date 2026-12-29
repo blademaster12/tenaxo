@@ -1,0 +1,7 @@
+// K017: el nombre de un enum empieza por mayúscula.
+enum color {
+    Red
+}
+fn main() {
+    print(1)
+}

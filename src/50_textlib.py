@@ -21,7 +21,7 @@ static ktext k_t_sub(ktext t, int64_t a, int64_t b) {
     if (b <= a) return K_EMPTY;
     if (a == 0 && b == t.n) return k_ret_Text(t);
     if (!t.b) return (ktext){ t.p + k_sz(a), b - a, NULL };
-    if ((b - a) * 2 >= t.b->used) { k_inc(&t.b->h); return (ktext){ t.p + k_sz(a), b - a, t.b }; }
+    if ((b - a) * 2 >= K_USED(t.b)) { k_inc(&t.b->h); return (ktext){ t.p + k_sz(a), b - a, t.b }; }
     return k_copy(t.p + k_sz(a), b - a);
 }
 /* +1: siempre copia (los trozos de split/chars no retienen el texto grande); un carácter ASCII no reserva memoria */

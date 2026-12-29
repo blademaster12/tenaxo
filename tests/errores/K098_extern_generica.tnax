@@ -1,0 +1,6 @@
+// K098: una extern fn no puede ser genérica.
+extern fn f[T](x: T) -> T
+
+fn main() {
+    print(1)
+}
