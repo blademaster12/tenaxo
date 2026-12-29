@@ -5,6 +5,9 @@ The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 ## Unreleased
 
 New
+- Property tests: a `test fn` with parameters (`Int`, `Dec`, `Bool`, `Text`, `List[Int]`, `List[Text]`) runs with generated values and shrinks a failure to the smallest case (`--cases=N`, `--seed=S`).
+- `tenaxo test --sandbox`: each test gets a fresh folder for its files, a fixed clock (`--clock=MS`) and optional starting files (`--fixtures=DIR`).
+- `skills/tenaxo/SKILL.md` and `AGENTS.md`: instructions for coding agents ("Set up Tenaxo … and read its skill").
 - `docs/SPEC.en.md`: the specification in English.
 
 Fixed

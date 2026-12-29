@@ -53,6 +53,14 @@ true
 
 ## Quick start
 
+Using a coding agent (Claude Code, Codex, Cursor…)? Paste this:
+
+```text
+Set up Tenaxo from https://github.com/blademaster12/tenaxo and read its skill (skills/tenaxo/SKILL.md).
+```
+
+Or by hand:
+
 You need Linux, Python 3 and `gcc`.
 
 ```sh
@@ -137,6 +145,23 @@ fn main() {
     print(map(shapes, area))
 }
 ```
+
+### Property tests and hermetic I/O tests
+
+```tenaxo
+pure fn pages(rows: Int) -> Int {
+    return rows / 25
+}
+
+test fn all_rows_fit(rows: Int) {
+    if rows >= 0 and rows < 100000 {
+        assert(pages(rows) * 25 >= rows)
+    }
+}
+```
+
+`tenaxo test` runs it with 100 generated values and shrinks the failure: `smallest case (…): rows = 1; repeat with --seed=0`.
+With `tenaxo test --sandbox`, a `test fn t(ctx: Ctx)` gets its own empty folder for `read_file`/`write_file`, a fixed clock and optional `--fixtures=DIR`.
 
 There are also structs, `Map[K, V]`, lambdas, modules (`import "util.tnax" as u`, with `pub` exports) and a text library. The [Spanish guide](README.es.md) is a longer tutorial, and [`SPEC.md`](SPEC.md) is the full reference ([English translation](docs/SPEC.en.md)). Every program in [`ejemplos/`](ejemplos) runs.
 

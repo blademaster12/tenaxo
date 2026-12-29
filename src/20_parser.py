@@ -526,11 +526,13 @@ class Parser:
         name = self.name("el nombre del test")
         self.expect("(", "forma: test fn nombre() { ... }")
         params = []
-        if not self.at(")"):
+        while not self.at(")"):         # (v0.6) `ctx: Ctx` y/o valores generados (test por propiedades); el checker valida los tipos
             p = self.varname("un parámetro")
-            self.expect(":", f"indica el tipo: {p.val}: Ctx")
+            self.expect(":", f"indica el tipo: {p.val}: Int")
             params.append((p.val, self.typ(), p))
-        self.expect(")", "un test no recibe parámetros (con `use io`, solo `ctx: Ctx`)")
+            if not self.at(")"):
+                self.expect(",", "los parámetros de un test se separan con comas")
+        self.expect(")", "forma: test fn nombre(x: Int, xs: List[Int]) { ... }")
         if self.at("->"):
             t = self.peek()
             raise TenaxoError("K002", "un test no devuelve valor", t.line, t.col, "quita el `->`: el test pasa si no falla ningún assert")

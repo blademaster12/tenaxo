@@ -6656,6 +6656,51 @@ def v05_par_map():
     check("v05/par_map/sin-hilos", r.returncode == 0 and b"#define K_THREADS 1" not in r.stdout and b"pthread_create" not in r.stdout)
 
 
+def v06_props():
+    """v0.6: tests por propiedades. `test fn t(x: Int, xs: List[Int], ...)`: tenaxo test genera casos, reduce el fallo al mínimo, lo informa
+    con --seed para repetirlo; mismo resultado con la misma semilla; con --sanitize; y un tipo no generable es K013."""
+    f = os.path.join(ROOT, "tests", "v06", "props.tnax")
+    r = run(["test", f], timeout=600)
+    o = r.stdout.decode()
+    check("v06/props/resultado", r.returncode == 1 and "4 pasados, 1 fallados" in o and "(100 casos)" in o, o[-600:])
+    check("v06/props/minimo", "n = 1; repetir con --seed=0" in o, o[-600:])
+    r2 = run(["test", f], timeout=600)
+    check("v06/props/determinista", r2.stdout == r.stdout, r2.stdout.decode()[-300:])
+    r3 = run(["test", f, "--seed=5", "--cases=20"], timeout=600)
+    check("v06/props/semilla", "(20 casos)" in r3.stdout.decode() and "--seed=5" in r3.stdout.decode(), r3.stdout.decode()[-300:])
+    r4 = run(["test", "--sanitize", f, "--cases=15"], timeout=900)
+    check("v06/props/sanitize", r4.returncode == 1 and "4 pasados, 1 fallados" in r4.stdout.decode(), (r4.stdout + r4.stderr).decode()[-400:])
+    for bad in (["--cases=0"], ["--seed=x"], ["--clock=5"]):
+        r5 = run(["test", f, *bad])
+        check(f"v06/props/opcion{bad}", r5.returncode == 2, repr(r5.stderr[-200:]))
+    tmp = tempfile.mkdtemp(prefix="tenaxo-prop-")
+    p = os.path.join(tmp, "l.tnax")
+    with open(p, "w") as fh:
+        fh.write("pure fn ord(xs: List[Int]) -> Bool {\n    for i in 1..len(xs) {\n        if xs[i - 1] > xs[i] {\n            return false\n"
+                 "        }\n    }\n    return true\n}\n\ntest fn t(xs: List[Int], s: Text) {\n    assert(ord(xs) or len(s) > 100)\n}\n")
+    r6 = run(["test", p], timeout=600)
+    check("v06/props/lista-minima", "xs = [0, -1], s = \"\"" in r6.stdout.decode(), r6.stdout.decode()[-400:])
+
+
+def v06_sandbox():
+    """v0.6: tenaxo test --sandbox: una carpeta nueva por test (read:/write: dentro, se borra), reloj fijo (--clock), --fixtures copiadas,
+    y las combinaciones sin sentido son error de uso."""
+    f = os.path.join(ROOT, "tests", "v06", "sandbox.tnax")
+    r = run(["test", "--sandbox", f, "--cases=30"], timeout=600)
+    check("v06/sandbox/ok", r.returncode == 0 and "4 pasados, 0 fallados" in r.stdout.decode(), r.stdout.decode()[-400:])
+    r = run(["test", f], timeout=600)
+    check("v06/sandbox/sin-caja-falla", r.returncode == 1, r.stdout.decode()[-200:])
+    r = run(["test", "--sandbox", "--clock=1000", f, "--filter=reloj"], timeout=600)
+    check("v06/sandbox/clock", "izquierda: 1000" in r.stdout.decode(), r.stdout.decode()[-300:])
+    fx = os.path.join(ROOT, "tests", "v06", "fixtures")
+    r = run(["test", "--sandbox", "--fixtures=" + fx, os.path.join(ROOT, "tests", "v06", "fixtures.tnax")], timeout=600)
+    check("v06/sandbox/fixtures", r.returncode == 0, r.stdout.decode()[-300:])
+    r = run(["test", "--sandbox", "--allow", "write", f])
+    check("v06/sandbox/allow-repetido", r.returncode == 2, repr(r.stderr[-200:]))
+    r = run(["test", "--sandbox", "--fixtures=/no/existe", f])
+    check("v06/sandbox/fixtures-mal", r.returncode == 2, repr(r.stderr[-200:]))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6748,6 +6793,8 @@ SUITE = [
     ("v05_debug_info", v05_debug_info),
     ("v05_ffi", v05_ffi),
     ("v05_par_map", v05_par_map),
+    ("v06_props", v06_props),
+    ("v06_sandbox", v06_sandbox),
 ]
 
 

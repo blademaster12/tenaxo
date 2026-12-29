@@ -11,6 +11,8 @@ BUILTINS = {"print", "read_line", "text", "dec", "int", "len", "get", "push", "s
             "find", "split", "join", "trim", "trim_start", "trim_end", "upper", "lower", "replace", "starts_with",
             "ends_with", "chars", "bytes", "pad_left", "pad_right", "repeat", "fmt_dec"}
 RESERVED |= BUILTINS
+# (v0.6) tipos de los parámetros de un test por propiedades (los genera `tenaxo test`)
+PROP_TYPES = ("Int", "Dec", "Bool", "Text", ("List", "Int"), ("List", "Text"))
 # H5b: nombre -> (tipos de los argumentos, tipo del resultado). Todas puras; solo abortan por memoria agotada.
 _LT, _LI, _MI = ("List", "Text"), ("List", "Int"), ("Maybe", "Int")
 TEXT_FNS = {
@@ -620,9 +622,12 @@ class Gen:
                 raise TenaxoError("K011", f"el test '{t['name']}' ya existe", t["tok"].line, t["tok"].col)
             seen_t.add(t["name"])
             tps = [(n, self.resolve(tp), tk) for n, tp, tk in t["params"]]
-            if tps and not (self.io and tps[0][1] == ("Struct", "Ctx")):
-                raise TenaxoError("K013", "un test no recibe parámetros; con `use io` puede recibir solo `ctx: Ctx`", t["tok"].line, t["tok"].col,
-                                "forma: test fn nombre(ctx: Ctx) { ... }  (las capacidades las concede `tenaxo test --allow ...`)")
+            # (v0.6) tests por propiedades: tras el `ctx: Ctx` opcional, hasta 4 parámetros de PROP_TYPES que `tenaxo test` genera
+            rest = tps[1:] if (self.io and tps and tps[0][1] == ("Struct", "Ctx")) else tps
+            if len(rest) > 4 or any(pt not in PROP_TYPES for _, pt, _ in rest):
+                raise TenaxoError("K013", "un test recibe como mucho `ctx: Ctx` (con `use io`) y hasta 4 valores generados de tipo Int, Dec, Bool, "
+                                "Text, List[Int] o List[Text]", t["tok"].line, t["tok"].col,
+                                "forma: test fn nombre(x: Int, xs: List[Int]) { ... }  (tenaxo test lo prueba con muchos valores)")
             self.test_fns.append({"k": "fn", "name": "test " + t["name"], "params": tps, "ret": None, "pure": False, "tparams": [],
                                   "tvars": [], "body": t["body"], "tok": t["tok"], "plain": t["name"]})
         if "main" not in self.fns and self.tests:       # un archivo de tests puede no tener main (tenaxo test / tenaxo check)
@@ -3175,6 +3180,40 @@ static {rm} {name}({lm} xs, {fm} f) {{
         self.check_sites()
 
     # ----- generación final
+    def prop_params(self, tf):
+        """(v0.6) Los parámetros generados de un test (sin el ctx)."""
+        ps = tf["params"]
+        return ps[1:] if ps and ps[0][1] == ("Struct", "Ctx") else ps
+
+    def test_case_c(self, i, tf, ctxarg):
+        """El `case` del main de `tenaxo test` que ejecuta el test i: con parámetros, los lee de TENAXO_PROP_ARGS (PRELUDE_PROP)."""
+        props = self.prop_params(tf)
+        args = [ctxarg] if len(tf["params"]) > len(props) else []
+        if not props:
+            return f" case {i}: ft{i}({', '.join(args)}); break;"
+        code, rel = ["kp_init();"], []
+        for j, (_, pt, _) in enumerate(props):
+            a = f"pa{j}"
+            if pt == "Int":
+                code.append(f"int64_t {a} = kp_int();")
+            elif pt == "Dec":
+                code.append(f"kdec {a} = kp_dec();")
+            elif pt == "Bool":
+                code.append(f"bool {a} = kp_bool();")
+            elif pt == "Text":
+                code.append(f"ktext {a} = kp_text();")
+                rel.append(self.release(pt, a))
+            else:
+                lt = self.ctype(pt)
+                e = "int64_t" if pt[1] == "Int" else "ktext"
+                rd = "kp_int_at(&kp_s)" if pt[1] == "Int" else "kp_text_at(&kp_s)"
+                code.append(f"int64_t n{a} = kp_count(); {e} *b{a} = malloc(sizeof({e}) * (size_t)(n{a} + 1)); "
+                            f"if (!b{a}) k_panic(0, \"memoria agotada\"); "
+                            f"for (int64_t q = 0; q < n{a}; q++) {{ b{a}[q] = {rd}; kp_comma(); }} kp_next_field(); "
+                            f"{lt} {a} = {lt}_from(b{a}, n{a}); free(b{a});")
+            args.append(a)
+        return f" case {i}: {{ {' '.join(code)} ft{i}({', '.join(args)}); {' '.join(r for r in rel if r)} }} break;"
+
     def gen_extern(self, f, cname):
         """(v0.5) extern fn: una función de C llamada con la ABI de C. El símbolo es el nombre escrito; el prototipo se declara con
         otro identificador (k_x_<nombre>, ligado al símbolo con __asm__) para no chocar con las cabeceras que ya incluye el C.
@@ -3319,11 +3358,13 @@ static {rm} {name}({lm} xs, {fm} f) {{
         tdefs = self.type_defs()
         if self.test_fns:
             extra += PRELUDE_TEST
+            if self.test_mode == "run" and any(self.prop_params(tf) for tf in self.test_fns):
+                extra += PRELUDE_PROP
         if self.io:
             extra += self.io_prelude()
         if self.test_mode == "run":
             ctxarg = f"({self.mangle(('Struct', 'Ctx'))}){{ .x_h = caps }}" if self.io else ""
-            cases = "".join(f" case {i}: ft{i}({ctxarg if tf['params'] else ''}); break;" for i, tf in enumerate(self.test_fns))
+            cases = "".join(self.test_case_c(i, tf, ctxarg) for i, tf in enumerate(self.test_fns))
             main_c = ("\n\nint main(int argc, char **argv) { k_init(); k_chan_init(); (void)argc; (void)argv; "
                       + ("int64_t caps = k_parse_args(argc, argv); (void)caps; " if self.io else "")
                       + 'const char *ti = getenv("TENAXO_TEST_INDEX"); int tn = ti ? atoi(ti) : -1; switch (tn) {'
@@ -3340,7 +3381,7 @@ static {rm} {name}({lm} xs, {fm} f) {{
         # el nombre del archivo principal NUNCA pasa al C (la entrada 0 nunca se imprime: k_panic solo nombra módulos con índice > 0);
         # las rutas de los módulos son claves K026 y aun así van por el escapador único (c_name_lit -> c_lit si no son del alfabeto seguro)
         modfiles = ("#define K_MODFILES " + ", ".join(c_name_lit(f if i else "") for i, f in enumerate(self.files)) + "\n") if self.files else ""
-        return (modfiles + ("#define K_THREADS 1\n" if self.uses_threads else "") + (PRELUDE_TESTRUN if self.test_mode == "run" else PRELUDE) + tdefs + extra + "\n" + "\n".join(self.env_defs) + "\n" + "\n".join(protos)
+        return (modfiles + ("#define K_THREADS 1\n" if self.uses_threads else "") + ("#define K_TESTRUN 1\n" if self.test_mode == "run" else "") + (PRELUDE_TESTRUN if self.test_mode == "run" else PRELUDE) + tdefs + extra + "\n" + "\n".join(self.env_defs) + "\n" + "\n".join(protos)
                 + "\n" + "\n\n".join(self.extra.values()) + "\n\n" + "\n\n".join(bodies) + main_c)
 
     def text_prelude(self):

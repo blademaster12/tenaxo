@@ -1,0 +1,15 @@
+use io
+
+test fn lee_fixture(ctx: Ctx) {
+    match read_file(ctx, "datos/n.txt") {
+        Ok(t) => {
+            assert_eq(t, "25\n")
+        }
+        Err(e) => {
+            assert_eq(e, "")
+        }
+    }
+}
+
+fn main(ctx: Ctx) {
+}

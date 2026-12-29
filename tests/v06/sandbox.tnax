@@ -1,0 +1,54 @@
+use io
+
+// Con `tenaxo test --sandbox` cada test tiene su propia carpeta vacía y un reloj fijo
+fn guarda_y_lee(ctx: Ctx, nombre: Text, texto: Text) -> Result[Text] {
+    let n = write_file(ctx, nombre, texto)?
+    return read_file(ctx, nombre)
+}
+
+test fn escribe_y_lee(ctx: Ctx) {
+    match guarda_y_lee(ctx, "pagina.txt", "50\n") {
+        Ok(t) => {
+            assert_eq(t, "50\n")
+        }
+        Err(e) => {
+            assert_eq(e, "")
+        }
+    }
+}
+
+test fn carpeta_nueva(ctx: Ctx) {
+    match read_file(ctx, "pagina.txt") {
+        Ok(_) => {
+            assert(false)
+        }
+        Err(_) => {
+            assert(true)
+        }
+    }
+}
+
+test fn reloj_fijo(ctx: Ctx) {
+    match now_ms(ctx) {
+        Ok(ms) => {
+            assert_eq(ms, 1767225600000)
+        }
+        Err(e) => {
+            assert_eq(e, "")
+        }
+    }
+}
+
+test fn propiedad_con_disco(ctx: Ctx, s: Text) {
+    match guarda_y_lee(ctx, "x.txt", s) {
+        Ok(t) => {
+            assert_eq(t, s)
+        }
+        Err(e) => {
+            assert_eq(e, "")
+        }
+    }
+}
+
+fn main(ctx: Ctx) {
+}

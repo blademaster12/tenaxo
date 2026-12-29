@@ -503,6 +503,51 @@ __attribute__((noreturn)) static void k_test_fail(int line, const char *what, co
 }
 """
 
+# (v0.6) Tests por propiedades: `tenaxo test` pasa los valores de cada caso en TENAXO_PROP_ARGS, campos separados por \t:
+# Int y Dec en decimal, Bool 0/1, Text en hexadecimal, listas con los elementos separados por comas. Solo en binarios de tests.
+PRELUDE_PROP = r"""
+static const char *kp_s = "";
+static void kp_init(void) { const char *e = getenv("TENAXO_PROP_ARGS"); kp_s = e ? e : ""; }
+__attribute__((noreturn)) static void kp_bad(void) { k_panic(0, "tenaxo test: argumentos de propiedad mal formados"); }
+static void kp_next_field(void) { if (*kp_s == '\t') kp_s++; }
+static int64_t kp_int_at(const char **pp) {
+    const char *p = *pp; int neg = 0; unsigned long long v = 0; int any = 0;
+    if (*p == '-') { neg = 1; p++; }
+    while (*p >= '0' && *p <= '9') { unsigned d = (unsigned)(*p - '0'); if (v > (0xFFFFFFFFFFFFFFFFULL - d) / 10) kp_bad(); v = v * 10 + d; p++; any = 1; }
+    if (!any || v > (unsigned long long)INT64_MAX + (unsigned long long)neg) kp_bad();
+    *pp = p;
+    return neg ? (int64_t)(0 - v) : (int64_t)v;
+}
+static int64_t kp_int(void) { int64_t v = kp_int_at(&kp_s); kp_next_field(); return v; }
+static bool kp_bool(void) { bool v = *kp_s == '1'; if (*kp_s != '0' && *kp_s != '1') kp_bad(); kp_s++; kp_next_field(); return v; }
+static kdec kp_dec(void) {
+    const char *p = kp_s; int neg = 0; kdec ip = 0, fp = 0; int nf = 0;
+    if (*p == '-') { neg = 1; p++; }
+    if (!(*p >= '0' && *p <= '9')) kp_bad();
+    while (*p >= '0' && *p <= '9') { if (ip > KD_MAX / KD_SCALE / 10) kp_bad(); ip = ip * 10 + (*p - '0'); p++; }
+    if (*p == '.') { p++; while (*p >= '0' && *p <= '9') { if (nf >= 12) kp_bad(); fp = fp * 10 + (*p - '0'); nf++; p++; } }
+    while (nf < 12) { fp *= 10; nf++; }
+    kp_s = p; kp_next_field();
+    kdec v = ip * KD_SCALE + fp;
+    return neg ? -v : v;
+}
+static int kp_hex(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
+static ktext kp_text_at(const char **pp) {
+    const char *p = *pp; int64_t n = 0;
+    while (kp_hex(p[n]) >= 0) n++;
+    if (n % 2) kp_bad();
+    unsigned char *b = malloc((size_t)(n / 2) + 1); if (!b) k_panic(0, "memoria agotada");
+    for (int64_t i = 0; i < n / 2; i++) b[i] = (unsigned char)(kp_hex(p[2 * i]) * 16 + kp_hex(p[2 * i + 1]));
+    if (!k_utf8_valid(b, n / 2)) kp_bad();
+    ktext t = k_copy(b, n / 2); free(b);
+    *pp = p + n;
+    return t;
+}
+static ktext kp_text(void) { ktext t = kp_text_at(&kp_s); kp_next_field(); return t; }
+static int64_t kp_count(void) { if (*kp_s == '\t' || *kp_s == 0) return 0; int64_t n = 1; for (const char *p = kp_s; *p && *p != '\t'; p++) n += *p == ','; return n; }
+static void kp_comma(void) { if (*kp_s == ',') kp_s++; }
+"""
+
 # (H8 fix2 n1) Canal de diagnóstico de `tenaxo test`: SOLO los binarios de `tenaxo test` (test_mode == "run") llevan este PRELUDE
 # modificado. `tenaxo test` abre una tubería, la hereda el test en el descriptor TENAXO_TEST_CHAN (>= 3) y todo lo que el runtime de Tenaxo
 # escribe en stderr como diagnóstico (mensaje de error de ejecución, registro del assert, desbordamiento de pila, memoria agotada...)
@@ -873,6 +918,9 @@ static @RLT@ k_io_args(int64_t caps) {
 #include <time.h>
 static @RI@ k_io_now_ms(int64_t caps) {
     if (!(caps & K_CAP_CLOCK)) return (@RI@){ .ok = false, .err = K_ERR_TEXT("K090: capacidad denegada: el programa no recibió --allow clock") };
+#ifdef K_TESTRUN
+    { const char *fc = getenv("TENAXO_TEST_CLOCK"); if (fc && *fc) return (@RI@){ .ok = true, .v = (int64_t)strtoll(fc, NULL, 10) }; }   /* tenaxo test --sandbox: reloj fijo */
+#endif
     struct timespec ts;
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return (@RI@){ .ok = false, .err = K_ERR_TEXT("K096: no se pudo leer el reloj") };
     return (@RI@){ .ok = true, .v = (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000) };
