@@ -103,11 +103,25 @@ python3 tools/repl/tenaxo_repl.py               # try the language line by line
 python3 tools/bench/compare/compare.py          # Tenaxo vs C, Node.js and Python (results: docs/BENCHMARKS.md)
 ```
 
-- `par_map(xs, f)`: `map` on all CPU cores for pure functions over lists of any type; lambdas may capture texts, lists, maps and structs; results are `Int`, `Dec` or `Bool`.
-- Standard library modules written in Tenaxo, each checked against Python: `std/json`, `std/csv`, `std/math`, `std/path`, `std/time`, `std/regex` (linear time), `std/strings`, `std/money` (exact rounding modes, money formatting/parsing, largest-remainder allocation) and `std/stats` (mean, median, variance, stddev, percentile; never aborts on overflow). Copy one into your project or use `python3 tools/tnpkg.py std NAME`.
+- `par_map(xs, f)`: `map` on all CPU cores for pure functions over `Int`, `Dec` or `Bool` (any element type since 0.7).
+- Standard library modules written in Tenaxo, each checked against Python: `std/json`, `std/csv`, `std/math`, `std/path`, `std/time`, `std/regex` (linear time), `std/strings`. Copy one into your project or use `python3 tools/tnpkg.py std NAME`.
 - Starts about 2.5× faster: the compiled compiler is kept in `~/.cache/tenaxo-py` (`TENAXO_NO_PYCACHE=1` turns it off).
 - Deep mutual tail recursion works with gcc on x86-64, clang and WebAssembly (#10); three generic programs the checker used to reject now compile (#2).
 - macOS and Windows: through Docker or WSL, see [docs/PLATFORMS.md](docs/PLATFORMS.md). New to the language? [Tenaxo in 10 minutes](docs/TUTORIAL.md).
+
+New in 0.6: property tests (`test fn t(x: Int)`, shrinking), `tenaxo test --sandbox`, and `skills/tenaxo/SKILL.md` for coding agents.
+
+New in 0.7:
+
+```sh
+./tenaxo.py new demo                             # a project that runs and passes its tests
+./tenaxo.py build prog.tnax --wasm               # `use io` works in WebAssembly too (files, args, clock; not http):
+node tools/run-wasm.mjs prog.wasm --allow read:datos --allow write
+python3 ejemplos/backtest/check.py               # funding-rate backtester, checked against Python number by number
+```
+
+- `par_map` over lists of any type, with pure lambdas that capture texts, lists, maps and structs (atomic reference counts only in programs that use it; checked with ThreadSanitizer). Results are `Int`, `Dec` or `Bool`.
+- `std/money` (exact rounding modes, money formatting and parsing, largest-remainder allocation) and `std/stats` (mean, median, variance, stddev, percentile; never aborts on overflow).
 
 Rebuilding an unchanged program reuses the binary from `~/.cache/tenaxo` (`TENAXO_NO_CACHE=1` turns it off).
 Editor: VS Code extension in [`editors/textmate`](editors/textmate) (colours, live errors, formatting, outline).
@@ -185,7 +199,7 @@ python3 tests/run_tests.py --shard 2/6    # one sixth of it (CI runs the six sha
 
 Ideas, not promises. Open an issue if you want to take one:
 
-- `par_map` returning texts, lists or structs (per-thread memory accounting has to hand results back to the main thread)
+- `par_map` returning texts, lists or structs (objects allocated in a worker thread would have to outlive it)
 - Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
 - Checked `requires` / `ensures` contracts
 - Version ranges in `tnpkg`

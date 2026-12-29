@@ -1676,7 +1676,7 @@ def main(argv):
         return 2
     try:
         if "--wasm" in flags and "\n#define K_USES_HTTP 1\n" in csrc:
-            print("tenaxo: --wasm todavía no admite http_get/http_post", file=sys.stderr)
+            print("tenaxo: http_get/http_post no existen en WebAssembly (solo en el binario nativo)", file=sys.stderr)
             return 2
         return build_and_go(cmd, path, csrc, out, flags, allows, prog_args, int(mem[0][-4:]) if mem else None, as_json)
     except EnvProblem as e:

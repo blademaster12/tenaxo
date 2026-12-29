@@ -1,6 +1,6 @@
-# Tenaxo v0.3 — especificación y modelo de seguridad
+# Tenaxo v0.7 — especificación y modelo de seguridad
 
-Estado: **v0.3.1**, experimental. El lenguaje se llamó Kilo hasta el 25-12-2026; en la historia de abajo, los nombres están ya cambiados y los md5 son de los archivos de entonces.
+Estado: **v0.7.0**, experimental. El lenguaje se llamó Kilo hasta el 25-12-2026; en la historia de abajo, los nombres están ya cambiados y los md5 son de los archivos de entonces.
 
 > **Qué significa «árbitro» y «auditoría» aquí.** Tenaxo se ha desarrollado con agentes de IA: unos construían y otros, sin haber participado antes, intentaban romperlo. Los «árbitros», «auditorías» y «aprobada» de este documento se refieren a esos agentes. **Ninguna persona experta en seguridad ha auditado Tenaxo.** Los informes (`_reports/`, `_reviews/`) y las copias (`_backups/`) que se citan son archivo interno del desarrollo y no están en este repositorio.
 
