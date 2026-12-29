@@ -10,6 +10,15 @@ __pycache__/
 !/ejemplos/web/
 /ejemplos/web/*
 !/ejemplos/web/*.tnax
+!/ejemplos/backtest/
+/ejemplos/backtest/*
+!/ejemplos/backtest/*.tnax
+!/ejemplos/backtest/*.md
+!/ejemplos/backtest/*.py
+!/ejemplos/backtest/datos/
+!/ejemplos/backtest/datos/*
+!/ejemplos/backtest/lib/
+!/ejemplos/backtest/lib/*
 .*.tmp
 _backups/
 __pycache__/
