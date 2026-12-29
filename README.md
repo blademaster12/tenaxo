@@ -185,7 +185,6 @@ python3 tests/run_tests.py --shard 2/6    # one sixth of it (CI runs the six sha
 
 Ideas, not promises. Open an issue if you want to take one:
 
-- `use io` (files, clock) for WebAssembly builds
 - `par_map` over any type (it needs atomic reference counts only inside parallel sections)
 - Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
 - Checked `requires` / `ensures` contracts

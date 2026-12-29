@@ -1491,8 +1491,8 @@ def main(argv):
               "`use io` no reciben capacidades ni argumentos)", file=sys.stderr)
         return 2
     try:
-        if "--wasm" in flags and "\n#define K_FILES " in csrc:
-            print("tenaxo: --wasm todavía no admite programas con `use io` (sí print y read_line)", file=sys.stderr)
+        if "--wasm" in flags and "\n#define K_USES_HTTP 1\n" in csrc:
+            print("tenaxo: --wasm todavía no admite http_get/http_post", file=sys.stderr)
             return 2
         return build_and_go(cmd, path, csrc, out, flags, allows, prog_args, int(mem[0][-4:]) if mem else None, as_json)
     except EnvProblem as e:

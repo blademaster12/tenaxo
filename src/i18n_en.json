@@ -715,6 +715,7 @@
   "tenaxo: --root necesita la carpeta raíz del proyecto": "tenaxo: --root needs the project root folder",
   "tenaxo: --root solo se usa con `check` y `test`": "tenaxo: --root is only used with `check` and `test`",
   "tenaxo: --wasm no admite extern fn": "tenaxo: --wasm does not support extern fn",
+  "tenaxo: --wasm todavía no admite http_get/http_post": "tenaxo: --wasm does not support http_get/http_post yet",
   "tenaxo: --wasm todavía no admite programas con `use io` (sí print y read_line)": "tenaxo: --wasm does not yet support programs with `use io` (print and read_line are supported)",
   "tenaxo: --wasm y --sanitize no se combinan (ASan no existe en WebAssembly)": "tenaxo: --wasm and --sanitize do not combine (ASan does not exist in WebAssembly)",
   "tenaxo: argumento no reconocido '": "tenaxo: unrecognized argument '",

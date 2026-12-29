@@ -573,10 +573,20 @@ PRELUDE_CAPS = r"""
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#ifdef __wasi__
+/* (v0.6) WebAssembly (WASI): no hay O_PATH ni /proc; el aislamiento lo da la propia máquina WASI (cada directorio capa es un
+   «preopen» y ninguna ruta sale de él). tools/run-wasm.mjs abre como preopen cada --allow read:DIR / write:DIR. */
+#include <unistd.h>
+#define O_PATH O_RDONLY       /* en WASI O_RDONLY no es 0: abrir sin modo de acceso es EINVAL */
+#ifndef O_NOCTTY
+#define O_NOCTTY 0
+#endif
+#else
 #include <sys/vfs.h>
 #include <sys/random.h>
 #ifndef O_PATH
 #define O_PATH 010000000          /* Linux: descriptor «solo ruta» (no exige permiso de lectura de la carpeta) */
+#endif
 #endif
 #define K_CAP_READ 1
 #define K_CAP_WRITE 2
@@ -655,13 +665,13 @@ static int64_t k_parse_args(int argc, char **argv) {
             if (!*d) k_usage("falta el directorio en", v);
             if ((r ? k_fd_r : k_fd_w) >= 0) k_usage("solo se admite un directorio capa por tipo de acceso:", v);
 #if K_FILES
-            int fd = open(d, O_PATH | O_DIRECTORY | O_CLOEXEC);
+            int fd = open(d, O_PATH | O_DIRECTORY | O_CLOEXEC | (O_PATH ? 0 : O_RDONLY));
             /* o2-r6: si el invocador cerró stdin/stdout/stderr (`2>&-`), open() devolvería 0, 1 o 2 y el directorio capa
                ocuparía ese número (los errores de salida K088/K095 irían a un descriptor que no es el suyo). Se reabre hasta
                obtener uno >= 3 y se sueltan los bajos: un descriptor 0–2 cerrado sigue cerrado (error 74 / K095, como antes);
                no se redirige a /dev/null ni se importa nada nuevo. */
             int hold[3], nh = 0;
-            while (fd >= 0 && fd < 3) { hold[nh++] = fd; fd = open(d, O_PATH | O_DIRECTORY | O_CLOEXEC); }
+            while (fd >= 0 && fd < 3) { hold[nh++] = fd; fd = open(d, O_PATH | O_DIRECTORY | O_CLOEXEC | (O_PATH ? 0 : O_RDONLY)); }
             for (int j = 0; j < nh; j++) close(hold[j]);
             if (fd < 0) k_usage("no se puede abrir el directorio capa", d);
             if (r) { k_fd_r = fd; caps |= K_CAP_RDIR; } else { k_fd_w = fd; caps |= K_CAP_WDIR; }
@@ -705,6 +715,18 @@ static ktext k_errmsg(int e) {
 #ifndef PROC_SUPER_MAGIC
 #define PROC_SUPER_MAGIC 0x9fa0
 #endif
+#ifdef __wasi__
+/* WASI: algunas máquinas (Node/uvwasi) SIGUEN los enlaces simbólicos aunque se pida O_NOFOLLOW, también hacia fuera del
+   directorio capa. Antes de abrir cada componente se mira con fstatat(AT_SYMLINK_NOFOLLOW) y un enlace se rechaza. (Queda una
+   carrera si OTRO proceso del sistema anfitrión cambia la carpeta entre mirar y abrir: ver SPEC §5e.) */
+static int k_wasi_nolink(int dfd, const char *name, bool dir) {
+    struct stat st;
+    if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return -1;
+    if (S_ISLNK(st.st_mode)) { errno = dir ? ENOTDIR : ELOOP; return -1; }
+    return 0;
+}
+#endif
+#ifndef __wasi__
 static int k_reopen(int pf, const struct stat *a, int fl) {
     /* m3-r5: /proc se abre UNA vez como descriptor (O_PATH|O_DIRECTORY|O_NOFOLLOW), se comprueba con fstatfs que ESE
        descriptor es procfs, y «self/fd/N» se resuelve con openat() desde él: no hay un segundo recorrido de «/proc» por
@@ -727,6 +749,7 @@ static int k_reopen(int pf, const struct stat *a, int fl) {
     if (fstat(fd, &b) != 0 || b.st_dev != a->st_dev || b.st_ino != a->st_ino) { close(fd); errno = ENXIO; return -1; }
     return fd;
 }
+#endif
 /* Lectura del archivo final: primero se mira qué es el destino con O_PATH|O_NOFOLLOW (sin abrirlo: abrir una FIFO para
    leer ya desbloquea a su escritor y este recibe EPIPE; O_NONBLOCK no lo evita) y solo si es regular se abre. Un enlace
    simbólico es ELOOP y cualquier otra cosa que no sea un archivo regular (carpeta, FIFO, dispositivo, socket) es ENXIO
@@ -735,6 +758,16 @@ static int k_reopen(int pf, const struct stat *a, int fl) {
    (La ESCRITURA no abre nunca un archivo existente: ver k_write_in.) */
 static int k_open_leaf(int dfd, const char *name, int oflags, mode_t mode) {
     (void)mode;
+#ifdef __wasi__
+    /* WASI: sin FIFOs ni dispositivos; se abre sin seguir enlaces y se comprueba con fstat sobre el MISMO descriptor */
+    if (k_wasi_nolink(dfd, name, false) != 0) return -1;
+    int wf = openat(dfd, name, oflags | O_NOFOLLOW);
+    if (wf < 0) return -1;
+    struct stat wa;
+    if (fstat(wf, &wa) != 0) { int er = errno; close(wf); errno = er; return -1; }
+    if (!S_ISREG(wa.st_mode)) { close(wf); errno = ENXIO; return -1; }
+    return wf;
+#else
     const int base = O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY;
     int pf = openat(dfd, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
     if (pf < 0) return -1;
@@ -743,6 +776,7 @@ static int k_open_leaf(int dfd, const char *name, int oflags, mode_t mode) {
     if (S_ISLNK(a.st_mode)) { close(pf); errno = ELOOP; return -1; }
     if (!S_ISREG(a.st_mode)) { close(pf); errno = ENXIO; return -1; }
     return k_reopen(pf, &a, oflags | base);
+#endif
 }
 /* Resuelve `p` DENTRO del directorio capa `base` (relativo, sin '..', sin '/' inicial ni final, sin NUL). Cada carpeta
    intermedia se abre con openat(O_PATH|O_NOFOLLOW|O_DIRECTORY) (basta el permiso de paso `x`) desde la anterior: un enlace
@@ -770,7 +804,10 @@ static int k_walk(int base, ktext p, char *buf, char **leaf, int *dfd_out, bool 
     if (nc == 0) { *why = "K091: ruta no permitida: no nombra un archivo"; return -1; }
     int dfd = base; bool own = false;
     for (int i = 0; i < nc - 1; i++) {
-        int nfd = openat(dfd, comps[i], O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#ifdef __wasi__
+        if (k_wasi_nolink(dfd, comps[i], true) != 0) { int er0 = errno; if (own) close(dfd); errno = er0; return -1; }
+#endif
+        int nfd = openat(dfd, comps[i], O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | (O_PATH ? 0 : O_RDONLY));
         int er = errno;
         if (own) close(dfd);
         if (nfd < 0) { errno = er; return -1; }
@@ -800,6 +837,9 @@ static int64_t k_write_in(int base, ktext p, ktext data, const char **why) {
     if (k_walk(base, p, buf, &leaf, &dfd, &own, why) != 0) return -1;
     int64_t res = -1; int er = 0;
     mode_t mode = 0600; bool exists = false; gid_t gid_old = 0;
+#ifdef __wasi__
+    if (k_wasi_nolink(dfd, leaf, false) != 0 && errno != ENOENT) { er = errno; goto out; }
+#endif
     int pf = openat(dfd, leaf, O_PATH | O_NOFOLLOW | O_CLOEXEC);
     if (pf >= 0) {
         struct stat a;
@@ -822,8 +862,12 @@ static int64_t k_write_in(int base, ktext p, ktext data, const char **why) {
         char tmp[48]; int fd = -1;
         for (int i = 0; i < 32 && fd < 0; i++) {
             uint64_t rnd = 0;
+#ifdef __wasi__
+            if (getentropy(&rnd, sizeof rnd) != 0) rnd = k_mix64(++ctr ^ k_seed0);
+#else
             ssize_t g = getrandom(&rnd, sizeof rnd, GRND_NONBLOCK);
             if (g != (ssize_t)sizeof rnd) rnd = k_mix64(++ctr ^ k_seed0);
+#endif
             snprintf(tmp, sizeof tmp, ".tenaxo-w.%016llx", (unsigned long long)rnd);
             fd = openat(dfd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY, 0600);
             if (fd < 0 && errno != EEXIST) { er = errno; goto out; }
@@ -835,8 +879,12 @@ static int64_t k_write_in(int base, ktext p, ktext data, const char **why) {
                puede, se QUITAN los bits de grupo (mode & ~070): así los permisos de grupo nunca pasan a otro grupo. */
             struct stat nb;
             if (fstat(fd, &nb) != 0) { er = errno; close(fd); unlinkat(dfd, tmp, 0); goto out; }
+#ifndef __wasi__
             if (nb.st_gid != gid_old && fchown(fd, (uid_t)-1, gid_old) != 0) mode &= ~(mode_t)070;
             if (fchmod(fd, mode) != 0) { er = errno; close(fd); unlinkat(dfd, tmp, 0); goto out; }
+#else
+            (void)gid_old; (void)nb;      /* WASI no tiene dueños ni permisos de archivo */
+#endif
         }
         int64_t n = 0;
         while (n < data.n) {

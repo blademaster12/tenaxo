@@ -6486,7 +6486,9 @@ def v04_wasm():
     b = run(["build", rec, "--wasm", "-o", os.path.join(tmp, "rec.wasm")])
     r = subprocess.run(["node", "--no-warnings", runner, os.path.join(tmp, "rec.wasm")], capture_output=True, timeout=120)
     check("v04/wasm: recursión sin fin = trap, código 70, sin salida", b.returncode == 0 and r.returncode == 70 and r.stdout == b"", repr((b, r)))
-    for args, why in ((["build", os.path.join(ROOT, "ejemplos", "io_eco.tnax"), "--wasm", "-o", os.path.join(tmp, "x.wasm")], "use io"),
+    htp = os.path.join(tmp, "h.tnax")
+    open(htp, "w").write('use io\n\nfn main(ctx: Ctx) {\n    match http_get(ctx, "http://127.0.0.1/") {\n        Ok(_) => {\n        }\n        Err(_) => {\n        }\n    }\n}\n')
+    for args, why in ((["build", htp, "--wasm", "-o", os.path.join(tmp, "x.wasm")], "http (v0.6: use io sí)"),
                       (["build", hello, "--wasm", "--sanitize", "-o", os.path.join(tmp, "y.wasm")], "--sanitize"),
                       (["run", hello, "--wasm"], "run")):
         r = run(args)
@@ -6701,6 +6703,65 @@ def v06_sandbox():
     check("v06/sandbox/fixtures-mal", r.returncode == 2, repr(r.stderr[-200:]))
 
 
+def v06_wasm_io():
+    """v0.6: `use io` en WebAssembly: io_eco, io_csv y cli_args dan lo mismo que el binario nativo con node tools/run-wasm.mjs; los enlaces
+    simbólicos (también hacia fuera del directorio capa), '..', rutas absolutas y la falta de capacidad se rechazan como en nativo."""
+    import shutil as _sh
+    node = _sh.which("node")
+    if not node:
+        print("  (v06_wasm_io omitido: no hay node)")
+        return
+    tmp = tempfile.mkdtemp(prefix="tenaxo-wio-")
+    runner = os.path.join(ROOT, "tools", "run-wasm.mjs")
+
+    def wasm(src):
+        out = os.path.join(tmp, os.path.basename(src) + ".wasm")
+        r = run(["build", "--wasm", src, "-o", out], timeout=300)
+        if r.returncode != 0 and b"K903" in r.stderr:
+            return None
+        check(f"v06/wasm-io/build {os.path.basename(src)}", r.returncode == 0, repr(r.stderr[-300:]))
+        return out
+
+    def both(src, args, stdin=b""):
+        w = wasm(src)
+        if w is None:
+            return None
+        a = subprocess.run([node, "--no-warnings", runner, w, *args], input=stdin, capture_output=True, timeout=120)
+        b = subprocess.run([*TENAXO, "run", src, *args], input=stdin, capture_output=True, timeout=120)
+        return a, b
+    ex = os.path.join(ROOT, "ejemplos")
+    r = both(os.path.join(ex, "io_eco.tnax"), ["--allow", "read", "--allow", "write"], b"a\n\nb\r\n\xc3\xb1")
+    if r is None:
+        print("  (v06_wasm_io omitido: falta wasi-libc)")
+        return
+    check("v06/wasm-io/io_eco", (r[0].returncode, r[0].stdout) == (r[1].returncode, r[1].stdout), repr((r[0].stdout, r[1].stdout)))
+    args = ["--allow", "args", "--allow", "write", "--allow", "stderr", "--allow", "read:" + os.path.join(ex, "datos"), "--", "funding.csv"]
+    r = both(os.path.join(ex, "cli_args.tnax"), args)
+    check("v06/wasm-io/cli_args", (r[0].returncode, r[0].stdout, r[0].stderr) == (r[1].returncode, r[1].stdout, r[1].stderr), repr((r[0].stdout[-200:], r[0].stderr[-200:])))
+    datos, salida = os.path.join(tmp, "datos"), os.path.join(tmp, "salida")
+    os.makedirs(datos); os.makedirs(salida); os.makedirs(os.path.join(datos, "sub"))
+    open(os.path.join(datos, "cartera.csv"), "w").write("BTC,2,43000.5\nETH,10,2250.25\nSOL,100,98.4\n")
+    w = wasm(os.path.join(ex, "io_csv.tnax"))
+    a = subprocess.run([node, "--no-warnings", runner, w, "--allow", "write", "--allow", "read:" + datos, "--allow", "write:" + salida], capture_output=True, timeout=120)
+    check("v06/wasm-io/io_csv", a.returncode == 0 and a.stdout == b"total 118343.5 (89 bytes escritos)\n" and
+          open(os.path.join(salida, "resumen.txt")).read().endswith("total 118343.5\n") and os.listdir(salida) == ["resumen.txt"], repr((a.stdout, a.stderr[-200:])))
+    os.symlink("/etc/passwd", os.path.join(datos, "enlace.txt"))
+    os.symlink("/etc", os.path.join(datos, "subenlace"))
+    src = os.path.join(tmp, "esc.tnax")
+    with open(src, "w") as fh:
+        fh.write('use io\n\nfn prueba(ctx: Ctx, p: Text) {\n    match read_file(ctx, p) {\n        Ok(t) => {\n            let n = write_line(ctx, "LEIDO")\n'
+                 '            match n {\n                Ok(_) => {\n                }\n                Err(_) => {\n                }\n            }\n        }\n'
+                 '        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(_) => {\n                }\n                Err(_) => {\n                }\n            }\n        }\n    }\n}\n\n'
+                 'fn main(ctx: Ctx) {\n    prueba(ctx, "enlace.txt")\n    prueba(ctx, "subenlace/passwd")\n    prueba(ctx, "sub/../cartera.csv")\n'
+                 '    prueba(ctx, "/etc/passwd")\n    prueba(ctx, "cartera.csv")\n}\n')
+    r = both(src, ["--allow", "write", "--allow", "read:" + datos])
+    lines = r[0].stdout.decode().split("\n")
+    check("v06/wasm-io/sin-escapes", r[0].stdout.count(b"LEIDO") == 1 and lines[4] == "LEIDO" and b"K092" in r[0].stdout and b"K091" in r[0].stdout,
+          r[0].stdout.decode()[-400:])
+    r = both(src, ["--allow", "write"])
+    check("v06/wasm-io/sin-capacidad", r[0].stdout.count(b"K090") == 5, r[0].stdout.decode()[-300:])
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6795,6 +6856,7 @@ SUITE = [
     ("v05_par_map", v05_par_map),
     ("v06_props", v06_props),
     ("v06_sandbox", v06_sandbox),
+    ("v06_wasm_io", v06_wasm_io),
 ]
 
 
