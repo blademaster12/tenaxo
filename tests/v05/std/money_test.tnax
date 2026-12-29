@@ -787,3 +787,23 @@ test fn propiedad_round_to_idempotente(d: Dec) {
         }
     }
 }
+
+// (árbitro v0.7 r1) un importe enorme da Err; antes el producto importe * 10^places desbordaba y abortaba (código 70)
+test fn allocate_importe_enorme_es_err() {
+    match money.allocate(170141183460469231731687303.0, [1, 1, 1], 2) {
+        Ok(_) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: el importe es demasiado grande para repartirse")
+        }
+    }
+    match money.allocate(-170141183460469231731687303.715884105727, [1, 1, 1], 12) {
+        Ok(_) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: el importe es demasiado grande para repartirse")
+        }
+    }
+}

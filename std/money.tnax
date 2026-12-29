@@ -31,6 +31,8 @@
 //   El reparto se calcula sobre el valor ABSOLUTO del total y luego se devuelve el signo: con un
 //   total negativo, la parte más grande en valor absoluto es la más negativa
 //   (allocate(-10.00, [1, 1, 1], 2) == Ok([-3.34, -3.33, -3.33])).
+// - `percent(d, p)` es `d * p / 100` con la aritmética normal de `Dec`: NO devuelve `Err`; si `d * p` no cabe en un
+//   `Dec` (|d * p| > ~1,7·10^26), el programa termina con el error 70 de desbordamiento, como cualquier operación.
 // - Sin E/S: el módulo solo maneja texto y números.
 
 struct Partes {
@@ -560,6 +562,11 @@ pub pure fn allocate(total: Dec, weights: List[Int], places: Int) -> Result[List
     while k < places {
         factor = factor * 10
         k = k + 1
+    }
+    // antes de multiplicar: un importe enorme desbordaría el producto (error 70) en vez de dar Err (árbitro r1)
+    let tope = 9000000000000000000.0 / dec(factor)
+    if redondeado > tope or redondeado < 0.0 - tope {
+        return Err("money: el importe es demasiado grande para repartirse")
     }
     let unidades_dec = redondeado * dec(factor)
     if unidades_dec > 9000000000000000000.0 or unidades_dec < -9000000000000000000.0 {
