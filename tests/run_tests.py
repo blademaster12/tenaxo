@@ -6869,6 +6869,15 @@ def v06_new():
     check("v06/new/sin-nombre", r.returncode == 2, (r.stdout + r.stderr)[-200:])
 
 
+def v07_backtest():
+    """v0.7: ejemplos/backtest (lee el CSV con `use io` y read:DIR, barrida con par_map que captura las filas) da exactamente
+    los números de la referencia en Python (ref.py) y par_map == map."""
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "ejemplos", "backtest", "check.py")], capture_output=True, timeout=900,
+                       env=dict(os.environ, TENAXO_LANG="es"))
+    check("v07/backtest/igual", r.returncode == 0 and b"backtest: igual" in r.stdout and b"par_map == map: true" in r.stdout,
+          repr((r.returncode, r.stdout[-300:], r.stderr[-300:])))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6966,6 +6975,7 @@ SUITE = [
     ("v06_wasm_io", v06_wasm_io),
     ("v07_par_map_caps", v07_par_map_caps),
     ("v06_new", v06_new),
+    ("v07_backtest", v07_backtest),
 ]
 
 
