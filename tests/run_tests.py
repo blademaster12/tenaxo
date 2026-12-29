@@ -6719,7 +6719,7 @@ def v06_new():
     check("v06/new/hola-mundo", "Hola, soy proyecto" in txt["lib.tnax"], repr(txt["lib.tnax"][:200]))
     check("v06/new/dos-tests", txt["tests.tnax"].count("test fn ") == 2, repr(txt["tests.tnax"][:400]))
     check("v06/new/test-por-propiedades", "test fn doble_es_puro(x: Int)" in txt["tests.tnax"], repr(txt["tests.tnax"][:400]))
-    check("v06/new/gitignore", "proyecto" in txt[".gitignore"], repr(txt[".gitignore"][:200]))
+    check("v06/new/gitignore", "/main" in txt[".gitignore"].splitlines(), repr(txt[".gitignore"][:200]))
     check("v06/new/readme", "tenaxo.py test proyecto/tests.tnax" in txt["README.md"], repr(txt["README.md"][:400]))
     # el proyecto compila, se ejecuta y pasa sus tests
     r = subprocess.run(TENAXO + ["check", os.path.join(d, "main.tnax")], capture_output=True, timeout=120)
@@ -6744,6 +6744,18 @@ def v06_new():
     env = dict(os.environ, TENAXO_LANG="en")
     r = subprocess.run(TENAXO + ["new", "1abc"], capture_output=True, cwd=tmp, env=env, timeout=60)
     check("v06/new/mensaje-en", r.returncode == 2 and b"is not valid" in r.stderr, repr(r.stderr[-200:]))
+    # en inglés, el proyecto también: se ejecuta, pasa sus tests y `build` deja el binario que ignora .gitignore
+    r = subprocess.run(TENAXO + ["new", "p2"], capture_output=True, cwd=tmp, env=env, timeout=60)
+    d2 = os.path.join(tmp, "p2")
+    check("v06/new/en-crea", r.returncode == 0 and "Hello, I am p2" in open(os.path.join(d2, "lib.tnax"), encoding="utf-8").read(),
+          (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["run", os.path.join(d2, "main.tnax")], capture_output=True, env=env, timeout=300)
+    check("v06/new/en-run", r.returncode == 0 and r.stdout == b"Hello, I am p2\n42\n", (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["test", os.path.join(d2, "tests.tnax")], capture_output=True, env=env, timeout=600)
+    check("v06/new/en-test", r.returncode == 0 and b"2 passed, 0 failed" in r.stdout, (r.stdout + r.stderr)[-300:])
+    r = subprocess.run(TENAXO + ["build", "main.tnax"], capture_output=True, cwd=d2, env=env, timeout=300)
+    check("v06/new/en-build", r.returncode == 0 and r.stdout == b"binary: main\n" and os.path.isfile(os.path.join(d2, "main")),
+          (r.stdout + r.stderr)[-300:])
     r = subprocess.run(TENAXO + ["new"], capture_output=True, cwd=tmp, timeout=60)
     check("v06/new/sin-nombre", r.returncode == 2, (r.stdout + r.stderr)[-200:])
 
