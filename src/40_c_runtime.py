@@ -115,9 +115,28 @@ static uint64_t k_mix64(uint64_t z) {
 }
 static K_TLS kobj *k_dead = NULL;
 static K_TLS bool k_draining = false;
+/* (v0.7) con par_map, las lambdas pueden capturar listas, textos y mapas (de solo lectura) que varios hilos retienen y
+   sueltan a la vez: el contador es atómico. K_RC lee el contador (dueño único = 1); K_USED lee lo usado de un búfer que
+   otro hilo puede ampliar; k_claim reserva el hueco tras `used` (push/concatenación que comparten el prefijo).
+   Sin K_THREADS todo es la operación normal y el binario no cambia. */
+#ifdef K_THREADS
+static inline void k_inc(kobj *o) { __atomic_fetch_add(&o->rc, 1, __ATOMIC_RELAXED); }
+#define K_RC(o) __atomic_load_n(&(o)->rc, __ATOMIC_ACQUIRE)
+#define K_USED(b) __atomic_load_n(&(b)->used, __ATOMIC_ACQUIRE)
+static inline bool k_claim(int64_t *u, int64_t from, int64_t to) {
+    return __atomic_compare_exchange_n(u, &from, to, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+#else
 static inline void k_inc(kobj *o) { o->rc++; }
+#define K_RC(o) ((o)->rc)
+#define K_USED(b) ((b)->used)
+#endif
 static void k_dec(kobj *o) {
+#ifdef K_THREADS
+    if (__atomic_sub_fetch(&o->rc, 1, __ATOMIC_ACQ_REL) > 0) return;
+#else
     if (--o->rc > 0) return;
+#endif
     o->next = k_dead; k_dead = o;
     if (k_draining) return;
     k_draining = true;
@@ -260,9 +279,15 @@ static ktext kt_cat(ktext a, ktext b, int line) {
     if (__builtin_add_overflow(a.n, b.n, &n)) k_panic(line, "texto demasiado grande");
     if (b.n == 0) return k_ret_Text(a);
     if (a.n == 0) return k_ret_Text(b);
+#ifdef K_THREADS
+    if (a.b && a.p == a.b->data && n <= a.b->cap && k_claim(&a.b->used, a.n, n)) {
+        memcpy(a.b->data + k_sz(a.n), b.p, k_sz(b.n)); k_inc(&a.b->h); return (ktext){ a.b->data, n, a.b };
+    }
+#else
     if (a.b && a.p == a.b->data && a.b->used == a.n && n <= a.b->cap) {
         memcpy(a.b->data + k_sz(a.n), b.p, k_sz(b.n)); a.b->used = n; k_inc(&a.b->h); return (ktext){ a.b->data, n, a.b };
     }
+#endif
     int64_t cap = n < 32 ? 32 : n;
     if (a.b && cap <= INT64_MAX / 2) cap *= 2;     /* solo crece geométricamente si ya se estaba concatenando */
     ktbuf *nb = k_new_tbuf(cap);
@@ -310,7 +335,7 @@ static ktext kt_slice(ktext t, int64_t a, int64_t b, int line) {
     /* sin copiar si el recorte es texto estático o cubre al menos la mitad de lo usado del búfer (así `s = s[1..len(s)]`
        en un bucle es O(1) por vuelta y un recorte nunca retiene más del doble de sus bytes); si no, copia */
     if (!t.b) return (ktext){ t.p + k_sz(a), b - a, NULL };
-    if ((b - a) * 2 >= t.b->used) { k_inc(&t.b->h); return (ktext){ t.p + k_sz(a), b - a, t.b }; }
+    if ((b - a) * 2 >= K_USED(t.b)) { k_inc(&t.b->h); return (ktext){ t.p + k_sz(a), b - a, t.b }; }
     return k_copy(t.p + k_sz(a), b - a);
 }
 /* UTF-8 estricto (RFC 3629: sin formas largas, sin sustitutos D800–DFFF, máximo U+10FFFF). k_u8_len: longitud

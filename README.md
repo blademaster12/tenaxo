@@ -103,7 +103,7 @@ python3 tools/repl/tenaxo_repl.py               # try the language line by line
 python3 tools/bench/compare/compare.py          # Tenaxo vs C, Node.js and Python (results: docs/BENCHMARKS.md)
 ```
 
-- `par_map(xs, f)`: `map` on all CPU cores for pure functions over `Int`, `Dec` or `Bool`.
+- `par_map(xs, f)`: `map` on all CPU cores for pure functions over lists of any type; lambdas may capture texts, lists, maps and structs; results are `Int`, `Dec` or `Bool`.
 - Standard library modules written in Tenaxo, each checked against Python: `std/json`, `std/csv`, `std/math`, `std/path`, `std/time`, `std/regex` (linear time), `std/strings`. Copy one into your project or use `python3 tools/tnpkg.py std NAME`.
 - Starts about 2.5× faster: the compiled compiler is kept in `~/.cache/tenaxo-py` (`TENAXO_NO_PYCACHE=1` turns it off).
 - Deep mutual tail recursion works with gcc on x86-64, clang and WebAssembly (#10); three generic programs the checker used to reject now compile (#2).
@@ -185,7 +185,7 @@ python3 tests/run_tests.py --shard 2/6    # one sixth of it (CI runs the six sha
 
 Ideas, not promises. Open an issue if you want to take one:
 
-- `par_map` over any type (it needs atomic reference counts only inside parallel sections)
+- `par_map` returning texts, lists or structs (per-thread memory accounting has to hand results back to the main thread)
 - Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
 - Checked `requires` / `ensures` contracts
 - Version ranges in `tnpkg`

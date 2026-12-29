@@ -6624,7 +6624,7 @@ def v05_ffi():
 
 def v05_par_map():
     """v0.5: par_map da lo mismo que map (también con --sanitize y clang); un desbordamiento de pila o un error en un hilo
-    terminan con el mensaje y el código 70 de siempre; los tipos y capturas que podrían compartirse entre hilos son K099; y un
+    terminan con el mensaje y el código 70 de siempre; una función impura, un resultado con referencias o una variable de tipo función son K099 (v0.7: elementos y capturas de cualquier tipo); y un
     programa sin par_map no lleva hilos (el C no define K_THREADS ni se enlaza con pthread)."""
     import shutil as _sh
     d = os.path.join(ROOT, "tests", "v05")
@@ -6640,10 +6640,8 @@ def v05_par_map():
         r = run(["run", os.path.join(d, f)], timeout=300)
         check(f"v05/par_map/{f}", r.returncode == 70 and msg.encode() in r.stderr, repr((r.returncode, r.stderr[-300:])))
     tmp = tempfile.mkdtemp(prefix="tenaxo-par-")
-    for name, body in (("texto", 'fn main() {\n    print(par_map(["a"], pure fn(x: Text) -> Int { return len(x) }))\n}\n'),
-                       ("impura", "fn main() {\n    print(par_map([1], fn(x: Int) -> Int { return x }))\n}\n"),
+    for name, body in (("impura", "fn main() {\n    print(par_map([1], fn(x: Int) -> Int { return x }))\n}\n"),
                        ("resultado", "fn main() {\n    print(par_map([1], pure fn(x: Int) -> Text { return text(x) }))\n}\n"),
-                       ("captura", 'fn main() {\n    let s = "ab"\n    print(par_map([1], pure fn(x: Int) -> Int { return x + len(s) }))\n}\n'),
                        ("variable", "fn main() {\n    let f = pure fn(x: Int) -> Int { return x }\n    print(par_map([1], f))\n}\n")):
         f = os.path.join(tmp, name + ".tnax")
         with open(f, "w") as fh:
@@ -6762,6 +6760,26 @@ def v06_wasm_io():
     check("v06/wasm-io/sin-capacidad", r[0].stdout.count(b"K090") == 5, r[0].stdout.decode()[-300:])
 
 
+def v07_par_map_caps():
+    """v0.7: par_map con elementos de cualquier tipo y lambdas que capturan textos, listas, mapas y structs. Los hilos
+    amplían a la vez el mismo texto y la misma lista capturados (comparten búfer): el resultado debe ser idéntico al de
+    map() con gcc, --sanitize y clang. Un programa sin par_map sigue sin atómicos (binario de siempre)."""
+    import shutil as _sh
+    f = os.path.join(ROOT, "tests", "v07", "par_map_caps.tnax")
+    want = b"true true 202138890 61764131 [13, 13, 10] 21 64\n"
+    for extra, env in (([], {}), (["--sanitize"], {}), ([], {"TENAXO_CC": "clang"} if _sh.which("clang") else None)):
+        if env is None:
+            continue
+        for rep in range(3):
+            r = subprocess.run([*TENAXO, "run", *extra, f], capture_output=True, timeout=600, env=dict(os.environ, **env))
+            check(f"v07/par_map_caps/{'+'.join(extra + list(env.values())) or 'gcc'}/{rep}", r.returncode == 0 and r.stdout == want,
+                  repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+    r = run(["c", f])
+    check("v07/par_map_caps/atomicos", r.returncode == 0 and b"#define K_THREADS 1" in r.stdout and b"k_claim(&" in r.stdout)
+    r = run(["c", os.path.join(ROOT, "ejemplos", "funcional.tnax")])
+    check("v07/par_map_caps/sin-hilos", r.returncode == 0 and b"#define K_THREADS 1" not in r.stdout)
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -6857,6 +6875,7 @@ SUITE = [
     ("v06_props", v06_props),
     ("v06_sandbox", v06_sandbox),
     ("v06_wasm_io", v06_wasm_io),
+    ("v07_par_map_caps", v07_par_map_caps),
 ]
 
 

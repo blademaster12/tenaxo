@@ -3645,18 +3645,16 @@ class Gen:
         return self.temp(rt, f"{name}({c}, {fc})", own=True), rt
 
     def par_map(self, args, tok, L, arity):
-        """(v0.5) par_map(xs, f): lo mismo que map(xs, f), repartido entre los núcleos. Para que los hilos no compartan nada que
-        cambie (los contadores de referencias no son atómicos), los elementos y lo que devuelve f son Int, Dec o Bool, f es pura y,
-        si es una lambda, solo captura valores Int, Dec o Bool. Así cada hilo solo lee la lista y escribe su casilla del resultado."""
+        """(v0.5) par_map(xs, f): lo mismo que map(xs, f), repartido entre los núcleos. f es pura y lo que devuelve es Int,
+        Dec o Bool (cada hilo escribe su casilla del resultado y no reserva nada que sobreviva al hilo). (v0.7) Los elementos
+        pueden ser de cualquier tipo y la lambda puede capturar listas, textos, mapas o structs: los hilos solo los leen y
+        los contadores de referencias son atómicos en los programas que usan par_map (K_THREADS)."""
         arity(2)
         c, t = self.ex(args[0])
         SC = ("Int", "Dec", "Bool")
         if not (isinstance(t, tuple) and t[0] == "List"):
             self.err("K042", f"par_map() trabaja con listas, no {tstr(t)}", tok)
         A = t[1]
-        if A not in SC:
-            self.err("K099", f"par_map() reparte listas de Int, Dec o Bool, no {tstr(t)}", tok,
-                     "para otros tipos usa map(); par_map no comparte valores con referencias entre hilos")
         fa = args[1]
         fc, ft = self.ex(fa, ("Fn", (A,), None, True))
         if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1 and assignable(ft, ("Fn", (A,), ft[2], True))):
@@ -3666,22 +3664,19 @@ class Gen:
                      "marca la función o la lambda como pure fn")
         if ft[2] not in SC:
             self.err("K099", f"par_map(): la función debe devolver Int, Dec o Bool, no {tstr(ft[2])}", fa["tok"])
-        if fa["k"] == "lambda":
-            bad = [n_ for n_, cp in self.lambda_caps.get(id(fa), {}).items() if cp["type"] not in SC]
-            if bad:
-                self.err("K099", f"par_map(): la lambda captura '{bad[0]}', que no es Int, Dec ni Bool", fa["tok"],
-                         "pasa a par_map una lambda que solo use sus parámetros y valores Int, Dec o Bool de fuera")
-        elif not (fa["k"] == "var" and fa["name"] in self.fns and not self.exists(fa["name"])):
+        if fa["k"] != "lambda" and not (fa["k"] == "var" and fa["name"] in self.fns and not self.exists(fa["name"])):
             self.err("K099", "par_map() necesita una lambda o el nombre de una función (no una variable de tipo función)", fa["tok"])
         self.uses_threads = True
         lm, fm = self.ctype(t), self.ctype(ft)
         rt = ("List", ft[2])
         rm = self.ctype(rt)
         name = f"k_par_map_{lm}_{fm}"
+        # como en map(): un parámetro List/Map recibe +1 (el contador es atómico: otro hilo puede retener el mismo elemento)
+        x = self.retain(A, "c->xs.b->data[k_sz(i)]") if owned_type(A) else "c->xs.b->data[k_sz(i)]"
 
         def code():
             return f"""struct {name}_c {{ {lm} xs; {fm} f; {rm} r; }};
-static void {name}_one(void *ctx, int64_t i) {{ struct {name}_c *c = (struct {name}_c *)ctx; c->r.b->data[k_sz(i)] = c->f.fn(c->f.env, c->xs.b->data[k_sz(i)]); }}
+static void {name}_one(void *ctx, int64_t i) {{ struct {name}_c *c = (struct {name}_c *)ctx; c->r.b->data[k_sz(i)] = c->f.fn(c->f.env, {x}); }}
 static {rm} {name}({lm} xs, {fm} f) {{
     struct {name}_c c = {{ xs, f, {rm}_grow(({rm}){{0}}, xs.len) }};
     if (xs.len) {{ k_par_run({name}_one, &c, xs.len); c.r.b->used = xs.len; c.r.len = xs.len; }}
@@ -4882,7 +4877,7 @@ static {m} {m}_put({m} m, {kc} k, {vc} v) {{
 static {m} {m}_put_own({m} m, {kc} k, {vc} v) {{
     if (!m.b) return {m}_put(m, k, v);
     /* v ya trae su referencia: si v (aunque sea un struct) alcanza m.b, rc es >= 2 y se copia */
-    if (m.b->h.rc != 1) {{ {m} r = {m}_put(m, k, v); k_dec(&m.b->h); return r; }}
+    if (K_RC(&m.b->h) != 1) {{ {m} r = {m}_put(m, k, v); k_dec(&m.b->h); return r; }}
     if (m.b->used == m.b->cap && {m}_find(m.b, k, {h}(k)) < 0) {{
         struct {m}_buf *nb = {m}_copy(m.b, m.b->n + 1, true);
         m.b->used = 0; m.b->n = 0; k_dec(&m.b->h); m.b = nb;
@@ -4901,7 +4896,7 @@ static {m} {m}_remove({m} m, {kc} k) {{
 }}
 static {m} {m}_remove_own({m} m, {kc} k) {{
     if (!m.b) return m;
-    if (m.b->h.rc != 1) {{ {m} r = {m}_remove(m, k); k_dec(&m.b->h); return r; }}
+    if (K_RC(&m.b->h) != 1) {{ {m} r = {m}_remove(m, k); k_dec(&m.b->h); return r; }}
     int64_t j = {m}_find(m.b, k, {h}(k));
     if (j >= 0) {m}_del_in(m.b, j);
     return m;
@@ -5003,14 +4998,21 @@ static {m} {m}_from(const {e} *v, int64_t n) {{
    push(xs, v) sin ceder xs: comparte el prefijo del búfer solo si el tipo del elemento no puede alcanzar
    este tipo de lista (sin ciclo posible, SPEC §5.4); si puede, siempre copia. */
 static {m} {m}_push({m} xs, {e} v) {{
+#ifdef K_THREADS
+    if ({share} && xs.b && xs.len < xs.b->cap && k_claim(&xs.b->used, xs.len, xs.len + 1)) {{
+        k_inc(&xs.b->h); xs.b->data[k_sz(xs.len)] = v; xs.len++; return xs;
+    }}
+    xs = {m}_grow(xs, 1);
+#else
     if ({share} && xs.b && xs.b->used == xs.len && xs.len < xs.b->cap) k_inc(&xs.b->h); else xs = {m}_grow(xs, 1);
+#endif
     xs.b->data[k_sz(xs.len)] = v; xs.b->used = xs.len + 1; xs.len++; return xs;
 }}
 /* xs = push(xs, v) con xs cedido: en el sitio solo si xs es dueño único (rc == 1). Si v contuviera el búfer,
    rc sería >= 2 (la variable + la referencia contada desde v), así que no puede formarse un ciclo. */
 static {m} {m}_push_own({m} xs, {e} v) {{
     /* v ya trae su referencia: si alcanza xs.b (también vía un struct/Maybe), rc >= 2 y se copia */
-    if (xs.b && xs.b->h.rc == 1) {{
+    if (xs.b && K_RC(&xs.b->h) == 1) {{
         for (int64_t i = xs.len; i < xs.b->used; i++) {{ {self.release(et, "xs.b->data[k_sz(i)]")} }}
         xs.b->used = xs.len;
         if (xs.len < xs.b->cap) {{ xs.b->data[k_sz(xs.len)] = v; xs.b->used = xs.len + 1; xs.len++; return xs; }}
@@ -5033,7 +5035,7 @@ static {m} {m}_set({m} xs, int64_t i, {e} v, int line) {{
 /* xs = set(xs, i, v) con xs dueño único: se modifica en el sitio (nadie más puede ver el cambio) */
 static {m} {m}_set_own({m} xs, int64_t i, {e} v, int line) {{
     if (i < 0 || i >= xs.len) k_panic_index(line, i, xs.len, true);
-    if (xs.b->h.rc != 1) {{
+    if (K_RC(&xs.b->h) != 1) {{
         {m} r = {m}_grow(xs, 0); {e} old = r.b->data[k_sz(i)]; r.b->data[k_sz(i)] = v; {self.release(et, "old")} (void)old;
         k_dec(&xs.b->h); return r;
     }}
@@ -5182,9 +5184,28 @@ static uint64_t k_mix64(uint64_t z) {
 }
 static K_TLS kobj *k_dead = NULL;
 static K_TLS bool k_draining = false;
+/* (v0.7) con par_map, las lambdas pueden capturar listas, textos y mapas (de solo lectura) que varios hilos retienen y
+   sueltan a la vez: el contador es atómico. K_RC lee el contador (dueño único = 1); K_USED lee lo usado de un búfer que
+   otro hilo puede ampliar; k_claim reserva el hueco tras `used` (push/concatenación que comparten el prefijo).
+   Sin K_THREADS todo es la operación normal y el binario no cambia. */
+#ifdef K_THREADS
+static inline void k_inc(kobj *o) { __atomic_fetch_add(&o->rc, 1, __ATOMIC_RELAXED); }
+#define K_RC(o) __atomic_load_n(&(o)->rc, __ATOMIC_ACQUIRE)
+#define K_USED(b) __atomic_load_n(&(b)->used, __ATOMIC_ACQUIRE)
+static inline bool k_claim(int64_t *u, int64_t from, int64_t to) {
+    return __atomic_compare_exchange_n(u, &from, to, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+#else
 static inline void k_inc(kobj *o) { o->rc++; }
+#define K_RC(o) ((o)->rc)
+#define K_USED(b) ((b)->used)
+#endif
 static void k_dec(kobj *o) {
+#ifdef K_THREADS
+    if (__atomic_sub_fetch(&o->rc, 1, __ATOMIC_ACQ_REL) > 0) return;
+#else
     if (--o->rc > 0) return;
+#endif
     o->next = k_dead; k_dead = o;
     if (k_draining) return;
     k_draining = true;
@@ -5327,9 +5348,15 @@ static ktext kt_cat(ktext a, ktext b, int line) {
     if (__builtin_add_overflow(a.n, b.n, &n)) k_panic(line, "texto demasiado grande");
     if (b.n == 0) return k_ret_Text(a);
     if (a.n == 0) return k_ret_Text(b);
+#ifdef K_THREADS
+    if (a.b && a.p == a.b->data && n <= a.b->cap && k_claim(&a.b->used, a.n, n)) {
+        memcpy(a.b->data + k_sz(a.n), b.p, k_sz(b.n)); k_inc(&a.b->h); return (ktext){ a.b->data, n, a.b };
+    }
+#else
     if (a.b && a.p == a.b->data && a.b->used == a.n && n <= a.b->cap) {
         memcpy(a.b->data + k_sz(a.n), b.p, k_sz(b.n)); a.b->used = n; k_inc(&a.b->h); return (ktext){ a.b->data, n, a.b };
     }
+#endif
     int64_t cap = n < 32 ? 32 : n;
     if (a.b && cap <= INT64_MAX / 2) cap *= 2;     /* solo crece geométricamente si ya se estaba concatenando */
     ktbuf *nb = k_new_tbuf(cap);
@@ -5377,7 +5404,7 @@ static ktext kt_slice(ktext t, int64_t a, int64_t b, int line) {
     /* sin copiar si el recorte es texto estático o cubre al menos la mitad de lo usado del búfer (así `s = s[1..len(s)]`
        en un bucle es O(1) por vuelta y un recorte nunca retiene más del doble de sus bytes); si no, copia */
     if (!t.b) return (ktext){ t.p + k_sz(a), b - a, NULL };
-    if ((b - a) * 2 >= t.b->used) { k_inc(&t.b->h); return (ktext){ t.p + k_sz(a), b - a, t.b }; }
+    if ((b - a) * 2 >= K_USED(t.b)) { k_inc(&t.b->h); return (ktext){ t.p + k_sz(a), b - a, t.b }; }
     return k_copy(t.p + k_sz(a), b - a);
 }
 /* UTF-8 estricto (RFC 3629: sin formas largas, sin sustitutos D800–DFFF, máximo U+10FFFF). k_u8_len: longitud
@@ -6407,7 +6434,7 @@ static ktext k_t_sub(ktext t, int64_t a, int64_t b) {
     if (b <= a) return K_EMPTY;
     if (a == 0 && b == t.n) return k_ret_Text(t);
     if (!t.b) return (ktext){ t.p + k_sz(a), b - a, NULL };
-    if ((b - a) * 2 >= t.b->used) { k_inc(&t.b->h); return (ktext){ t.p + k_sz(a), b - a, t.b }; }
+    if ((b - a) * 2 >= K_USED(t.b)) { k_inc(&t.b->h); return (ktext){ t.p + k_sz(a), b - a, t.b }; }
     return k_copy(t.p + k_sz(a), b - a);
 }
 /* +1: siempre copia (los trozos de split/chars no retienen el texto grande); un carácter ASCII no reserva memoria */
