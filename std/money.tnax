@@ -26,8 +26,9 @@
 //   los pesos con el MÉTODO DEL MAYOR RESTO: la suma de las partes es EXACTAMENTE `total`, sin
 //   perder ni ganar un céntimo. En un empate de resto gana el índice menor. `Err` si `places`
 //   está fuera de 0..12, si algún peso es negativo, si la lista de pesos está vacía, si la suma de
-//   los pesos es 0, o si el importe en unidades (importe * 10^places) no cabe en un `Int` de 64
-//   bits (límite documentado: importes de hasta unos 9·10^16 con 2 decimales).
+//   los pesos es 0, o si el importe en unidades (importe * 10^places) o algún producto
+//   unidades * peso pasa de 9·10^18 (un poco por debajo del máximo de `Int`, a propósito: deja margen
+//   a las sumas; con 2 decimales, importes de hasta 9·10^16).
 //   El reparto se calcula sobre el valor ABSOLUTO del total y luego se devuelve el signo: con un
 //   total negativo, la parte más grande en valor absoluto es la más negativa
 //   (allocate(-10.00, [1, 1, 1], 2) == Ok([-3.34, -3.33, -3.33])).
@@ -529,7 +530,7 @@ pub pure fn parse_money(t: Text, thousands: Text, decimal: Text) -> Result[Dec] 
 //   allocate(10.00, [1, 1, 1], 2) == Ok([3.34, 3.33, 3.33])
 // En un empate de resto gana el índice menor. `Err` si `places` está fuera de 0..12, si algún
 // peso es negativo, si la lista está vacía, si la suma de los pesos es 0, o si el importe en
-// unidades (importe * 10^places) no cabe en un Int de 64 bits.
+// unidades (importe * 10^places) o un producto unidades * peso pasa de 9·10^18.
 pub pure fn allocate(total: Dec, weights: List[Int], places: Int) -> Result[List[Dec]] {
     if places < 0 or places > 12 {
         return Err("money: places debe estar entre 0 y 12")

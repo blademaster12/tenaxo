@@ -107,6 +107,10 @@ pure fn producto_desborda(a: Dec, b: Dec) -> Bool {
     }
     let ma = valor_absoluto(a)
     let mb = valor_absoluto(b)
+    // (árbitro r2) con un factor de valor absoluto <= 1 el producto no supera al otro factor: cabe siempre
+    if ma <= 1.0 or mb <= 1.0 {
+        return false
+    }
     if ma > cuadrado_max() or mb > cuadrado_max() {
         return true
     }
@@ -282,7 +286,8 @@ pure fn impar_en_10e12(d: Dec) -> Bool {
         return false
     }
     let frac = parts[1]
-    if len(frac) == 0 {
+    // (árbitro r2) text() quita los ceros finales: con menos de 12 decimales, el 12.º es un 0 (par)
+    if len(frac) < 12 {
         return false
     }
     let digitos = chars(frac)
@@ -400,6 +405,10 @@ pub pure fn percentile(xs: List[Dec], p: Int) -> Maybe[Dec] {
     }
     let frac = h - dec(hi)
     let inferior = ys[hi]
+    // (árbitro r2) h cae exactamente en un elemento: es el resultado, sin mirar al siguiente (que puede estar muy lejos)
+    if frac == 0.0 {
+        return Some(inferior)
+    }
     let superior = ys[hi + 1]
     // la diferencia puede desbordar (extremos de signo opuesto muy grandes)
     if resta_desborda(superior, inferior) {

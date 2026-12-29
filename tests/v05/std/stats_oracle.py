@@ -97,6 +97,8 @@ def producto_desborda(a, b):
     dos operandos por debajo de CUADRADO_MAX el producto cabe siempre."""
     if a == 0 or b == 0:
         return False
+    if abs(a) <= 1 or abs(b) <= 1:      # el producto no supera al otro factor
+        return False
     if abs(a) > CUADRADO_MAX or abs(b) > CUADRADO_MAX:
         return True
     return False
@@ -149,16 +151,9 @@ def py_median(xs):
         return "Some:" + fmt_dec(ys[n // 2])
     a = ys[n // 2 - 1]
     b = ys[n // 2]
-    if not suma_desborda(a, b):
-        return "Some:" + fmt_dec(dec12((a + b) / Decimal(2)))
-    ma = dec12(a / Decimal(2))
-    mb = dec12(b / Decimal(2))
-    if suma_desborda(ma, mb):
-        return "None"
-    r = ma + mb
-    if impar_en_10e12(a) and impar_en_10e12(b):
-        r = r + (Decimal(1).scaleb(-12) if a >= 0 else -Decimal(1).scaleb(-12))
-    return "Some:" + fmt_dec(r)
+    # (árbitro r2) el oráculo no copia el truco de la implementación: (a+b)/2 exacto con Decimal, truncado a 12
+    # decimales; nunca se sale del rango (está entre a y b)
+    return "Some:" + fmt_dec(dec12((a + b) / Decimal(2)))
 
 
 def py_min(xs):
@@ -233,6 +228,8 @@ def py_percentile(xs, p):
         return "Some:" + fmt_dec(ys[n - 1])
     frac = dec12(h - Decimal(hi))
     inferior = ys[hi]
+    if frac == 0:
+        return "Some:" + fmt_dec(inferior)
     superior = ys[hi + 1]
     if resta_desborda(superior, inferior):
         return "None"
@@ -372,6 +369,14 @@ def main():
     casos.append({"xs": [DMAX - Decimal("0.000000000001"), DMAX - Decimal("0.000000000001")], "p": 50})
     casos.append({"xs": [-DMAX + Decimal("0.000000000001"), -DMAX + Decimal("0.000000000001")], "p": 50})
     casos.append({"xs": [DMAX, Decimal("-1")], "p": 50})
+    # (árbitro r2) percentil con diferencia grande pero producto que cabe; h exacto con vecino lejano; mediana con
+    # decimales que text() acorta (0.000000000010) y ceros finales
+    casos.append({"xs": [Decimal("0"), Decimal("100000000000000")], "p": 50})
+    casos.append({"xs": [-DMAX, Decimal("-1000"), DMAX], "p": 50})
+    casos.append({"xs": [Decimal("0.000000000010"), DMAX], "p": 50})
+    casos.append({"xs": [Decimal("0.0000000001"), DMAX], "p": 50})
+    casos.append({"xs": [Decimal("0.000000001"), DMAX], "p": 50})
+    casos.append({"xs": [Decimal("0.000000000011"), DMAX], "p": 50})
     # el percentil: superior - inferior desborda
     casos.append({"xs": [-DMAX, DMAX], "p": 50})
     casos.append({"xs": [-DMAX, DMAX], "p": 25})
