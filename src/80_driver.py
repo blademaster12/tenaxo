@@ -778,26 +778,26 @@ NEW_README = """# %(name)s
 
 Proyecto de Tenaxo: `main.tnax` (el programa), `lib.tnax` (la lógica) y `tests.tnax` (sus tests).
 
-Los comandos se escriben desde la carpeta que contiene `%(name)s/`; cambia `tenaxo.py` por la ruta donde lo tengas
-(por ejemplo `python3 ~/tenaxo/tenaxo.py`).
+Los comandos se escriben desde la carpeta que contiene `%(name)s/` (llevan la ruta del tenaxo.py con el que se creó el proyecto;
+si lo mueves, cámbiala).
 
 ## Ejecutar
 
 ```sh
-tenaxo.py run %(name)s/main.tnax
+%(tenaxo)s run %(name)s/main.tnax
 ```
 
 ## Comprobar
 
 ```sh
-tenaxo.py check %(name)s/main.tnax
-tenaxo.py check %(name)s/tests.tnax
+%(tenaxo)s check %(name)s/main.tnax
+%(tenaxo)s check %(name)s/tests.tnax
 ```
 
 ## Probar
 
 ```sh
-tenaxo.py test %(name)s/tests.tnax
+%(tenaxo)s test %(name)s/tests.tnax
 ```
 
 El segundo test es un test por propiedades: `tenaxo test` genera los valores de `x`
@@ -843,26 +843,26 @@ test fn double_twice(x: Int) {
 
 A Tenaxo project: `main.tnax` (the program), `lib.tnax` (the logic) and `tests.tnax` (its tests).
 
-Run the commands from the folder that contains `%(name)s/`; replace `tenaxo.py` with the path where you have it
-(for example `python3 ~/tenaxo/tenaxo.py`).
+Run the commands from the folder that contains `%(name)s/` (they carry the path of the tenaxo.py that created the project;
+if you move it, change it).
 
 ## Run
 
 ```sh
-tenaxo.py run %(name)s/main.tnax
+%(tenaxo)s run %(name)s/main.tnax
 ```
 
 ## Check
 
 ```sh
-tenaxo.py check %(name)s/main.tnax
-tenaxo.py check %(name)s/tests.tnax
+%(tenaxo)s check %(name)s/main.tnax
+%(tenaxo)s check %(name)s/tests.tnax
 ```
 
 ## Test
 
 ```sh
-tenaxo.py test %(name)s/tests.tnax
+%(tenaxo)s test %(name)s/tests.tnax
 ```
 
 The second test is a property test: `tenaxo test` generates the values of `x`
@@ -888,7 +888,10 @@ def run_new(name, flags, flag_list, allows, prog_args):
     if os.path.exists(d) or os.path.islink(d):
         print(f"tenaxo: ya existe {safe_path(d)}: no se crea nada (usa otra carpeta o borra la anterior)", file=sys.stderr)
         return 2
-    import shutil
+    import shlex, shutil
+    # la ruta de este tenaxo.py en los comandos del README: así se pueden copiar tal cual (árbitro r2)
+    me = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0].endswith("tenaxo.py") else ""
+    tpath = ("python3 " + shlex.quote(me)) if me else "tenaxo.py"
     files = [("main.tnax", NEW_MAIN), ("lib.tnax", NEW_LIB), ("tests.tnax", NEW_TESTS), ("README.md", NEW_README),
              (".gitignore", NEW_GITIGNORE)]
     if lang() == "en":
@@ -906,7 +909,7 @@ def run_new(name, flags, flag_list, allows, prog_args):
     try:
         for base, data in files:
             with open(os.path.join(d, base), "x", encoding="utf-8", newline="\n") as fh:
-                fh.write(data % {"name": name})
+                fh.write(data % {"name": name, "tenaxo": tpath})
     except OSError as e:
         shutil.rmtree(d, ignore_errors=True)
         print(f"tenaxo: no se puede escribir en {safe_path(d)}: {e.strerror or safe(str(e))}", file=sys.stderr)

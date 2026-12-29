@@ -5124,6 +5124,19 @@ static K_TLS int64_t k_live = 0;        /* objetos vivos */
 #ifndef K_MUSTTAIL
 #define K_MUSTTAIL
 #endif
+#ifdef __wasi__
+/* (v0.7, árbitro r2) Node/uvwasi da stdin, stdout y stderr NO bloqueantes cuando son tuberías: EAGAIN no es un error,
+   hay que esperar un poco y reintentar (antes: salida cortada con código 74 y líneas largas leídas como K094) */
+#include <errno.h>
+#include <time.h>
+static bool k_again(void) {
+    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
+    struct timespec ts = { 0, 1000000 }; nanosleep(&ts, NULL); return true;
+}
+#define K_AGAIN(w) ((w) < 0 && k_again())
+#else
+#define K_AGAIN(w) 0
+#endif
 static void k_write_all(int fd, const char *s, size_t n) { while (n) { ssize_t w = write(fd, s, n); if (w <= 0) return; s += w; n -= (size_t)w; } }
 /* ---------- salida estándar: búfer propio (v0.3 H5/H6, arreglo m1) ----------
    print escribe en k_obuf (estático, nunca se libera ni se mueve) y se vacía con write(). k_obuf_n solo crece
@@ -5136,6 +5149,7 @@ static bool k_tty = false;      /* stdout es una terminal: se vacía tras cada p
 static int k_flush_raw(void) {
     while (k_obuf_off < k_obuf_n) {
         ssize_t w = write(1, k_obuf + k_obuf_off, k_obuf_n - k_obuf_off);
+        if (K_AGAIN(w)) continue;
         if (w <= 0) return -1;
         k_obuf_off += (size_t)w;
     }
@@ -5155,7 +5169,7 @@ __attribute__((noreturn)) static void k_panic(int line, const char *m) {
     static int k_pan_once = 0;
     if (__atomic_exchange_n(&k_pan_once, 1, __ATOMIC_SEQ_CST)) { for (;;) pause(); }   /* otro hilo ya está informando */
 #endif
-    if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", 36); }
+    if (k_flush_raw() != 0) { { static const char k_m74[] = "tenaxo: error al escribir la salida\n"; k_write_all(2, k_m74, sizeof k_m74 - 1); } }
     char b[512];
 #ifdef K_MODFILES
     int n = (line >> 24) > 0 ? snprintf(b, sizeof b, "tenaxo: error en %s, línea %d: %s\n", k_modfiles[line >> 24], line & 0xFFFFFF, m)
@@ -5309,7 +5323,7 @@ static void k_init(void) {
 
 /* ---------- salida ---------- */
 static void k_flush_out(void) {
-    if (k_flush_raw() != 0) { k_write_all(2, "tenaxo: error al escribir la salida\n", 36); _exit(74); }
+    if (k_flush_raw() != 0) { { static const char k_m74[] = "tenaxo: error al escribir la salida\n"; k_write_all(2, k_m74, sizeof k_m74 - 1); } _exit(74); }
 }
 /* copia por trozos a k_obuf: nunca se escribe directamente desde un búfer que el manejador no conoce */
 static void k_write_out(const unsigned char *p, int64_t n) {
@@ -6015,7 +6029,7 @@ static int64_t k_write_in(int base, ktext p, ktext data, const char **why) {
             if (nb.st_gid != gid_old && fchown(fd, (uid_t)-1, gid_old) != 0) mode &= ~(mode_t)070;
             if (fchmod(fd, mode) != 0) { er = errno; close(fd); unlinkat(dfd, tmp, 0); goto out; }
 #else
-            (void)gid_old; (void)nb;      /* WASI no tiene dueños ni permisos de archivo */
+            (void)gid_old; (void)nb;      /* WASI no tiene dueños ni fchmod: los permisos los pone la máquina (Node: 0666 & ~umask; SPEC §5e) */
 #endif
         }
         int64_t n = 0;
@@ -6069,6 +6083,7 @@ static @RI@ k_io_write_err(int64_t caps, ktext t) {
     while (n < t.n) {
         ssize_t w = write(2, t.p + k_sz(n), k_sz(t.n - n));
         if (w < 0 && errno == EINTR) continue;
+        if (K_AGAIN(w)) continue;
         if (w <= 0) return (@RI@){ .ok = false, .err = K_ERR_TEXT("K095: no se pudo escribir en la salida de error") };
         n += w;
     }
@@ -6262,6 +6277,19 @@ out:
 
 PRELUDE_IO = r"""
 #define K_MAX_LINE ((int64_t)16 << 20)
+#ifdef __wasi__
+static int k_wasi_getc(void) {      /* fgetc que espera si la tubería no bloqueante aún no tiene datos (ver k_again) */
+    for (;;) {
+        int c = fgetc(stdin);
+        if (c != EOF || !ferror(stdin) || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return c;
+        clearerr(stdin);
+        struct timespec ts = { 0, 1000000 }; nanosleep(&ts, NULL);
+    }
+}
+#define K_GETC() k_wasi_getc()
+#else
+#define K_GETC() fgetc(stdin)
+#endif
 static unsigned char *k_line_buf = NULL;
 static int64_t k_line_cap = 0;
 static void k_line_free(void) { free(k_line_buf); k_line_buf = NULL; }
@@ -6271,7 +6299,7 @@ static int k_read_line_raw(int64_t *np, int line) {
     k_flush_out();      /* el prompt escrito antes de leer llega a su destino */
     if (!k_line_buf) { k_line_cap = 4096; k_line_buf = malloc((size_t)k_line_cap); if (!k_line_buf) k_panic(line, "memoria agotada"); atexit(k_line_free); }
     int64_t n = 0; int c; bool big = false;
-    while ((c = fgetc(stdin)) != EOF && c != '\n') {
+    while ((c = K_GETC()) != EOF && c != '\n') {
         if (big) continue;
         if (n > K_MAX_LINE) { big = true; continue; }       /* se admite 1 byte extra: un \r final */
         if (n == k_line_cap) {
@@ -8788,26 +8816,26 @@ NEW_README = """# %(name)s
 
 Proyecto de Tenaxo: `main.tnax` (el programa), `lib.tnax` (la lógica) y `tests.tnax` (sus tests).
 
-Los comandos se escriben desde la carpeta que contiene `%(name)s/`; cambia `tenaxo.py` por la ruta donde lo tengas
-(por ejemplo `python3 ~/tenaxo/tenaxo.py`).
+Los comandos se escriben desde la carpeta que contiene `%(name)s/` (llevan la ruta del tenaxo.py con el que se creó el proyecto;
+si lo mueves, cámbiala).
 
 ## Ejecutar
 
 ```sh
-tenaxo.py run %(name)s/main.tnax
+%(tenaxo)s run %(name)s/main.tnax
 ```
 
 ## Comprobar
 
 ```sh
-tenaxo.py check %(name)s/main.tnax
-tenaxo.py check %(name)s/tests.tnax
+%(tenaxo)s check %(name)s/main.tnax
+%(tenaxo)s check %(name)s/tests.tnax
 ```
 
 ## Probar
 
 ```sh
-tenaxo.py test %(name)s/tests.tnax
+%(tenaxo)s test %(name)s/tests.tnax
 ```
 
 El segundo test es un test por propiedades: `tenaxo test` genera los valores de `x`
@@ -8853,26 +8881,26 @@ test fn double_twice(x: Int) {
 
 A Tenaxo project: `main.tnax` (the program), `lib.tnax` (the logic) and `tests.tnax` (its tests).
 
-Run the commands from the folder that contains `%(name)s/`; replace `tenaxo.py` with the path where you have it
-(for example `python3 ~/tenaxo/tenaxo.py`).
+Run the commands from the folder that contains `%(name)s/` (they carry the path of the tenaxo.py that created the project;
+if you move it, change it).
 
 ## Run
 
 ```sh
-tenaxo.py run %(name)s/main.tnax
+%(tenaxo)s run %(name)s/main.tnax
 ```
 
 ## Check
 
 ```sh
-tenaxo.py check %(name)s/main.tnax
-tenaxo.py check %(name)s/tests.tnax
+%(tenaxo)s check %(name)s/main.tnax
+%(tenaxo)s check %(name)s/tests.tnax
 ```
 
 ## Test
 
 ```sh
-tenaxo.py test %(name)s/tests.tnax
+%(tenaxo)s test %(name)s/tests.tnax
 ```
 
 The second test is a property test: `tenaxo test` generates the values of `x`
@@ -8898,7 +8926,10 @@ def run_new(name, flags, flag_list, allows, prog_args):
     if os.path.exists(d) or os.path.islink(d):
         print(f"tenaxo: ya existe {safe_path(d)}: no se crea nada (usa otra carpeta o borra la anterior)", file=sys.stderr)
         return 2
-    import shutil
+    import shlex, shutil
+    # la ruta de este tenaxo.py en los comandos del README: así se pueden copiar tal cual (árbitro r2)
+    me = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0].endswith("tenaxo.py") else ""
+    tpath = ("python3 " + shlex.quote(me)) if me else "tenaxo.py"
     files = [("main.tnax", NEW_MAIN), ("lib.tnax", NEW_LIB), ("tests.tnax", NEW_TESTS), ("README.md", NEW_README),
              (".gitignore", NEW_GITIGNORE)]
     if lang() == "en":
@@ -8916,7 +8947,7 @@ def run_new(name, flags, flag_list, allows, prog_args):
     try:
         for base, data in files:
             with open(os.path.join(d, base), "x", encoding="utf-8", newline="\n") as fh:
-                fh.write(data % {"name": name})
+                fh.write(data % {"name": name, "tenaxo": tpath})
     except OSError as e:
         shutil.rmtree(d, ignore_errors=True)
         print(f"tenaxo: no se puede escribir en {safe_path(d)}: {e.strerror or safe(str(e))}", file=sys.stderr)

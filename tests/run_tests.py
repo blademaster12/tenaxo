@@ -6781,6 +6781,19 @@ def v06_wasm_io():
     except subprocess.TimeoutExpired:
         check("v06/wasm-io/fifo-sin-bloqueo", False, "colgado con una FIFO")
     check("v06/wasm-io/fifo-intacta", sorted(os.listdir(fd)) == ["carpeta", "tubo"], repr(sorted(os.listdir(fd))))
+    # (v0.7, árbitro r2) Node da tuberías no bloqueantes: una línea de 200 KB por una tubería se leía como K094 y una salida grande
+    # se cortaba con código 74 (EAGAIN tratado como error); además el mensaje del 74 se leía 3 bytes de más en inglés
+    w = wasm(os.path.join(ex, "io_eco.tnax"))
+    big = b"x" * 200000 + b"\n"
+    bad = 0
+    for _ in range(5):
+        a = subprocess.run([node, "--no-warnings", runner, w, "--allow", "read", "--allow", "write"], input=big, capture_output=True, timeout=120)
+        b = subprocess.run([*TENAXO, "run", os.path.join(ex, "io_eco.tnax"), "--allow", "read", "--allow", "write"], input=big, capture_output=True, timeout=120)
+        bad += (a.returncode, a.stdout) != (b.returncode, b.stdout)
+    check("v06/wasm-io/tuberia-lectura-grande", bad == 0, f"{bad}/5 distintos")
+    a = subprocess.run(f"{node} --no-warnings {runner} {w} --allow read --allow write | wc -c", shell=True, input=big * 40, capture_output=True, timeout=300)
+    b = subprocess.run([*TENAXO, "run", os.path.join(ex, "io_eco.tnax"), "--allow", "read", "--allow", "write"], input=big * 40, capture_output=True, timeout=300)
+    check("v06/wasm-io/tuberia-salida-grande", a.stdout.strip() == str(len(b.stdout)).encode() and b.returncode == 0, repr((a.stdout, len(b.stdout), a.stderr[-200:])))
 
 
 def v07_par_map_caps():
@@ -6864,7 +6877,10 @@ def v06_new():
     for opts in (["--json"], ["--root", "."], ["--json", "--json"], ["--fast"]):
         r = subprocess.run(TENAXO + ["new", "p3", *opts], capture_output=True, cwd=tmp, timeout=60)
         check(f"v06/new/sin-opciones[{' '.join(opts)}]", r.returncode == 2 and not os.path.exists(os.path.join(tmp, "p3")), repr(r.stderr[-200:]))
-    check("v06/new/readme-ruta", "replace `tenaxo.py` with the path" in open(os.path.join(d2, "README.md"), encoding="utf-8").read())
+    rd = open(os.path.join(d2, "README.md"), encoding="utf-8").read()
+    cmd = next((l for l in rd.splitlines() if l.endswith(" run p2/main.tnax")), "")
+    r = subprocess.run(cmd, shell=True, cwd=tmp, capture_output=True, timeout=300, env=env) if cmd else None
+    check("v06/new/readme-ruta", r is not None and r.returncode == 0 and r.stdout == b"Hello, I am p2\n42\n", repr(cmd))
     r = subprocess.run(TENAXO + ["new"], capture_output=True, cwd=tmp, timeout=60)
     check("v06/new/sin-nombre", r.returncode == 2, (r.stdout + r.stderr)[-200:])
 
@@ -6876,6 +6892,20 @@ def v07_backtest():
                        env=dict(os.environ, TENAXO_LANG="es"))
     check("v07/backtest/igual", r.returncode == 0 and b"backtest: igual" in r.stdout and b"par_map == map: true" in r.stdout,
           repr((r.returncode, r.stdout[-300:], r.stderr[-300:])))
+
+
+def v07_salida_llena():
+    """v0.7 (árbitro r2): el mensaje del código 74 («no se pudo escribir la salida») se escribía con una longitud fija de 36 bytes:
+    en inglés (33) salían 3 bytes de más de la memoria. Ahora es exactamente el mensaje, en los dos idiomas."""
+    if not os.path.exists("/dev/full"):
+        return
+    f = os.path.join(ROOT, "ejemplos", "hola.tnax")
+    if not os.path.exists(f):
+        f = os.path.join(ROOT, "ejemplos", "funcional.tnax")
+    for lang_, want in (("es", b"tenaxo: error al escribir la salida\n"), ("en", b"tenaxo: error writing the output\n")):
+        with open("/dev/full", "wb") as full:
+            r = subprocess.run([*TENAXO, "run", f], stdout=full, stderr=subprocess.PIPE, timeout=300, env=dict(os.environ, TENAXO_LANG=lang_))
+        check(f"v07/salida-llena/{lang_}", r.returncode == 74 and r.stderr.endswith(want) and r.stderr.count(b"tenaxo:") == 1, repr(r.stderr[-120:]))
 
 
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
@@ -6976,6 +7006,7 @@ SUITE = [
     ("v07_par_map_caps", v07_par_map_caps),
     ("v06_new", v06_new),
     ("v07_backtest", v07_backtest),
+    ("v07_salida_llena", v07_salida_llena),
 ]
 
 
