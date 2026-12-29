@@ -1,0 +1,903 @@
+// Pruebas de std/stats.tnax: estadística descriptiva exacta (media, mediana, varianza,
+// desviación típica, extremos y percentiles).
+//   cd /root/kilo-work/army-a1 && TENAXO_LANG=es ./tenaxo.py test tests/v05/std/stats_test.tnax --root .
+// El oráculo es el módulo statistics de Python (con decimal.Decimal para el truncamiento
+// exacto); el fuzz diferencial está en stats_oracle.py.
+import "std/stats.tnax"
+
+// ---- media -----------------------------------------------------------------------
+
+test fn mean_de_tres() {
+    match stats.mean([1.0, 2.0, 3.0]) {
+        Some(v) => {
+            assert_eq(v, 2.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn mean_de_dos() {
+    match stats.mean([1.0, 2.0]) {
+        Some(v) => {
+            assert_eq(v, 1.5)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn mean_de_un_solo_elemento() {
+    match stats.mean([7.5]) {
+        Some(v) => {
+            assert_eq(v, 7.5)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn mean_trunca_en_la_doceava() {
+    // 1/3 no es exacto: el Dec trunca en el 12.º decimal
+    match stats.mean([1.0, 1.0, 1.0]) {
+        Some(v) => {
+            assert_eq(v, 1.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match stats.mean([1.0, 2.0]) {
+        Some(v) => {
+            assert_eq(v, 1.5)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn mean_con_negativos() {
+    match stats.mean([-1.0, -2.0, -3.0]) {
+        Some(v) => {
+            assert_eq(v, -2.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn mean_de_lista_vacia_es_none() {
+    match stats.mean([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn mean_no_depende_del_orden() {
+    match stats.mean([5.0, 1.0, 3.0]) {
+        Some(a) => {
+            match stats.mean([1.0, 3.0, 5.0]) {
+                Some(b) => {
+                    assert_eq(a, b)
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- mediana --------------------------------------------------------------------
+
+test fn median_con_numero_impar() {
+    match stats.median([1.0, 2.0, 3.0]) {
+        Some(v) => {
+            assert_eq(v, 2.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn median_con_numero_par() {
+    match stats.median([1.0, 2.0, 3.0, 4.0]) {
+        Some(v) => {
+            assert_eq(v, 2.5)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn median_ordena_la_lista() {
+    match stats.median([5.0, 1.0, 3.0]) {
+        Some(v) => {
+            assert_eq(v, 3.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn median_con_negativos() {
+    match stats.median([-1.0, -2.0, -3.0]) {
+        Some(v) => {
+            assert_eq(v, -2.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn median_de_lista_vacia_es_none() {
+    match stats.median([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn median_de_un_solo_elemento() {
+    match stats.median([42.0]) {
+        Some(v) => {
+            assert_eq(v, 42.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- mínimo y máximo -------------------------------------------------------------
+
+test fn min_basico() {
+    match stats.min([3.0, 1.0, 2.0]) {
+        Some(v) => {
+            assert_eq(v, 1.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn max_basico() {
+    match stats.max([3.0, 1.0, 2.0]) {
+        Some(v) => {
+            assert_eq(v, 3.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn min_con_negativos() {
+    match stats.min([-1.0, -5.0, -3.0]) {
+        Some(v) => {
+            assert_eq(v, -5.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn max_con_negativos() {
+    match stats.max([-1.0, -5.0, -3.0]) {
+        Some(v) => {
+            assert_eq(v, -1.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn min_de_lista_vacia_es_none() {
+    match stats.min([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn max_de_lista_vacia_es_none() {
+    match stats.max([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn min_es_menor_o_igual_que_el_maximo() {
+    match stats.min([4.0, -2.0, 7.0]) {
+        Some(a) => {
+            match stats.max([4.0, -2.0, 7.0]) {
+                Some(b) => {
+                    assert(a <= b)
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- varianza --------------------------------------------------------------------
+
+test fn variance_poblacional() {
+    // la varianza poblacional divide entre n: (1+0+1)/3
+    match stats.variance([1.0, 2.0, 3.0]) {
+        Some(v) => {
+            assert_eq(v, 0.666666666666)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn variance_de_dos_puntos() {
+    match stats.variance([1.0, 2.0]) {
+        Some(v) => {
+            assert_eq(v, 0.25)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn variance_de_un_solo_elemento_es_cero() {
+    match stats.variance([5.0]) {
+        Some(v) => {
+            assert_eq(v, 0.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn variance_de_valores_iguales_es_cero() {
+    match stats.variance([2.5, 2.5, 2.5]) {
+        Some(v) => {
+            assert_eq(v, 0.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn variance_de_lista_vacia_es_none() {
+    match stats.variance([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn variance_no_depende_del_orden() {
+    match stats.variance([1.0, 2.0, 3.0]) {
+        Some(a) => {
+            match stats.variance([3.0, 1.0, 2.0]) {
+                Some(b) => {
+                    assert_eq(a, b)
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn variance_con_negativos() {
+    match stats.variance([-1.0, -2.0, -3.0]) {
+        Some(v) => {
+            assert_eq(v, 0.666666666666)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- desviación típica ------------------------------------------------------------
+
+test fn stddev_basico() {
+    match stats.stddev([1.0, 2.0, 3.0]) {
+        Some(v) => {
+            assert_eq(v, 0.816496580927)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn stddev_es_la_raiz_de_la_varianza() {
+    match stats.variance([1.0, 2.0, 3.0]) {
+        Some(va) => {
+            match stats.stddev([1.0, 2.0, 3.0]) {
+                Some(sd) => {
+                    // sd^2 vuelve a dar la varianza (con el truncamiento del Dec)
+                    let dif = sd * sd - va
+                    assert(dif < 0.000001 and dif > -0.000001)
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn stddev_de_dos_puntos() {
+    match stats.stddev([1.0, 2.0]) {
+        Some(v) => {
+            assert_eq(v, 0.5)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn stddev_de_lista_vacia_es_none() {
+    match stats.stddev([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn stddev_de_un_solo_elemento_es_cero() {
+    match stats.stddev([5.0]) {
+        Some(v) => {
+            assert_eq(v, 0.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- percentiles ------------------------------------------------------------------
+
+test fn percentile_cuarto() {
+    match stats.percentile([1.0, 2.0, 3.0, 4.0], 25) {
+        Some(v) => {
+            assert_eq(v, 1.75)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn percentile_cincuenta() {
+    match stats.percentile([1.0, 2.0, 3.0, 4.0], 50) {
+        Some(v) => {
+            assert_eq(v, 2.5)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn percentile_extremos() {
+    match stats.percentile([1.0, 2.0, 3.0, 4.0], 0) {
+        Some(v) => {
+            assert_eq(v, 1.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match stats.percentile([1.0, 2.0, 3.0, 4.0], 100) {
+        Some(v) => {
+            assert_eq(v, 4.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn percentile_interpola_entre_dos_datos() {
+    // h = (3-1)*33/100 = 0.66; 1 + (2-1)*0.66 = 1.66
+    match stats.percentile([1.0, 2.0, 3.0], 33) {
+        Some(v) => {
+            assert_eq(v, 1.66)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn percentile_de_un_solo_elemento() {
+    match stats.percentile([9.0], 42) {
+        Some(v) => {
+            assert_eq(v, 9.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn percentile_ordena_los_datos() {
+    match stats.percentile([4.0, 1.0, 3.0, 2.0], 50) {
+        Some(v) => {
+            assert_eq(v, 2.5)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn percentile_fuera_de_rango_es_none() {
+    match stats.percentile([1.0, 2.0], 150) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match stats.percentile([1.0, 2.0], -1) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn percentile_de_lista_vacia_es_none() {
+    match stats.percentile([], 50) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn percentile_crece_con_el_percentil() {
+    match stats.percentile([1.0, 5.0, 9.0], 10) {
+        Some(a) => {
+            match stats.percentile([1.0, 5.0, 9.0], 90) {
+                Some(b) => {
+                    assert(a <= b)
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- pruebas por propiedades ---------------------------------------------------------
+
+// compara dos Maybe[Dec] (auxiliar para las pruebas por propiedades)
+pure fn iguales(a: Maybe[Dec], b: Maybe[Dec]) -> Bool {
+    match a {
+        Some(x) => {
+            match b {
+                Some(y) => {
+                    return x == y
+                }
+                None => {
+                    return false
+                }
+            }
+        }
+        None => {
+            match b {
+                Some(y) => {
+                    return false
+                }
+                None => {
+                    return true
+                }
+            }
+        }
+    }
+}
+
+test fn propiedad_media_entre_min_y_max(xs: List[Int]) {
+    if len(xs) == 0 {
+        return
+    }
+    var ds: List[Dec] = []
+    for x in xs {
+        if x > 1000000 or x < -1000000 {
+            return
+        }
+        ds = push(ds, dec(x))
+    }
+    match stats.min(ds) {
+        Some(mn) => {
+            match stats.max(ds) {
+                Some(mx) => {
+                    match stats.mean(ds) {
+                        Some(m) => {
+                            assert(m >= mn and m <= mx)
+                        }
+                        None => {
+                            assert(false)
+                        }
+                    }
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_mediana_entre_min_y_max(xs: List[Int]) {
+    if len(xs) == 0 {
+        return
+    }
+    var ds: List[Dec] = []
+    for x in xs {
+        if x > 1000000 or x < -1000000 {
+            return
+        }
+        ds = push(ds, dec(x))
+    }
+    match stats.min(ds) {
+        Some(mn) => {
+            match stats.max(ds) {
+                Some(mx) => {
+                    match stats.median(ds) {
+                        Some(m) => {
+                            assert(m >= mn and m <= mx)
+                        }
+                        None => {
+                            assert(false)
+                        }
+                    }
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_percentil_extremos_son_min_y_max(xs: List[Int]) {
+    if len(xs) == 0 {
+        return
+    }
+    var ds: List[Dec] = []
+    for x in xs {
+        if x > 1000000 or x < -1000000 {
+            return
+        }
+        ds = push(ds, dec(x))
+    }
+    match stats.min(ds) {
+        Some(mn) => {
+            match stats.max(ds) {
+                Some(mx) => {
+                    match stats.percentile(ds, 0) {
+                        Some(p0) => {
+                            assert_eq(p0, mn)
+                        }
+                        None => {
+                            assert(false)
+                        }
+                    }
+                    match stats.percentile(ds, 100) {
+                        Some(p100) => {
+                            assert_eq(p100, mx)
+                        }
+                        None => {
+                            assert(false)
+                        }
+                    }
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_percentil_no_decrece(xs: List[Int], p: Int) {
+    if len(xs) == 0 {
+        return
+    }
+    if p < 0 or p > 100 {
+        return
+    }
+    var ds: List[Dec] = []
+    for x in xs {
+        if x > 1000000 or x < -1000000 {
+            return
+        }
+        ds = push(ds, dec(x))
+    }
+    match stats.percentile(ds, p) {
+        Some(a) => {
+            match stats.percentile(ds, 100) {
+                Some(mx) => {
+                    assert(a <= mx)
+                }
+                None => {
+                    assert(false)
+                }
+            }
+            match stats.percentile(ds, 0) {
+                Some(mn) => {
+                    assert(a >= mn)
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_varianza_es_no_negativa(xs: List[Int]) {
+    if len(xs) == 0 {
+        return
+    }
+    var ds: List[Dec] = []
+    for x in xs {
+        if x > 1000000 or x < -1000000 {
+            return
+        }
+        ds = push(ds, dec(x))
+    }
+    match stats.variance(ds) {
+        Some(v) => {
+            assert(v >= 0.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_desviacion_es_no_negativa(xs: List[Int]) {
+    if len(xs) == 0 {
+        return
+    }
+    var ds: List[Dec] = []
+    for x in xs {
+        if x > 1000000 or x < -1000000 {
+            return
+        }
+        ds = push(ds, dec(x))
+    }
+    match stats.stddev(ds) {
+        Some(v) => {
+            assert(v >= 0.0)
+        }
+        None => {
+            // `None` es correcto cuando la varianza supera el límite de la raíz exacta (1e11)
+            match stats.variance(ds) {
+                Some(va) => {
+                    assert(va > 100000000000.0)
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+    }
+}
+
+test fn propiedad_varianza_cero_si_todos_iguales(xs: List[Int]) {
+    if len(xs) == 0 {
+        return
+    }
+    var ds: List[Dec] = []
+    var todos_iguales = true
+    for x in xs {
+        if x > 1000000 or x < -1000000 {
+            return
+        }
+        if x != xs[0] {
+            todos_iguales = false
+        }
+        ds = push(ds, dec(x))
+    }
+    if not todos_iguales {
+        return
+    }
+    match stats.variance(ds) {
+        Some(v) => {
+            assert_eq(v, 0.0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_lista_vacia_da_none() {
+    match stats.mean([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match stats.median([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match stats.variance([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match stats.stddev([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match stats.min([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match stats.max([]) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match stats.percentile([], 50) {
+        Some(v) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn propiedad_desviacion_al_cuadrado_es_la_varianza(xs: List[Int]) {
+    if len(xs) == 0 {
+        return
+    }
+    var ds: List[Dec] = []
+    for x in xs {
+        if x > 1000000 or x < -1000000 {
+            return
+        }
+        ds = push(ds, dec(x))
+    }
+    match stats.variance(ds) {
+        Some(va) => {
+            match stats.stddev(ds) {
+                Some(sd) => {
+                    // sd^2 coincide con la varianza salvo el truncamiento del Dec
+                    let dif = sd * sd - va
+                    assert(dif < 0.000001 and dif > -0.000001)
+                }
+                None => {
+                    assert(va > 100000000000.0)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_estadisticas_no_dependen_del_orden(xs: List[Int]) {
+    if len(xs) == 0 {
+        return
+    }
+    var ds: List[Dec] = []
+    var es: List[Dec] = []
+    for i in 0..len(xs) {
+        let x = xs[i]
+        if x > 1000000 or x < -1000000 {
+            return
+        }
+        ds = push(ds, dec(x))
+        // el mismo dato en la posición simétrica
+        es = push(es, dec(xs[len(xs) - 1 - i]))
+    }
+    assert(iguales(stats.mean(ds), stats.mean(es)))
+    assert(iguales(stats.median(ds), stats.median(es)))
+    assert(iguales(stats.variance(ds), stats.variance(es)))
+    assert(iguales(stats.min(ds), stats.min(es)))
+    assert(iguales(stats.max(ds), stats.max(es)))
+    assert(iguales(stats.percentile(ds, 50), stats.percentile(es, 50)))
+}

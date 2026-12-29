@@ -1,0 +1,789 @@
+// Pruebas de std/money.tnax: dinero exacto (redondeo, formato, lectura y reparto).
+//   cd /root/kilo-work/army-a1 && TENAXO_LANG=es ./tenaxo.py test tests/v05/std/money_test.tnax --root .
+// El oráculo es el módulo decimal de Python (con ROUND_HALF_EVEN, ROUND_HALF_UP,
+// ROUND_DOWN, ROUND_UP, ROUND_CEILING y ROUND_FLOOR); el fuzz diferencial está en
+// money_oracle.py.
+import "std/money.tnax"
+
+// ---- round_to: los seis modos -------------------------------------------------
+
+test fn round_to_half_even_2_exacto() {
+    match money.round_to(1.25, 1, "half_even") {
+        Ok(v) => {
+            assert_eq(v, 1.2)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn round_to_half_even_2_medio_hacia_par() {
+    // 2.5 -> 2 (par), 3.5 -> 4 (par)
+    match money.round_to(2.5, 0, "half_even") {
+        Ok(v) => {
+            assert_eq(v, 2.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    match money.round_to(3.5, 0, "half_even") {
+        Ok(v) => {
+            assert_eq(v, 4.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn round_to_half_even_con_mas_de_un_digito() {
+    // 0.15 -> 0.2 (0.1 es impar) y 0.05 -> 0.0 (0.0 es par)
+    match money.round_to(0.15, 1, "half_even") {
+        Ok(v) => {
+            assert_eq(v, 0.2)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    match money.round_to(0.05, 1, "half_even") {
+        Ok(v) => {
+            assert_eq(v, 0.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn round_to_half_away_del_cero() {
+    match money.round_to(2.5, 0, "half_up") {
+        Ok(v) => {
+            assert_eq(v, 3.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    match money.round_to(-2.5, 0, "half_up") {
+        Ok(v) => {
+            assert_eq(v, -3.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn round_to_down_hacia_cero() {
+    match money.round_to(2.9, 0, "down") {
+        Ok(v) => {
+            assert_eq(v, 2.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    match money.round_to(-2.9, 0, "down") {
+        Ok(v) => {
+            assert_eq(v, -2.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn round_to_up_lejos_de_cero() {
+    match money.round_to(2.1, 0, "up") {
+        Ok(v) => {
+            assert_eq(v, 3.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    match money.round_to(-2.1, 0, "up") {
+        Ok(v) => {
+            assert_eq(v, -3.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn round_to_ceiling_hacia_mas_infinito() {
+    match money.round_to(2.1, 0, "ceiling") {
+        Ok(v) => {
+            assert_eq(v, 3.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    match money.round_to(-2.1, 0, "ceiling") {
+        Ok(v) => {
+            assert_eq(v, -2.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn round_to_floor_hacia_menos_infinito() {
+    match money.round_to(2.9, 0, "floor") {
+        Ok(v) => {
+            assert_eq(v, 2.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    match money.round_to(-2.9, 0, "floor") {
+        Ok(v) => {
+            assert_eq(v, -3.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn round_to_sin_decimales_que_quitar() {
+    // si no hay decimales que quitar, el valor no cambia
+    match money.round_to(1.5, 3, "half_even") {
+        Ok(v) => {
+            assert_eq(v, 1.5)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    match money.round_to(2.0, 0, "up") {
+        Ok(v) => {
+            assert_eq(v, 2.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn round_to_con_acarreo() {
+    // 9.999 con 2 decimales -> 10.00
+    match money.round_to(9.999, 2, "half_even") {
+        Ok(v) => {
+            assert_eq(v, 10.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn round_to_modo_desconocido_es_error() {
+    match money.round_to(1.0, 0, "redondear") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: modo de redondeo desconocido: redondear")
+        }
+    }
+}
+
+test fn round_to_places_fuera_de_rango_es_error() {
+    match money.round_to(1.0, 13, "half_even") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: places debe estar entre 0 y 12")
+        }
+    }
+    match money.round_to(1.0, -1, "half_even") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: places debe estar entre 0 y 12")
+        }
+    }
+}
+
+test fn round_to_el_cero_no_lleva_signo() {
+    match money.round_to(-0.4, 0, "half_even") {
+        Ok(v) => {
+            assert_eq(v, 0.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+// ---- format_money ---------------------------------------------------------------
+
+test fn format_money_con_separadores() {
+    assert_eq(money.format_money(1234567.5, 2, ".", ","), "1.234.567,50")
+}
+
+test fn format_money_negativo_lleva_signo() {
+    assert_eq(money.format_money(-1234567.5, 2, ".", ","), "-1.234.567,50")
+}
+
+test fn format_money_sin_miles() {
+    assert_eq(money.format_money(123.45, 2, ".", ","), "123,45")
+}
+
+test fn format_money_cero_sin_signo() {
+    assert_eq(money.format_money(0.0, 2, ".", ","), "0,00")
+    assert_eq(money.format_money(-0.001, 2, ".", ","), "0,00")
+}
+
+test fn format_money_sin_decimales_no_ponde_separador() {
+    // half_even: 1234.5 -> 1234 (el dígito de las unidades es par)
+    assert_eq(money.format_money(1234.5, 0, ".", ","), "1.234")
+    assert_eq(money.format_money(1235.5, 0, ".", ","), "1.236")
+    assert_eq(money.format_money(1234.0, 0, ".", ","), "1.234")
+}
+
+test fn format_money_con_otros_separadores() {
+    assert_eq(money.format_money(1234567.5, 2, ",", "."), "1,234,567.50")
+    assert_eq(money.format_money(1234567.5, 2, " ", ","), "1 234 567,50")
+    assert_eq(money.format_money(1234567.5, 2, "", ","), "1234567,50")
+}
+
+test fn format_money_rellena_ceros_a_la_derecha() {
+    assert_eq(money.format_money(100.0, 3, ".", ","), "100,000")
+    assert_eq(money.format_money(100.0, 14, ".", ","), "100,00000000000000")
+}
+
+test fn format_money_redondea_con_half_even() {
+    assert_eq(money.format_money(2.5, 0, ".", ","), "2")
+    assert_eq(money.format_money(3.5, 0, ".", ","), "4")
+    assert_eq(money.format_money(2.345, 2, ".", ","), "2,34")
+    assert_eq(money.format_money(2.355, 2, ".", ","), "2,36")
+}
+
+test fn format_money_places_negativo_cuenta_como_cero() {
+    assert_eq(money.format_money(1234.5, -1, ".", ","), "1.234")
+    assert_eq(money.format_money(1235.5, -1, ".", ","), "1.236")
+}
+
+// ---- parse_money ----------------------------------------------------------------
+
+test fn parse_money_basico() {
+    match money.parse_money("1.234.567,50", ".", ",") {
+        Ok(v) => {
+            assert_eq(v, 1234567.5)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_money_con_signo() {
+    match money.parse_money("-1.234,56", ".", ",") {
+        Ok(v) => {
+            assert_eq(v, -1234.56)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    match money.parse_money("+1.234,56", ".", ",") {
+        Ok(v) => {
+            assert_eq(v, 1234.56)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_money_recorta_espacios() {
+    match money.parse_money("  12,50  ", ".", ",") {
+        Ok(v) => {
+            assert_eq(v, 12.5)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_money_sin_separador_de_miles() {
+    // un grupo entero de 1..3 dígitos no lleva separador de miles
+    match money.parse_money("123", ".", ",") {
+        Ok(v) => {
+            assert_eq(v, 123.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    match money.parse_money("1.234", ".", ",") {
+        Ok(v) => {
+            assert_eq(v, 1234.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+    // más de 3 dígitos en el primer grupo sin separador: error
+    match money.parse_money("1234", ".", ",") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: el separador de miles no está bien colocado")
+        }
+    }
+}
+
+test fn parse_money_texto_no_valido_es_error() {
+    match money.parse_money("abc", ".", ",") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: el importe no tiene dígitos")
+        }
+    }
+    // un texto sin dígitos en absoluto
+    match money.parse_money(".", ".", ",") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: el importe no tiene dígitos")
+        }
+    }
+    // un grupo entero seguido de algo que no es el separador decimal
+    match money.parse_money("12x", ".", ",") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: se esperaba el separador decimal")
+        }
+    }
+}
+
+test fn parse_money_grupos_mal_puestos_es_error() {
+    // un grupo de más de 3 cifras no es un grupo de miles
+    match money.parse_money("1234", ".", ",") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: el separador de miles no está bien colocado")
+        }
+    }
+}
+
+test fn parse_money_separadores_invalidos_es_error() {
+    match money.parse_money("1", "", ",") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: los separadores no pueden estar vacíos")
+        }
+    }
+    match money.parse_money("1", ".", ".") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: los separadores de miles y decimal deben ser distintos")
+        }
+    }
+    match money.parse_money("1", "0", ",") {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: los separadores no pueden contener dígitos")
+        }
+    }
+}
+
+// ---- allocate -------------------------------------------------------------------
+
+test fn allocate_reparte_exacto() {
+    match money.allocate(10.0, [1, 1, 1], 2) {
+        Ok(v) => {
+            assert_eq(len(v), 3)
+            assert_eq(v[0], 3.34)
+            assert_eq(v[1], 3.33)
+            assert_eq(v[2], 3.33)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn allocate_con_pesos_desiguales() {
+    match money.allocate(100.0, [1, 2, 3], 2) {
+        Ok(v) => {
+            assert_eq(len(v), 3)
+            assert_eq(v[0], 16.67)
+            assert_eq(v[1], 33.33)
+            assert_eq(v[2], 50.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn allocate_con_un_solo_peso() {
+    match money.allocate(10.0, [7], 2) {
+        Ok(v) => {
+            assert_eq(len(v), 1)
+            assert_eq(v[0], 10.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn allocate_con_peso_cero() {
+    match money.allocate(10.0, [0, 1], 2) {
+        Ok(v) => {
+            assert_eq(len(v), 2)
+            assert_eq(v[0], 0.0)
+            assert_eq(v[1], 10.0)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn allocate_lista_vacia_es_error() {
+    match money.allocate(10.0, [], 2) {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: la lista de pesos está vacía")
+        }
+    }
+}
+
+test fn allocate_pesos_negativos_es_error() {
+    match money.allocate(10.0, [-1, 2], 2) {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: los pesos no pueden ser negativos")
+        }
+    }
+}
+
+test fn allocate_suma_de_pesos_cero_es_error() {
+    match money.allocate(10.0, [0, 0], 2) {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: la suma de los pesos es cero")
+        }
+    }
+}
+
+test fn allocate_places_fuera_de_rango_es_error() {
+    match money.allocate(10.0, [1], 13) {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: places debe estar entre 0 y 12")
+        }
+    }
+}
+
+test fn allocate_importe_demasiado_grande_es_error() {
+    // un peso enorme hace que el reparto no quepa en un Int de 64 bits: se avisa, no se desborda
+    match money.allocate(-1.0, [110833010242466675], 2) {
+        Ok(v) => {
+            assert(false)
+        }
+        Err(e) => {
+            assert_eq(e, "money: el importe es demasiado grande para repartirse")
+        }
+    }
+}
+
+test fn allocate_negativo() {
+    match money.allocate(-10.0, [1, 1, 1], 2) {
+        Ok(v) => {
+            assert_eq(v[0], -3.34)
+            assert_eq(v[1], -3.33)
+            assert_eq(v[2], -3.33)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+// ---- percent --------------------------------------------------------------------
+
+test fn percent_basico() {
+    assert_eq(money.percent(200.0, 15.0), 30.0)
+}
+
+test fn percent_con_fraccion() {
+    assert_eq(money.percent(100.0, 12.5), 12.5)
+}
+
+test fn percent_cero() {
+    assert_eq(money.percent(100.0, 0.0), 0.0)
+}
+
+// ---- pruebas por propiedades -----------------------------------------------------
+
+// el importe redondeado a 2 decimales (auxiliar para las pruebas por propiedades)
+pure fn redondeado2(d: Dec) -> Result[Dec] {
+    return money.round_to(d, 2, "half_even")
+}
+
+test fn propiedad_allocate_suma_exactamente_total(total: Dec, pesos: List[Int]) {
+    if len(pesos) == 0 {
+        return
+    }
+    var suma_pesos = 0
+    var todos_positivos = true
+    for w in pesos {
+        if w <= 0 or w > 1000000 {
+            todos_positivos = false
+        }
+        if suma_pesos < 1000000000 and w > 0 and w < 1000000 {
+            suma_pesos = suma_pesos + w
+        }
+    }
+    if not todos_positivos or suma_pesos == 0 {
+        return
+    }
+    if total > 1000000.0 or total < -1000000.0 {
+        return
+    }
+    match money.allocate(total, pesos, 2) {
+        Ok(v) => {
+            var acc = 0.0
+            for x in v {
+                acc = acc + x
+            }
+            match redondeado2(total) {
+                Ok(r) => {
+                    assert_eq(acc, r)
+                }
+                Err(e) => {
+                    assert(false)
+                }
+            }
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_allocate_no_pierde_dinero(total: Dec, pesos: List[Int]) {
+    if len(pesos) == 0 {
+        return
+    }
+    var suma_pesos = 0
+    var todos_positivos = true
+    for w in pesos {
+        if w <= 0 or w > 1000000 {
+            todos_positivos = false
+        }
+        if suma_pesos < 1000000000 and w > 0 and w < 1000000 {
+            suma_pesos = suma_pesos + w
+        }
+    }
+    if not todos_positivos or suma_pesos == 0 {
+        return
+    }
+    if total > 1000000.0 or total < -1000000.0 {
+        return
+    }
+    match money.allocate(total, pesos, 2) {
+        Ok(v) => {
+            var acc = 0.0
+            for x in v {
+                // cada parte es un múltiplo de un céntimo
+                match money.round_to(x * 100.0, 0, "half_even") {
+                    Ok(c) => {
+                        assert_eq(c, x * 100.0)
+                    }
+                    Err(e) => {
+                        assert(false)
+                    }
+                }
+                acc = acc + x
+            }
+            match redondeado2(total) {
+                Ok(r) => {
+                    assert_eq(acc, r)
+                }
+                Err(e) => {
+                    assert(false)
+                }
+            }
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_allocate_respeta_los_pesos(total: Dec, pesos: List[Int]) {
+    if len(pesos) == 0 {
+        return
+    }
+    var suma_pesos = 0
+    var todos_positivos = true
+    for w in pesos {
+        if w <= 0 or w > 1000000 {
+            todos_positivos = false
+        }
+        if suma_pesos < 1000000000 and w > 0 and w < 1000000 {
+            suma_pesos = suma_pesos + w
+        }
+    }
+    if not todos_positivos or suma_pesos == 0 {
+        return
+    }
+    if total > 1000.0 or total < -1000.0 {
+        return
+    }
+    match money.allocate(total, pesos, 2) {
+        Ok(v) => {
+            assert_eq(len(v), len(pesos))
+            var i = 0
+            for x in v {
+                // con pesos iguales, todas las partes son iguales
+                if pesos[i] == pesos[0] and i > 0 {
+                    assert_eq(x, v[0])
+                }
+                i = i + 1
+            }
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_format_money_ida_y_vuelta(d: Dec) {
+    if d > 1000000.0 or d < -1000000.0 {
+        return
+    }
+    let s = money.format_money(d, 2, ".", ",")
+    match money.parse_money(s, ".", ",") {
+        Ok(v) => {
+            match redondeado2(d) {
+                Ok(r) => {
+                    assert_eq(v, r)
+                }
+                Err(e) => {
+                    assert(false)
+                }
+            }
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_format_money_no_tiene_signo_mal(d: Dec) {
+    if d > 1000000.0 or d < -1000000.0 {
+        return
+    }
+    let s = money.format_money(d, 2, ".", ",")
+    if starts_with(s, "-") {
+        // solo puede llevar signo si el valor redondeado no es cero
+        match redondeado2(d) {
+            Ok(r) => {
+                assert(r != 0.0)
+            }
+            Err(e) => {
+                assert(false)
+            }
+        }
+    }
+}
+
+test fn propiedad_parse_money_acepta_lo_que_formatea(d: Dec) {
+    if d > 1000000000.0 or d < -1000000000.0 {
+        return
+    }
+    let s = money.format_money(d, 2, ".", ",")
+    match money.parse_money(s, ".", ",") {
+        Ok(v) => {
+            match redondeado2(d) {
+                Ok(r) => {
+                    assert_eq(v, r)
+                }
+                Err(e) => {
+                    assert(false)
+                }
+            }
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_round_to_no_cambia_demasiado(d: Dec) {
+    if d > 1000000000.0 or d < -1000000000.0 {
+        return
+    }
+    match money.round_to(d, 2, "half_even") {
+        Ok(v) => {
+            // el redondeo a 2 decimales se aleja menos de 0.005
+            let dif = v - d
+            assert(dif <= 0.005 and dif >= -0.005)
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}
+
+test fn propiedad_round_to_idempotente(d: Dec) {
+    if d > 1000000000.0 or d < -1000000000.0 {
+        return
+    }
+    match money.round_to(d, 2, "half_even") {
+        Ok(v) => {
+            match money.round_to(v, 2, "half_even") {
+                Ok(v2) => {
+                    assert_eq(v2, v)
+                }
+                Err(e) => {
+                    assert(false)
+                }
+            }
+        }
+        Err(e) => {
+            assert(false)
+        }
+    }
+}

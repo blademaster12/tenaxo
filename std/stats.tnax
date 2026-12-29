@@ -1,0 +1,255 @@
+// std/stats.tnax: estadística descriptiva exacta para Tenaxo, escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/stats.tnax) e impórtalo con `import "lib/stats.tnax"`.
+//   match stats.mean([1.0, 2.0, 3.0]) { Some(v) => { print(v) } None => { print("no") } }
+//   match stats.percentile([1.0, 2.0, 3.0, 4.0], 25) { Some(v) => { print(v) } None => { print("no") } }
+// Decisiones y límites:
+// - Todas las funciones(work sobre una `List[Dec]` y devuelven `Maybe[Dec]`: `None` si la lista
+//   está vacía (no hay ningún valor que resumir).
+// - `Dec` es un decimal EXACTO de 12 decimales (punto fijo). Las sumas son exactas; las divisiones
+//   se truncan al 12.º decimal, como en el resto de Tenaxo. Por eso `mean` y `variance` devuelven
+//   un valor truncado, no redondeado.
+// - `mean` es la suma dividida entre el número de elementos (truncada al 12.º decimal).
+// - `median` ordena la lista: con un número impar de elementos devuelve el central; con uno par,
+//   la media de los dos centrales (truncada).
+// - `variance` es la VARIABILANZA POBLACIONAL (divide entre n, no entre n-1): la media de los
+//   cuadrados de las desviaciones respecto de la media. `stddev` es su raíz cuadrada.
+// - `stddev` usa una raíz cuadrada EXACTA truncada al 12.º decimal (el mismo algoritmo dígito a
+//   dígito por parejas de std/math.tnax), no una aproximación de Newton: no hay coma flotante en
+//   ninguna parte del cálculo.
+// - `min` y `max` devuelven el menor y el mayor elemento.
+// - `percentile(xs, p)` calcula el percentil p (0..100) con INTERPOLACIÓN LINEAL, como numpy por
+//   defecto: con los datos ordenados y n elementos, la posición es h = (n-1)*p/100 y el valor es
+//   el que interpolan los dos elementos que rodean h. Si h cae exactamente en un elemento, ese
+//   elemento es el resultado. `p` fuera de 0..100 es `None`. La interpolación se hace en `Dec`,
+//   con truncamiento al 12.º decimal (no hay coma flotante).
+// - Límite documentado: la raíz cuadrada de stddev usa el algoritmo de dígito a dígito, que
+//   necesita el radicando como entero de 64 bits; la varianza debe ser <= 100000000000.0
+//   (1e11). Con una varianza mayor, `stddev` devuelve `None` (las demás funciones no tienen
+//   límite: solo la suma puede desbordar el rango de `Dec`, y entonces devuelven `None`).
+// - Sin E/S: el módulo solo maneja números.
+
+// el byte en la posición i, o -1 si está fuera del texto
+pure fn byte(s: Text, i: Int) -> Int {
+    match byte_at(s, i) {
+        Some(b) => {
+            return b
+        }
+        None => {
+            return -1
+        }
+    }
+}
+
+// suma de una lista de Dec; `None` si la suma se sale del rango de Dec
+pure fn suma(xs: List[Dec]) -> Maybe[Dec] {
+    var acc = 0.0
+    for i in 0..len(xs) {
+        let v = acc + xs[i]
+        // el desbordamiento de Dec aborta el programa: se comprueba antes
+        if v > 170141183460469231731687303.715884105727 or v < -170141183460469231731687303.715884105727 {
+            return None
+        }
+        acc = v
+    }
+    return Some(acc)
+}
+
+// --- raíz cuadrada exacta ------------------------------------------------------
+
+// la raíz cuadrada de d, TRUNCADA al 12.º decimal; `None` si d < 0 o si d > 100000000000.0
+//
+// Se usa el algoritmo clásico de raíz cuadrada dígito a dígito por parejas sobre el radicando
+// entero N = d*10^24 (los dígitos de d, con sus 12 decimales, más 12 ceros):
+//   R = 100*R + pareja; se busca el mayor dígito dg con (20*P + dg)*dg <= R;
+//   R = R - (20*P + dg)*dg; P = 10*P + dg.
+// Al final P = floor(sqrt(N)) = floor(sqrt(d)*10^12) y el resultado es P/10^12, exacto.
+pure fn sqrt_dec(d: Dec) -> Maybe[Dec] {
+    if d < 0.0 {
+        return None
+    }
+    if d > 100000000000.0 {
+        // límite documentado: el radicando d*10^24 no cabe con Int de 64 bits
+        return None
+    }
+    // los dígitos del radicando: entero + 12 decimales + 12 ceros
+    let t = text(d)
+    let parts = split(t, ".")
+    let entero = parts[0]
+    var frac = ""
+    if len(parts) > 1 {
+        frac = parts[1]
+    }
+    frac = pad_right(frac, 12, "0")
+    var rad = entero + frac + "000000000000"
+    if len(rad) % 2 == 1 {
+        rad = "0" + rad
+    }
+    let digitos = chars(rad)
+    var r = 0
+    var p = 0
+    var i = 0
+    while i < len(digitos) {
+        match parse_int(digitos[i] + digitos[i + 1]) {
+            Some(par) => {
+                r = 100 * r + par
+                // mayor dígito dg con (20*p + dg)*dg <= r
+                var dg = 9
+                var elegido = false
+                while dg > 0 and not elegido {
+                    if (20 * p + dg) * dg <= r {
+                        elegido = true
+                    } else {
+                        dg = dg - 1
+                    }
+                }
+                if not elegido {
+                    dg = 0
+                }
+                r = r - (20 * p + dg) * dg
+                p = 10 * p + dg
+            }
+            None => {
+                return None
+            }
+        }
+        i = i + 2
+    }
+    return Some(dec(p) / 1000000000000.0)
+}
+
+// --- media, mediana y extremos --------------------------------------------------
+
+// la media de la lista (truncada al 12.º decimal); `None` si la lista está vacía
+pub pure fn mean(xs: List[Dec]) -> Maybe[Dec] {
+    if len(xs) == 0 {
+        return None
+    }
+    match suma(xs) {
+        Some(s) => {
+            return Some(s / dec(len(xs)))
+        }
+        None => {
+            return None
+        }
+    }
+}
+
+// la mediana de la lista; `None` si la lista está vacía
+pub pure fn median(xs: List[Dec]) -> Maybe[Dec] {
+    if len(xs) == 0 {
+        return None
+    }
+    let ys = sort(xs)
+    let n = len(ys)
+    if n % 2 == 1 {
+        return Some(ys[n / 2])
+    }
+    let a = ys[n / 2 - 1]
+    let b = ys[n / 2]
+    return Some((a + b) / 2.0)
+}
+
+// el menor elemento de la lista; `None` si la lista está vacía
+pub pure fn min(xs: List[Dec]) -> Maybe[Dec] {
+    if len(xs) == 0 {
+        return None
+    }
+    var m = xs[0]
+    for i in 1..len(xs) {
+        if xs[i] < m {
+            m = xs[i]
+        }
+    }
+    return Some(m)
+}
+
+// el mayor elemento de la lista; `None` si la lista está vacía
+pub pure fn max(xs: List[Dec]) -> Maybe[Dec] {
+    if len(xs) == 0 {
+        return None
+    }
+    var m = xs[0]
+    for i in 1..len(xs) {
+        if xs[i] > m {
+            m = xs[i]
+        }
+    }
+    return Some(m)
+}
+
+// --- varianza y desviación típica -----------------------------------------------
+
+// la varianza POBLACIONAL de la lista (divide entre n); `None` si la lista está vacía
+//
+// Es la media de los cuadrados de las desviaciones respecto de la media. El cálculo se hace en
+// `Dec` (exacto hasta el truncamiento al 12.º decimal de cada operación), igual que en Python con
+// `decimal.Decimal`.
+pub pure fn variance(xs: List[Dec]) -> Maybe[Dec] {
+    if len(xs) == 0 {
+        return None
+    }
+    match mean(xs) {
+        Some(m) => {
+            var acc = 0.0
+            for i in 0..len(xs) {
+                let dif = xs[i] - m
+                let sq = dif * dif
+                let v = acc + sq
+                if v > 170141183460469231731687303.715884105727 or v < -170141183460469231731687303.715884105727 {
+                    return None
+                }
+                acc = v
+            }
+            return Some(acc / dec(len(xs)))
+        }
+        None => {
+            return None
+        }
+    }
+}
+
+// la desviación típica (raíz de la varianza poblacional), truncada al 12.º decimal;
+// `None` si la lista está vacía o si la varianza es demasiado grande para la raíz exacta
+pub pure fn stddev(xs: List[Dec]) -> Maybe[Dec] {
+    match variance(xs) {
+        Some(v) => {
+            return sqrt_dec(v)
+        }
+        None => {
+            return None
+        }
+    }
+}
+
+// --- percentiles ----------------------------------------------------------------
+
+// el percentil p (0..100) de la lista, con interpolación lineal (como numpy por defecto).
+//
+// Con los datos ordenados y n elementos, la posición es h = (n-1)*p/100 (en `Dec`, truncada al
+// 12.º decimal) y el valor es la interpolación entre los dos elementos que rodean h.
+// `None` si la lista está vacía o si p está fuera de 0..100.
+pub pure fn percentile(xs: List[Dec], p: Int) -> Maybe[Dec] {
+    if len(xs) == 0 {
+        return None
+    }
+    if p < 0 or p > 100 {
+        return None
+    }
+    let ys = sort(xs)
+    let n = len(ys)
+    if n == 1 {
+        return Some(ys[0])
+    }
+    // h = (n-1)*p/100
+    let h = dec(n - 1) * dec(p) / 100.0
+    // el índice entero de h (h >= 0 siempre)
+    let hi = int(h)
+    if hi >= n - 1 {
+        // h cae en el último elemento (o más allá): el resultado es ese elemento
+        return Some(ys[n - 1])
+    }
+    let frac = h - dec(hi)
+    let inferior = ys[hi]
+    let superior = ys[hi + 1]
+    return Some(inferior + (superior - inferior) * frac)
+}
