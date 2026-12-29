@@ -2,7 +2,7 @@
 
 The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 
-## Unreleased
+## 0.6.0 — 2026-12-29
 
 New
 - Property tests: a `test fn` with parameters (`Int`, `Dec`, `Bool`, `Text`, `List[Int]`, `List[Text]`) runs with generated values and shrinks a failure to the smallest case (`--cases=N`, `--seed=S`).
