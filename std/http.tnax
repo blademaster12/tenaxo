@@ -1,0 +1,135 @@
+// std/http.tnax: respuestas y enrutado para el servidor HTTP de Tenaxo (serve), escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/http.tnax) e impórtalo con `import "lib/http.tnax"`.
+// Necesita `use io` en el programa principal: los structs HttpRequest y HttpResponse solo existen
+// cuando el programa declara `use io` (K085: `use io` solo en el módulo principal; un módulo
+// importado ve los tipos del programa principal, así que este archivo NO lleva `use io`).
+//   fn manejar(ctx: Ctx, req: HttpRequest) -> HttpResponse {
+//       match http.match_route("/users/:id/posts/:pid", req.path) {
+//           Some(p) => { return http.html("<h1>" + p["id"] + "</h1>") }
+//           None => { return http.not_found() }
+//       }
+//   }
+// Decisiones:
+// - Todo es texto puro: las funciones de respuesta y with_header construyen valores, no tocan la red;
+//   match_route y header son `pure` (no tocan nada).
+// - respond(status, content_type, body) devuelve una HttpResponse sin cabeceras; with_header la
+//   devuelve con una cabecera añadida (el nombre se guarda tal cual, no se pasa a minúsculas: las
+//   cabeceras de REQUEST son las que vienen en minúsculas; `header` las busca en minúsculas).
+// - html y text_ok usan "text/html; charset=utf-8" y "text/plain; charset=utf-8"; json usa
+//   "application/json" (sin charset: lo pide la especificación del pedido); not_found 404,
+//   bad_request 400 (el cuerpo es el mensaje), method_not_allowed 405, redirect 303 con la
+//   cabecera `location`.
+// - match_route: los patrones son "/a/:nombre/b". Un segmento que empieza por ":" es un parámetro
+//   (y se guarda con su nombre sin los dos puntos); el resto son fijos. Casa si hay el MISMO número
+//   de segmentos y cada fijo es igual al de la ruta. "/" casa solo con "/". La ruta NO se normaliza:
+//   una barra final de más (o de menos) no casa, y las barras dobles producen segmentos vacíos que
+//   solo casan con un segmento fijo vacío (o con un parámetro, que acepta vacío: `/users//posts`
+//   con "/users/:id/posts" da id = ""). Un parámetro al final casa con el último segmento.
+//   Los segmentos se comparan por BYTES: multibyte en el patrón y en la ruta casan iguales (no se
+//   decodifica %XX: la ruta llega tal cual de la petición). Un patrón con dos parámetros con el
+//   mismo nombre deja el último valor (el mapa los pisa).
+
+// ---- respuestas
+
+// respond(status, content_type, body): una respuesta con ese código, tipo y cuerpo, sin cabeceras.
+pub fn respond(status: Int, content_type: Text, body: Text) -> HttpResponse {
+    return HttpResponse { status: status, content_type: content_type, headers: {}, body: body }
+}
+
+// html(body): 200 con "text/html; charset=utf-8".
+pub fn html(body: Text) -> HttpResponse {
+    return respond(200, "text/html; charset=utf-8", body)
+}
+
+// text_ok(body): 200 con "text/plain; charset=utf-8".
+pub fn text_ok(body: Text) -> HttpResponse {
+    return respond(200, "text/plain; charset=utf-8", body)
+}
+
+// json(body): 200 con "application/json". El cuerpo se usa tal cual (debe ser JSON válido).
+pub fn json(body: Text) -> HttpResponse {
+    return respond(200, "application/json", body)
+}
+
+// not_found(): 404 con un cuerpo corto de texto.
+pub fn not_found() -> HttpResponse {
+    return respond(404, "text/plain; charset=utf-8", "no encontrado")
+}
+
+// bad_request(msg): 400 con msg como cuerpo de texto (lo que el llamador diga que sobra o falta).
+pub fn bad_request(msg: Text) -> HttpResponse {
+    return respond(400, "text/plain; charset=utf-8", msg)
+}
+
+// method_not_allowed(): 405 con un cuerpo corto de texto.
+pub fn method_not_allowed() -> HttpResponse {
+    return respond(405, "text/plain; charset=utf-8", "método no permitido")
+}
+
+// redirect(to): 303 con la cabecera `location: to` (el cuerpo va vacío).
+pub fn redirect(to: Text) -> HttpResponse {
+    return HttpResponse { status: 303, content_type: "text/plain; charset=utf-8", headers: {"location": to}, body: "" }
+}
+
+// with_header(r, name, value): la misma respuesta con la cabecera name = value añadida (pisa si ya
+// estaba). No cambia el código ni el cuerpo.
+pub fn with_header(r: HttpResponse, name: Text, value: Text) -> HttpResponse {
+    return HttpResponse { status: r.status, content_type: r.content_type, headers: put(r.headers, name, value), body: r.body }
+}
+
+// ---- ruta y cabeceras de la petición
+
+// header(req, name): el valor de la cabecera `name`, o "" si no está. El nombre se busca en
+// minúsculas (lower, solo ASCII): las cabeceras de la petición ya llegan en minúsculas, pero
+// `header(req, "User-Agent")` también funciona.
+pub fn header(req: HttpRequest, name: Text) -> Text {
+    match get(req.headers, lower(name)) {
+        Some(v) => {
+            return v
+        }
+        None => {
+            return ""
+        }
+    }
+}
+
+// ---- enrutado
+
+// ¿el segmento pat (de un patrón) es un parámetro? Empieza por ":" y tiene algo después.
+// Un ":" a secas es un segmento fijo.
+pure fn is_param(seg: Text) -> Bool {
+    if len(seg) < 2 {
+        return false
+    }
+    match byte_at(seg, 0) {
+        Some(b) => {
+            return b == 58
+        }
+        None => {
+            return false
+        }
+    }
+}
+
+// match_route(pattern, path): Some(mapa nombre -> valor) si la ruta casa ENTERA con el patrón,
+// None si no. Ver las decisiones de arriba: mismo número de segmentos, "/" solo con "/", sin
+// normalizar barras, parámetros `:nombre` que casan con cualquier segmento (también vacío).
+pub pure fn match_route(pattern: Text, path: Text) -> Maybe[Map[Text, Text]] {
+    let ps = split(pattern, "/")
+    let xs = split(path, "/")
+    if len(ps) != len(xs) {
+        return None
+    }
+    var m: Map[Text, Text] = {}
+    for i in 0..len(ps) {
+        let seg = ps[i]
+        if is_param(seg) {
+            m = put(m, seg[1..len(seg)], xs[i])
+        } else {
+            if seg != xs[i] {
+                return None
+            }
+        }
+    }
+    return Some(m)
+}

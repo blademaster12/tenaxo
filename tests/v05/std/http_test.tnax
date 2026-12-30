@@ -1,0 +1,857 @@
+// Pruebas de std/http.tnax: respuestas, cabeceras y enrutado del servidor HTTP (serve).
+//   cd /root/kilo-work/army10-w2 && ./tenaxo.py test tests/v05/std/http_test.tnax --root .
+// Necesita `use io` (los structs HttpRequest/HttpResponse solo existen con `use io`); los tests
+// que construyen peticiones llevan ctx: Ctx para que el runner les dé el Ctx. No se abre ningún
+// puerto: todo son valores.
+use io
+import "std/http.tnax"
+
+// ---- respuestas: códigos y tipos
+
+test fn respond_da_codigo_tipo_y_cuerpo() {
+    let r = http.respond(418, "text/plain", "hola")
+    assert_eq(r.status, 418)
+    assert_eq(r.content_type, "text/plain")
+    assert_eq(r.body, "hola")
+    assert_eq(len(keys(r.headers)), 0)
+}
+
+test fn respond_con_cuerpo_vacio_y_codigo_0() {
+    let r = http.respond(0, "", "")
+    assert_eq(r.status, 0)
+    assert_eq(r.content_type, "")
+    assert_eq(r.body, "")
+}
+
+test fn html_es_200_y_utf8() {
+    let r = http.html("<h1>Hola</h1>")
+    assert_eq(r.status, 200)
+    assert_eq(r.content_type, "text/html; charset=utf-8")
+    assert_eq(r.body, "<h1>Hola</h1>")
+    assert_eq(len(keys(r.headers)), 0)
+}
+
+test fn html_con_cuerpo_vacio() {
+    let r = http.html("")
+    assert_eq(r.status, 200)
+    assert_eq(r.content_type, "text/html; charset=utf-8")
+    assert_eq(r.body, "")
+}
+
+test fn text_ok_es_200_y_texto_utf8() {
+    let r = http.text_ok("vale")
+    assert_eq(r.status, 200)
+    assert_eq(r.content_type, "text/plain; charset=utf-8")
+    assert_eq(r.body, "vale")
+}
+
+test fn json_es_200_y_application_json() {
+    let r = http.json("{\"a\":1}")
+    assert_eq(r.status, 200)
+    assert_eq(r.content_type, "application/json")
+    assert_eq(r.body, "{\"a\":1}")
+}
+
+test fn json_no_revalida_el_cuerpo() {
+    let r = http.json("esto no es json")
+    assert_eq(r.status, 200)
+    assert_eq(r.content_type, "application/json")
+    assert_eq(r.body, "esto no es json")
+}
+
+test fn not_found_es_404_con_texto() {
+    let r = http.not_found()
+    assert_eq(r.status, 404)
+    assert_eq(r.content_type, "text/plain; charset=utf-8")
+    assert_eq(r.body, "no encontrado")
+    assert_eq(len(keys(r.headers)), 0)
+}
+
+test fn bad_request_es_400_con_el_mensaje() {
+    let r = http.bad_request("falta id")
+    assert_eq(r.status, 400)
+    assert_eq(r.content_type, "text/plain; charset=utf-8")
+    assert_eq(r.body, "falta id")
+}
+
+test fn bad_request_con_mensaje_vacio() {
+    let r = http.bad_request("")
+    assert_eq(r.status, 400)
+    assert_eq(r.body, "")
+}
+
+test fn method_not_allowed_es_405() {
+    let r = http.method_not_allowed()
+    assert_eq(r.status, 405)
+    assert_eq(r.content_type, "text/plain; charset=utf-8")
+    assert_eq(r.body, "método no permitido")
+    assert_eq(len(keys(r.headers)), 0)
+}
+
+test fn redirect_es_303_con_location() {
+    let r = http.redirect("/destino")
+    assert_eq(r.status, 303)
+    assert_eq(r.body, "")
+    match get(r.headers, "location") {
+        Some(v) => {
+            assert_eq(v, "/destino")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn redirect_a_cadena_vacia() {
+    let r = http.redirect("")
+    assert_eq(r.status, 303)
+    match get(r.headers, "location") {
+        Some(v) => {
+            assert_eq(v, "")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- with_header
+
+test fn with_header_anade_sin_cambiar_lo_demas() {
+    let r = http.with_header(http.html("x"), "x-tenaxo", "si")
+    assert_eq(r.status, 200)
+    assert_eq(r.content_type, "text/html; charset=utf-8")
+    assert_eq(r.body, "x")
+    match get(r.headers, "x-tenaxo") {
+        Some(v) => {
+            assert_eq(v, "si")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn with_header_pisa_la_misma_cabecera() {
+    let r = http.with_header(http.redirect("/a"), "location", "/b")
+    assert_eq(r.status, 303)
+    match get(r.headers, "location") {
+        Some(v) => {
+            assert_eq(v, "/b")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn with_header_varias_veces_acumula() {
+    let r = http.with_header(http.with_header(http.text_ok("t"), "a", "1"), "b", "2")
+    assert_eq(r.status, 200)
+    assert_eq(len(keys(r.headers)), 2)
+    match get(r.headers, "a") {
+        Some(v) => {
+            assert_eq(v, "1")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match get(r.headers, "b") {
+        Some(v) => {
+            assert_eq(v, "2")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn with_header_con_valor_vacio() {
+    let r = http.with_header(http.text_ok("t"), "x-vacio", "")
+    match get(r.headers, "x-vacio") {
+        Some(v) => {
+            assert_eq(v, "")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn with_header_sobre_not_found_conserva_el_404() {
+    let r = http.with_header(http.not_found(), "x-tenaxo", "no")
+    assert_eq(r.status, 404)
+    assert_eq(r.body, "no encontrado")
+}
+
+test fn with_header_sobre_json_conserva_el_tipo() {
+    let r = http.with_header(http.json("[]"), "cache-control", "no-store")
+    assert_eq(r.status, 200)
+    assert_eq(r.content_type, "application/json")
+}
+
+test fn with_header_no_modifica_la_original() {
+    let base = http.text_ok("t")
+    let otra = http.with_header(base, "x-tenaxo", "si")
+    assert_eq(len(keys(base.headers)), 0)
+    assert_eq(len(keys(otra.headers)), 1)
+}
+
+// ---- match_route: casos normales
+
+test fn route_fija_casa() {
+    match http.match_route("/users", "/users") {
+        Some(p) => {
+            assert_eq(len(keys(p)), 0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn route_fija_no_casa_con_otra() {
+    match http.match_route("/users", "/posts") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn route_raiz_casa_solo_con_raiz() {
+    match http.match_route("/", "/") {
+        Some(p) => {
+            assert_eq(len(keys(p)), 0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/", "/users") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match http.match_route("/users", "/") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn route_raiz_no_casa_con_cadena_vacia_ni_doble_barra() {
+    match http.match_route("/", "") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    // "//" en el patrón sí es un segmento vacío y casa con "//"
+    match http.match_route("/", "//") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match http.match_route("//", "//") {
+        Some(p) => {
+            assert_eq(len(keys(p)), 0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn route_parametro_al_final() {
+    match http.match_route("/users/:id", "/users/7") {
+        Some(p) => {
+            match get(p, "id") {
+                Some(v) => {
+                    assert_eq(v, "7")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+            assert_eq(len(keys(p)), 1)
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/users/:id", "/users/7/extra") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match http.match_route("/users/:id", "/users") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn route_varios_parametros() {
+    match http.match_route("/users/:id/posts/:pid", "/users/7/posts/9") {
+        Some(p) => {
+            match get(p, "id") {
+                Some(v) => {
+                    assert_eq(v, "7")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+            match get(p, "pid") {
+                Some(v) => {
+                    assert_eq(v, "9")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+            assert_eq(len(keys(p)), 2)
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/users/:id/posts/:pid", "/users/7/posts/9/comments") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match http.match_route("/users/:id/posts/:pid", "/users/7/comments/9") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn route_parametro_al_principio() {
+    match http.match_route("/:lang/docs", "/es/docs") {
+        Some(p) => {
+            match get(p, "lang") {
+                Some(v) => {
+                    assert_eq(v, "es")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/:lang/docs", "/es/guias") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn route_solo_parametro() {
+    match http.match_route("/:x", "/hola") {
+        Some(p) => {
+            match get(p, "x") {
+                Some(v) => {
+                    assert_eq(v, "hola")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn route_parametro_acepta_segmento_vacio() {
+    match http.match_route("/users/:id/posts", "/users//posts") {
+        Some(p) => {
+            match get(p, "id") {
+                Some(v) => {
+                    assert_eq(v, "")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/users/:id", "/users/") {
+        Some(p) => {
+            match get(p, "id") {
+                Some(v) => {
+                    assert_eq(v, "")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- match_route: barras, segmentos vacíos y longitudes
+
+test fn route_barra_final_no_casa_sin_ser_en_el_patron() {
+    match http.match_route("/users", "/users/") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match http.match_route("/users/", "/users") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match http.match_route("/users/", "/users/") {
+        Some(p) => {
+            assert_eq(len(keys(p)), 0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn route_barra_final_con_parametro() {
+    match http.match_route("/users/:id/", "/users/7/") {
+        Some(p) => {
+            match get(p, "id") {
+                Some(v) => {
+                    assert_eq(v, "7")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/users/:id/", "/users/7") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn route_barras_dobles_no_casan_con_segmento_fijo() {
+    match http.match_route("/users/posts", "/users//posts") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match http.match_route("/users//posts", "/users//posts") {
+        Some(p) => {
+            assert_eq(len(keys(p)), 0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/users//posts", "/users/posts") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn route_ruta_con_barra_inicial_y_sin_ella() {
+    match http.match_route("/users", "users") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert_eq(true, true)
+        }
+    }
+    match http.match_route("users", "/users") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn route_mas_larga_y_mas_corta() {
+    match http.match_route("/a/b", "/a/b/c") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match http.match_route("/a/b/c", "/a/b") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match http.match_route("", "") {
+        Some(p) => {
+            assert_eq(len(keys(p)), 0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/a", "") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn route_dos_puntos_a_secas_es_segmento_fijo() {
+    match http.match_route("/:", "/:") {
+        Some(p) => {
+            assert_eq(len(keys(p)), 0)
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/:", "/7") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn route_parametro_con_dos_nombres_repetidos_deja_el_ultimo() {
+    match http.match_route("/:x/:x", "/a/b") {
+        Some(p) => {
+            match get(p, "x") {
+                Some(v) => {
+                    assert_eq(v, "b")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+            assert_eq(len(keys(p)), 1)
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn route_nombre_de_parametro_con_multibyte() {
+    match http.match_route("/users/:id_ñ", "/users/7") {
+        Some(p) => {
+            match get(p, "id_ñ") {
+                Some(v) => {
+                    assert_eq(v, "7")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- match_route: multibyte y caracteres especiales
+
+test fn route_segmentos_multibyte() {
+    match http.match_route("/usuarios/:id", "/usuarios/7") {
+        Some(p) => {
+            match get(p, "id") {
+                Some(v) => {
+                    assert_eq(v, "7")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/ñ/:id", "/ñ/7") {
+        Some(p) => {
+            match get(p, "id") {
+                Some(v) => {
+                    assert_eq(v, "7")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/ñ/:id", "/n/7") {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match http.match_route("/usuarios/:id", "/usuarios/áéí") {
+        Some(p) => {
+            match get(p, "id") {
+                Some(v) => {
+                    assert_eq(v, "áéí")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match http.match_route("/a/:b", "/a/😀") {
+        Some(p) => {
+            match get(p, "b") {
+                Some(v) => {
+                    assert_eq(v, "😀")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn route_no_decodifica_porcentajes() {
+    match http.match_route("/a/:x", "/a/a%20b") {
+        Some(p) => {
+            match get(p, "x") {
+                Some(v) => {
+                    assert_eq(v, "a%20b")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn route_query_no_se_toca_en_el_path() {
+    // el llamador pasa req.path (sin query); si se pasa con "?", es un byte más del segmento
+    match http.match_route("/a/:x", "/a/1?b=2") {
+        Some(p) => {
+            match get(p, "x") {
+                Some(v) => {
+                    assert_eq(v, "1?b=2")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn route_parametro_con_puntos_y_guiones() {
+    match http.match_route("/:file", "/a.b-c_d") {
+        Some(p) => {
+            match get(p, "file") {
+                Some(v) => {
+                    assert_eq(v, "a.b-c_d")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- header
+
+test fn header_devuelve_el_valor() {
+    let req = HttpRequest {
+        method: "GET",
+        path: "/",
+        query: "",
+        headers: {"user-agent": "curl/8", "host": "localhost"},
+        body: "",
+    }
+    assert_eq(http.header(req, "user-agent"), "curl/8")
+    assert_eq(http.header(req, "host"), "localhost")
+}
+
+test fn header_vacio_si_no_esta() {
+    let req = HttpRequest { method: "GET", path: "/", query: "", headers: {"host": "x"}, body: "" }
+    assert_eq(http.header(req, "x-tenaxo"), "")
+    assert_eq(http.header(req, "content-type"), "")
+}
+
+test fn header_sin_cabeceras() {
+    let req = HttpRequest { method: "GET", path: "/", query: "", headers: {}, body: "" }
+    assert_eq(http.header(req, "user-agent"), "")
+}
+
+test fn header_pasa_el_nombre_a_minusculas() {
+    let req = HttpRequest {
+        method: "GET",
+        path: "/",
+        query: "",
+        headers: {"user-agent": "curl/8", "content-type": "application/json"},
+        body: "",
+    }
+    assert_eq(http.header(req, "User-Agent"), "curl/8")
+    assert_eq(http.header(req, "USER-AGENT"), "curl/8")
+    assert_eq(http.header(req, "Content-Type"), "application/json")
+}
+
+test fn header_con_nombre_multibyte() {
+    let req = HttpRequest { method: "GET", path: "/", query: "", headers: {"x-ñ": "1"}, body: "" }
+    assert_eq(http.header(req, "x-ñ"), "1")
+    assert_eq(http.header(req, "X-Ñ"), "")
+}
+
+test fn header_con_valor_vacio_es_distinto_de_ausente() {
+    let req = HttpRequest { method: "GET", path: "/", query: "", headers: {"x-vacio": ""}, body: "" }
+    assert_eq(http.header(req, "x-vacio"), "")
+}
+
+// ---- enrutado de una petición completa (manejador de serve)
+
+test fn encaminador_usa_respond_y_match_route() {
+    // lo que haría un manejador de serve: enrutar, contestar y mirar cabeceras; sin abrir puertos
+    let req = HttpRequest {
+        method: "GET",
+        path: "/users/7",
+        query: "a=1",
+        headers: {"accept": "text/html"},
+        body: "",
+    }
+    match http.match_route("/users/:id", req.path) {
+        Some(p) => {
+            match get(p, "id") {
+                Some(id) => {
+                    let r = http.html("<b>usuario " + id + "</b>")
+                    assert_eq(r.status, 200)
+                    assert_eq(r.content_type, "text/html; charset=utf-8")
+                    assert_eq(r.body, "<b>usuario 7</b>")
+                    assert_eq(http.header(req, "accept"), "text/html")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        None => {
+            assert(false)
+        }
+    }
+    // ruta desconocida: 404, y 405 al mirar el método en un patrón que no casa
+    let post = HttpRequest { method: "POST", path: "/users/7/borrar", query: "", headers: {}, body: "{}" }
+    match http.match_route("/users/:id", post.path) {
+        Some(p) => {
+            assert(false)
+        }
+        None => {
+            assert_eq(http.not_found().status, 404)
+            assert_eq(http.method_not_allowed().status, 405)
+        }
+    }
+    // respuesta con cabecera y redirección encadenadas
+    let r2 = http.with_header(http.redirect("/login"), "x-tenaxo", "si")
+    assert_eq(r2.status, 303)
+    assert_eq(
+        http.header(
+            HttpRequest { method: "GET", path: "/", query: "", headers: r2.headers, body: "" },
+            "location",
+        ),
+        "/login",
+    )
+}
+
+fn main(ctx: Ctx) {}
