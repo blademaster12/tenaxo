@@ -7098,6 +7098,62 @@ def v10_serve():
     check("v10/serve/wasm", r.returncode == 2 and b"serve" in r.stderr, repr(r.stderr[-200:]))
 
 
+def v10_notas():
+    """v0.10: ejemplos/notas (aplicación web con std/http, std/url, std/html, std/json y archivos): añadir por formulario (303),
+    listar en HTML escapado, JSON, una nota, 404/405/400; con --sanitize (sin fugas al parar)."""
+    import socket, signal as _sig, urllib.request, urllib.error
+    d = os.path.join(ROOT, "ejemplos", "notas")
+    tmp = tempfile.mkdtemp(prefix="tenaxo-notas-")
+    datos = os.path.join(tmp, "datos")
+    os.makedirs(datos)
+    exe = os.path.join(tmp, "notas")
+    r = run(["build", "--sanitize", os.path.join(d, "main.tnax"), "-o", exe], timeout=600)
+    check("v10/notas/build", r.returncode == 0, repr(r.stderr[-300:]))
+    if r.returncode:
+        return
+    p = subprocess.Popen([exe, "--allow", "serve:8080", "--allow", "write", "--allow", "read:" + datos, "--allow", "write:" + datos],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=lambda: _sig.signal(_sig.SIGINT, _sig.SIG_DFL))
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", 8080), timeout=0.2).close()
+            break
+        except OSError:
+            time.sleep(0.05)
+
+    class NoRedir(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    op = urllib.request.build_opener(NoRedir)
+
+    def req(path, data=None, method=None):
+        try:
+            rr = op.open(urllib.request.Request("http://127.0.0.1:8080" + path, data=data, method=method), timeout=10)
+            return rr.status, rr.read().decode(), dict(rr.headers)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode(), dict(e.headers)
+    try:
+        st, _, h = req("/notas", b"texto=Hola+%C3%B1and%C3%BA+%3Cb%3E")
+        check("v10/notas/anadir", st == 303 and h.get("location") == "/", repr((st, h)))
+        req("/notas", b"texto=segunda")
+        st, b, _ = req("/")
+        check("v10/notas/html", st == 200 and "Hola ñandú &lt;b&gt;</a>" in b and "<b>" not in b.split("<ul>")[1], b[-300:])
+        st, b, h = req("/api/notas")
+        check("v10/notas/json", st == 200 and json.loads(b) == [{"id": 1, "texto": "Hola ñandú <b>"}, {"id": 2, "texto": "segunda"}]
+              and h.get("Content-Type") == "application/json", b)
+        st, b, _ = req("/notas/2")
+        check("v10/notas/una", st == 200 and "<p>segunda</p>" in b, b)
+        check("v10/notas/errores", (req("/notas/9")[0], req("/", method="DELETE")[0], req("/notas", b"texto=")[0], req("/notas/x")[0]) == (404, 405, 400, 404))
+    finally:
+        p.send_signal(_sig.SIGINT)
+        try:
+            out, err = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, err = p.communicate()
+    check("v10/notas/para", p.returncode == 0 and b"peticiones atendidas" in out and b"ERROR" not in err, repr((p.returncode, out, err[-300:])))
+    check("v10/notas/archivo", open(os.path.join(datos, "notas.txt"), encoding="utf-8").read() == "Hola ñandú <b>\nsegunda\n")
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -7201,6 +7257,7 @@ SUITE = [
     ("v08_doc", v08_doc),
     ("v09_contratos", v09_contratos),
     ("v10_serve", v10_serve),
+    ("v10_notas", v10_notas),
 ]
 
 

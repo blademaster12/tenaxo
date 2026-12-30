@@ -5,7 +5,7 @@
 // importado ve los tipos del programa principal, así que este archivo NO lleva `use io`).
 //   fn manejar(ctx: Ctx, req: HttpRequest) -> HttpResponse {
 //       match http.match_route("/users/:id/posts/:pid", req.path) {
-//           Some(p) => { return http.html("<h1>" + p["id"] + "</h1>") }
+//           Some(p) => { return http.html("<h1>" + html.escape(texto_de(get(p, "id"))) + "</h1>") }
 //           None => { return http.not_found() }
 //       }
 //   }

@@ -10,6 +10,13 @@ __pycache__/
 !/ejemplos/web/
 /ejemplos/web/*
 !/ejemplos/web/*.tnax
+!/ejemplos/notas/
+/ejemplos/notas/*
+!/ejemplos/notas/*.tnax
+!/ejemplos/notas/lib/
+!/ejemplos/notas/datos/
+/ejemplos/notas/datos/*
+!/ejemplos/notas/datos/.gitkeep
 !/ejemplos/backtest/
 /ejemplos/backtest/*
 !/ejemplos/backtest/*.tnax
