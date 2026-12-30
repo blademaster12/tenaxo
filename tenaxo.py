@@ -8996,7 +8996,7 @@ def doc_markdown(text, title):
     while i < n and lines[i].startswith("//"):
         intro.append(lines[i][3:] if lines[i].startswith("// ") else lines[i][2:])
         i += 1
-    if intro and (i >= n or lines[i].strip() == ""):
+    if intro and (i >= n or lines[i].strip() == "" or lines[i].startswith(("import ", "use "))):
         out += [x for x in intro] + [""]
     else:
         intro = []      # (árbitro r1) sin línea en blanco detrás, el comentario es de la primera declaración
@@ -9014,9 +9014,15 @@ def doc_markdown(text, title):
             # no hay llaves, así que la firma es lo que hay antes de la primera (árbitro r1)
             sig = [ln[:ln.index("{")].rstrip() if "{" in ln else ln]
         else:
-            while k + 1 < n and not lines[k].startswith("}"):
+            # (árbitro r2) hasta que cierran las llaves (sin contar las de los comentarios): `pub struct S {}` es una línea
+            def _br(t):
+                t = t.split("//", 1)[0]
+                return t.count("{") - t.count("}")
+            depth = _br(ln)
+            while depth > 0 and k + 1 < n:
                 k += 1
                 sig.append(lines[k])
+                depth += _br(lines[k])
         c, cm = j - 1, []
         while c >= 0 and lines[c].startswith("//"):
             cm.insert(0, lines[c][3:] if lines[c].startswith("// ") else lines[c][2:])

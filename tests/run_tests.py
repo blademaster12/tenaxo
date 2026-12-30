@@ -6981,6 +6981,11 @@ def v08_doc():
         fh.write("pub fn h() -> Int {\n    return 1\n}\n\npub fn h() -> Int {\n    return 2\n}\n")
     o = run(["doc", f2]).stdout.decode()
     check("v08/doc/anclas-repetidas", "(#h)" in o and "(#h-1)" in o, repr(o))
+    with open(f2, "w") as fh:
+        fh.write("pub struct A {}\n\n// de f\npub fn f() -> Int {\n    return 1\n}\n\npub enum E {\n    // nada\n    X\n}  // cierre\n\npub fn g() {}\n")
+    o = run(["doc", f2]).stdout.decode()
+    check("v08/doc/struct-vacio", "```tenaxo\npub struct A {}\n```" in o and o.count("pub fn f") == 1 and o.count("pub fn g") == 1
+          and "```tenaxo\npub enum E {\n    // nada\n    X\n}  // cierre\n```" in o, repr(o))
     r = run(["doc", os.path.join(ROOT, "std", "money.tnax")])
     check("v08/doc/std", r.returncode == 0 and b"## allocate" in r.stdout and b"## round_to" in r.stdout, repr(r.stderr[-200:]))
 
