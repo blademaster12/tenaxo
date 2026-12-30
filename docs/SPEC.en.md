@@ -1,8 +1,8 @@
 > **English translation** of [`SPEC.md`](../SPEC.md) (machine-assisted, checked for code, error codes and structure). If the two disagree, the Spanish `SPEC.md` is the reference; please open an issue.
 
-# Tenaxo v0.7 — Specification and Security Model
+# Tenaxo v0.8 — Specification and Security Model
 
-Status: **v0.7.0**, experimental. The language was called Kilo until 2026-12-25; in the history below, the names have already been changed and the md5 values are those of the files at the time.
+Status: **v0.8.0**, experimental. The language was called Kilo until 2026-12-25; in the history below, the names have already been changed and the md5 values are those of the files at the time.
 
 > **What "referee" and "audit" mean here.** Tenaxo was developed with AI agents: some built it and others, without having participated before, tried to break it. The "referees", "audits" and "approved" in this document refer to those agents. **No security expert has audited Tenaxo.** The reports (`_reports/`, `_reviews/`) and copies (`_backups/`) cited are internal development archives and are not in this repository.
 

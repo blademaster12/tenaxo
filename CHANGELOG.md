@@ -2,6 +2,17 @@
 
 The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 
+## 0.8.0 — 2026-12-30
+
+New
+- `par_map` returns any type (texts, lists, structs, `Maybe`…): an object allocated in one thread can be released by another (the live-object count is atomic too in programs that use `par_map`). Checked with ThreadSanitizer and the leak check of `--sanitize`.
+- `tenaxo doc FILE`: a Markdown reference of the module's `pub` items, with their signatures and the comment above each one (`--json` too).
+- `std/strings`: `split_once`, `rsplit_once`, `replace_first`. `std/math`: `div_ceil`, `mod_ceil`, `div_round`. Checked against Python.
+
+Fixed
+- `--debug-info` no longer puts the absolute path of the source (and so the user name) or of the temporary build folder into the binary: `#line` paths are relative to the main file's folder (like Cargo's `trim-paths`).
+- The nightly fuzz no longer reports a test file whose `main` was mutated away (it passes `check` by design).
+
 ## 0.7.0 — 2026-12-29
 
 New

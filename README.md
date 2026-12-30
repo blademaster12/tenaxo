@@ -10,7 +10,7 @@
 **English** · [Español](README.es.md)
 
 > [!WARNING]
-> **Experimental (v0.7.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
+> **Experimental (v0.8.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
 
 ```tenaxo
 pure fn apr(rate8h: Dec) -> Dec {
@@ -103,7 +103,7 @@ python3 tools/repl/tenaxo_repl.py               # try the language line by line
 python3 tools/bench/compare/compare.py          # Tenaxo vs C, Node.js and Python (results: docs/BENCHMARKS.md)
 ```
 
-- `par_map(xs, f)`: `map` on all CPU cores for pure functions over `Int`, `Dec` or `Bool` (any element type since 0.7).
+- `par_map(xs, f)`: `map` on all CPU cores for pure functions (any element type since 0.7, any result type since 0.8).
 - Standard library modules written in Tenaxo, each checked against Python: `std/json`, `std/csv`, `std/math`, `std/path`, `std/time`, `std/regex` (linear time), `std/strings`. Copy one into your project or use `python3 tools/tnpkg.py std NAME`.
 - Starts about 2.5× faster: the compiled compiler is kept in `~/.cache/tenaxo-py` (`TENAXO_NO_PYCACHE=1` turns it off).
 - Deep mutual tail recursion works with gcc on x86-64, clang and WebAssembly (#10); three generic programs the checker used to reject now compile (#2).
@@ -120,8 +120,18 @@ node tools/run-wasm.mjs prog.wasm --allow read:datos --allow write
 python3 ejemplos/backtest/check.py               # funding-rate backtester, checked against Python number by number
 ```
 
-- `par_map` over lists of any type, with pure lambdas that capture texts, lists, maps and structs (atomic reference counts only in programs that use it; checked with ThreadSanitizer). Results are `Int`, `Dec` or `Bool`.
+- `par_map` over lists of any type, with pure lambdas that capture texts, lists, maps and structs (atomic reference counts only in programs that use it; checked with ThreadSanitizer). Results of any type since 0.8.
 - `std/money` (exact rounding modes, money formatting and parsing, largest-remainder allocation) and `std/stats` (mean, median, variance, stddev, percentile; never aborts on overflow).
+
+New in 0.8:
+
+```sh
+./tenaxo.py doc std/money.tnax                   # Markdown reference of a module's pub items (signatures + comments)
+./tenaxo.py build prog.tnax --debug-info         # no absolute host path in the binary any more (like Cargo's trim-paths)
+```
+
+- `par_map` returns any type: texts, lists, structs, `Maybe`… (`par_map(xs, pure fn(x: Int) -> Text { ... })`).
+- `std/strings`: `split_once`, `rsplit_once`, `replace_first`. `std/math`: `div_ceil`, `mod_ceil`, `div_round`.
 
 Rebuilding an unchanged program reuses the binary from `~/.cache/tenaxo` (`TENAXO_NO_CACHE=1` turns it off).
 Editor: VS Code extension in [`editors/textmate`](editors/textmate) (colours, live errors, formatting, outline).
