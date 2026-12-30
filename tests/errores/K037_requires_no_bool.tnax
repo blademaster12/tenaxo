@@ -1,0 +1,9 @@
+// K037: requires() con una condición que no es Bool.
+fn f(x: Int) -> Int {
+    requires(x)
+    return x
+}
+
+fn main() {
+    print(f(1))
+}

@@ -948,6 +948,11 @@ def doc_markdown(text, title):
             # fmt deja la cabecera en una línea y el `{` del cuerpo en ella (también `{}` o `{  // comentario`); en una firma
             # no hay llaves, así que la firma es lo que hay antes de la primera (árbitro r1)
             sig = [ln[:ln.index("{")].rstrip() if "{" in ln else ln]
+            # (v0.9) los contratos del principio del cuerpo van con la firma: son parte de lo que promete la función
+            q = j + 1
+            while "{" in ln and not ln.rstrip().endswith("}") and q < n and re.match(r"    (requires|ensures)\(", lines[q]):
+                sig.append(lines[q])
+                q += 1
         else:
             # (árbitro r2) hasta que cierran las llaves (sin contar las de los comentarios): `pub struct S {}` es una línea
             def _br(t):

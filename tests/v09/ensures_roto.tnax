@@ -1,0 +1,12 @@
+pure fn mal(x: Int) -> Int {
+    ensures(result > x)
+    if x > 5 {
+        return x - 1
+    }
+    return x + 1
+}
+
+fn main() {
+    print(mal(1))
+    print(mal(9))
+}

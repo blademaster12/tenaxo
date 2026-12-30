@@ -157,6 +157,9 @@ class Parser:
         self.fmt = fmt_aliases is not None
         self.blockctx = False       # (fmt) dentro de la condición/sujeto de un if/while/match/for: `alias.T {}` es un bloque
         self.in_test = False        # (H8) dentro del cuerpo directo de un `test fn`: assert / assert_eq
+        self.fn_body_next = False   # (v0.9) el próximo bloque es el cuerpo de una fn: admite requires(...)/ensures(...) al principio
+        self.contract_ok = False    # (v0.9) la instrucción que se lee ahora puede ser un contrato
+        self.stmt_i = -1
         self.last_close = 0
         self.entered_blocks = 0
         # H7: ctx = ModCtx del módulo que se analiza (None: programa de un solo archivo, comportamiento de v0.2/H6)
@@ -513,7 +516,7 @@ class Parser:
                 return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": False,
                         "tparams": [], "body": [], "extern": True, "tok": name, "plain": name.val}
             return {"k": "fn", "name": self.own.get(name.val, name.val), "params": params, "ret": ret, "pure": pure,
-                    "tparams": tparams, "body": self.skip_block() if self.skel else self.block(), "tok": name, "plain": name.val}
+                    "tparams": tparams, "body": self.skip_block() if self.skel else self.fn_block(), "tok": name, "plain": name.val}
         finally:
             self.tparams_now = saved_tp
 
@@ -558,7 +561,17 @@ class Parser:
                 d += (tok.val == "{") - (tok.val == "}")
         return None
 
+    def fn_block(self):
+        """(v0.9) cuerpo de una fn con nombre: sus primeras instrucciones pueden ser requires(cond) / ensures(cond)."""
+        self.fn_body_next = True
+        try:
+            return self.block()
+        finally:
+            self.fn_body_next = False
+
     def block(self):
+        allow, self.fn_body_next = self.fn_body_next, False
+        sv_contract = self.contract_ok
         self.enter()
         if self.entered_blocks > MAX_BLOCKS:
             tok = self.peek()
@@ -574,7 +587,12 @@ class Parser:
             if self.peek().kind == "eof":
                 tok = self.peek()
                 raise TenaxoError("K005", "falta '}' para cerrar el bloque", tok.line, tok.col)
-            stmts.append(self.statement())
+            self.contract_ok = allow
+            st = self.statement()
+            self.contract_ok = False
+            if allow and not (st["k"] == "exprstmt" and st["expr"].get("contract_")):
+                allow = False       # los contratos van todos al principio del cuerpo
+            stmts.append(st)
             tok = self.peek()
             if tok.kind == "nl":
                 self.skip_nl()
@@ -585,12 +603,14 @@ class Parser:
                                 + "pon un salto de línea antes de esta instrucción")
         cb = self.expect("}")
         stmts.cl = cb.line
+        self.contract_ok = sv_contract
         self.blockctx = sv_ctx
         self.entered_blocks -= 1
         self.leave()
         return stmts
 
     def statement(self):
+        self.stmt_i = self.i        # (v0.9) un contrato es la instrucción entera: requires(...) solo como su primer token
         sl = self.peek().line
         st = self._statement()
         st["sl"], st["el"] = sl, self.t[self.i - 1].line      # (H8) líneas primera y última del código de la instrucción (`tenaxo fmt`)
@@ -897,6 +917,14 @@ class Parser:
                 return node(k="var", name=internal, tok=ntok)
             if tok.val == "main" and self.ctx is not None and self.ctx.idx != 0:
                 raise TenaxoError("K085", "`main` solo existe en el módulo principal: un módulo no puede referirse a él", tok.line, tok.col)
+            if self.contract_ok and tok.val in ("requires", "ensures") and self.at("(") and self.i - 1 == self.stmt_i:
+                # (v0.9) contrato: requires(cond) / ensures(cond), solo como primeras instrucciones del cuerpo de una fn
+                self.contract_ok = False
+                opn = self.next()
+                i0 = self.i
+                a = self.args(")")
+                return node(k="call", name=tok.val, args=a, tok=tok, kids=a, ol=opn.line, cl=self.last_close, contract_=tok.val,
+                            **({} if self.fmt else {"src": src_text(self.t[i0:self.i - 1])}))
             if self.in_test and tok.val in ("assert", "assert_eq") and self.at("("):
                 opn = self.next()
                 i0 = self.i

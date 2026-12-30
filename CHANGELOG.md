@@ -2,6 +2,11 @@
 
 The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 
+## 0.9.0 — 2026-12-30
+
+New
+- Checked contracts: `requires(cond)` and `ensures(cond)` as the first statements of a function body. `requires` is checked on entry, `ensures` at every `return` with `result` = the returned value; a broken contract is a runtime error (exit 70) naming the function and the contract. `tenaxo doc` shows them next to the signature. Programs without contracts compile to the same binary.
+
 ## 0.8.0 — 2026-12-30
 
 New

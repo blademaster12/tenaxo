@@ -6990,6 +6990,37 @@ def v08_doc():
     check("v08/doc/std", r.returncode == 0 and b"## allocate" in r.stdout and b"## round_to" in r.stdout, repr(r.stderr[-200:]))
 
 
+def v09_contratos():
+    """v0.9: requires(cond)/ensures(cond) al principio del cuerpo de una fn: se comprueban al entrar y en cada return; un
+    contrato roto es un error de ejecución (70) con su texto y la función; con solo requires, la recursión propia de 10^6 sigue
+    siendo un bucle (con ensures no: el return de una llamada ya no es de cola, SPEC); fmt
+    los conserva y `doc` los muestra con la firma."""
+    d = os.path.join(ROOT, "tests", "v09")
+    for lang_, msg in (("es", b"tenaxo: error en l\xc3\xadnea 13: contrato roto en 'media': requires(len(xs) > 0)\n"),
+                       ("en", b"tenaxo: error at line 13: contract broken in 'media': requires(len(xs) > 0)\n")):
+        r = subprocess.run([*TENAXO, "run", os.path.join(d, "contratos.tnax")], capture_output=True, timeout=300, env=dict(os.environ, TENAXO_LANG=lang_))
+        check(f"v09/contratos/requires-{lang_}", r.returncode == 70 and r.stdout == b"0 3 4 2.333333333333\n" and r.stderr == msg,
+              repr((r.returncode, r.stdout, r.stderr)))
+    for extra in ([], ["--sanitize"]):
+        r = subprocess.run([*TENAXO, "run", *extra, os.path.join(d, "ensures_roto.tnax")], capture_output=True, timeout=300, env=dict(os.environ, TENAXO_LANG="es"))
+        check(f"v09/contratos/ensures{'+'.join(extra)}", r.returncode == 70 and r.stdout == b"2\n"
+              and r.stderr == b"tenaxo: error en l\xc3\xadnea 4: contrato roto en 'mal': ensures(result > x)\n", repr((r.returncode, r.stdout, r.stderr)))
+    tmp = tempfile.mkdtemp(prefix="tenaxo-ct-")
+    f = os.path.join(tmp, "rec.tnax")
+    with open(f, "w") as fh:
+        fh.write("pure fn cuenta(n: Int, acc: Int) -> Int {\n    requires(n >= 0)\n    if n == 0 {\n        return acc\n    }\n"
+                 "    return cuenta(n - 1, acc + 1)\n}\n\npub fn sin_contrato(x: Int) -> Int {\n    return x\n}\n\nfn main() {\n    print(cuenta(1000000, 0))\n}\n")
+    r = run(["run", f], timeout=300)
+    check("v09/contratos/recursion-1m", r.returncode == 0 and r.stdout == b"1000000\n", repr((r.returncode, r.stderr[-200:])))
+    r = run(["fmt", f, "--check"])
+    check("v09/contratos/fmt", r.returncode == 0, repr(r.stdout[-200:]))
+    r = run(["doc", f])
+    check("v09/contratos/doc", b"```tenaxo\npub fn sin_contrato(x: Int) -> Int\n```" in r.stdout, repr(r.stdout[-300:]))
+    # sin contratos, el C de siempre: los nombres requires/ensures solo son contratos en el principio del cuerpo
+    r = run(["c", os.path.join(ROOT, "ejemplos", "funcional.tnax")])
+    check("v09/contratos/sin-cambios", r.returncode == 0 and b"contrato" not in r.stdout and b"contract" not in r.stdout)
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -7091,6 +7122,7 @@ SUITE = [
     ("v07_salida_llena", v07_salida_llena),
     ("v08_par_map_ret", v08_par_map_ret),
     ("v08_doc", v08_doc),
+    ("v09_contratos", v09_contratos),
 ]
 
 
