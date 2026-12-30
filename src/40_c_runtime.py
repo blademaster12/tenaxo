@@ -50,7 +50,17 @@ static inline bool k_mem_take(size_t n, size_t slack) {    /* reserva n bytes si
 static K_TLS size_t k_mem_used = 0;     /* bytes vivos (estimación con K_OVERHEAD por objeto) */
 #define K_MEM_USED k_mem_used
 #endif
-static K_TLS int64_t k_live = 0;        /* objetos vivos */
+#ifdef K_THREADS
+/* (v0.8) par_map puede devolver textos, listas o structs: un objeto creado en un hilo se suelta en otro, así que la cuenta de
+   objetos vivos (la que comprueba --sanitize al terminar) es una sola y atómica */
+static int64_t k_live = 0;
+#define K_LIVE_INC() __atomic_fetch_add(&k_live, 1, __ATOMIC_RELAXED)
+#define K_LIVE_DEC() __atomic_fetch_sub(&k_live, 1, __ATOMIC_RELAXED)
+#else
+static int64_t k_live = 0;        /* objetos vivos */
+#define K_LIVE_INC() (k_live++)
+#define K_LIVE_DEC() (k_live--)
+#endif
 #define K_OVERHEAD ((size_t)32)
 #define KCLEAN(f) __attribute__((cleanup(f)))
 /* #10: llamada de cola entre dos funciones con la misma firma C (fuera de todo cleanup). Con clang es obligatoria: sin
@@ -144,7 +154,7 @@ static void *k_alloc_obj(size_t head, size_t elem, int64_t n, void (*drop)(kobj 
         k_panic(0, "memoria agotada (límite de Tenaxo)");
     kobj *o = malloc(total);
     if (!o) k_panic(0, "memoria agotada");
-    k_live++;
+    K_LIVE_INC();
 #else
         || __builtin_add_overflow(total, K_OVERHEAD, &real) || real > TENAXO_MEM_LIMIT - k_mem_used)
         k_panic(0, "memoria agotada (límite de Tenaxo)");
@@ -191,7 +201,7 @@ static void k_dec(kobj *o) {
         kobj *x = k_dead; k_dead = x->next;
         if (x->drop) x->drop(x);          /* suelta sus hijos: los que llegan a 0 entran en k_dead */
 #ifdef K_THREADS
-        k_mem_give(x->bytes); k_live--;
+        k_mem_give(x->bytes); K_LIVE_DEC();
 #else
         k_mem_used -= x->bytes; k_live--;
 #endif

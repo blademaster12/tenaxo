@@ -6631,7 +6631,7 @@ def v05_ffi():
 
 def v05_par_map():
     """v0.5: par_map da lo mismo que map (también con --sanitize y clang); un desbordamiento de pila o un error en un hilo
-    terminan con el mensaje y el código 70 de siempre; una función impura, un resultado con referencias o una variable de tipo función son K099 (v0.7: elementos y capturas de cualquier tipo); y un
+    terminan con el mensaje y el código 70 de siempre; una función impura o una variable de tipo función son K099 (v0.7: elementos y capturas de cualquier tipo; v0.8: resultado de cualquier tipo); y un
     programa sin par_map no lleva hilos (el C no define K_THREADS ni se enlaza con pthread)."""
     import shutil as _sh
     d = os.path.join(ROOT, "tests", "v05")
@@ -6648,7 +6648,6 @@ def v05_par_map():
         check(f"v05/par_map/{f}", r.returncode == 70 and msg.encode() in r.stderr, repr((r.returncode, r.stderr[-300:])))
     tmp = tempfile.mkdtemp(prefix="tenaxo-par-")
     for name, body in (("impura", "fn main() {\n    print(par_map([1], fn(x: Int) -> Int { return x }))\n}\n"),
-                       ("resultado", "fn main() {\n    print(par_map([1], pure fn(x: Int) -> Text { return text(x) }))\n}\n"),
                        ("variable", "fn main() {\n    let f = pure fn(x: Int) -> Int { return x }\n    print(par_map([1], f))\n}\n")):
         f = os.path.join(tmp, name + ".tnax")
         with open(f, "w") as fh:
@@ -6913,6 +6912,21 @@ def v07_salida_llena():
         check(f"v07/salida-llena/{lang_}", r.returncode == 74 and r.stderr.endswith(want) and r.stderr.count(b"tenaxo:") == 1, repr(r.stderr[-120:]))
 
 
+def v08_par_map_ret():
+    """v0.8: par_map devuelve cualquier tipo (Text, struct con listas, Maybe[List[Text]]): mismo resultado que map con gcc,
+    --sanitize (comprueba también que no queda ningún objeto vivo al terminar) y clang."""
+    import shutil as _sh
+    f = os.path.join(ROOT, "tests", "v08", "par_map_ret.tnax")
+    want = b"true 400068890 129774 p0123456 7\n"
+    for extra, env in (([], {}), (["--sanitize"], {}), ([], {"TENAXO_CC": "clang"} if _sh.which("clang") else None)):
+        if env is None:
+            continue
+        for rep in range(2):
+            r = subprocess.run([*TENAXO, "run", *extra, f], capture_output=True, timeout=600, env=dict(os.environ, **env))
+            check(f"v08/par_map_ret/{'+'.join(extra + list(env.values())) or 'gcc'}/{rep}", r.returncode == 0 and r.stdout == want,
+                  repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -7012,6 +7026,7 @@ SUITE = [
     ("v06_new", v06_new),
     ("v07_backtest", v07_backtest),
     ("v07_salida_llena", v07_salida_llena),
+    ("v08_par_map_ret", v08_par_map_ret),
 ]
 
 

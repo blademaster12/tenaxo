@@ -199,7 +199,6 @@ python3 tests/run_tests.py --shard 2/6    # one sixth of it (CI runs the six sha
 
 Ideas, not promises. Open an issue if you want to take one:
 
-- `par_map` returning texts, lists or structs (objects allocated in a worker thread would have to outlive it)
 - Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
 - Checked `requires` / `ensures` contracts
 - Version ranges in `tnpkg`

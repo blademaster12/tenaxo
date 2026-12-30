@@ -1,0 +1,57 @@
+struct Par {
+    k: Text
+    v: List[Int]
+}
+
+pure fn trozo(n: Int) -> Text {
+    var s = ""
+    for i in 0..n % 17 {
+        s = s + text(i)
+    }
+    return s
+}
+
+fn main() {
+    var xs: List[Int] = []
+    for i in 0..20000 {
+        xs = push(xs, i)
+    }
+    let base = "p"
+    let a = par_map(xs, pure fn(x: Int) -> Text {
+        return base + trozo(x)
+    })
+    let b = map(xs, pure fn(x: Int) -> Text {
+        return base + trozo(x)
+    })
+    var ok = len(a) == len(b)
+    for i in 0..len(a) {
+        if a[i] != b[i] {
+            ok = false
+        }
+    }
+    let c = par_map(xs, pure fn(x: Int) -> Par {
+        return Par { k: text(x), v: [x, x * 2] }
+    })
+    var s = 0
+    for p in c {
+        s = s + p.v[1] + len(p.k)
+    }
+    let d = par_map(xs, pure fn(x: Int) -> Maybe[List[Text]] {
+        if x % 3 == 0 {
+            return None
+        }
+        return Some([trozo(x), text(x)])
+    })
+    var n = 0
+    for m in d {
+        match m {
+            Some(l) => {
+                n = n + len(l[0])
+            }
+            None => {
+                n = n + 1
+            }
+        }
+    }
+    print(ok, s, n, a[19999], c[7].k)
+}

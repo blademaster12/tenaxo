@@ -2360,25 +2360,22 @@ class Gen:
         return self.temp(rt, f"{name}({c}, {fc})", own=True), rt
 
     def par_map(self, args, tok, L, arity):
-        """(v0.5) par_map(xs, f): lo mismo que map(xs, f), repartido entre los núcleos. f es pura y lo que devuelve es Int,
-        Dec o Bool (cada hilo escribe su casilla del resultado y no reserva nada que sobreviva al hilo). (v0.7) Los elementos
-        pueden ser de cualquier tipo y la lambda puede capturar listas, textos, mapas o structs: los hilos solo los leen y
-        los contadores de referencias son atómicos en los programas que usan par_map (K_THREADS)."""
+        """(v0.5) par_map(xs, f): lo mismo que map(xs, f), repartido entre los núcleos; f es pura y cada hilo escribe su casilla
+        del resultado. (v0.7) Elementos de cualquier tipo y lambdas que capturan listas, textos, mapas o structs (los hilos solo
+        los leen). (v0.8) Devuelve cualquier tipo: lo que reserva un hilo lo suelta otro (contadores de referencias, memoria y
+        cuenta de objetos atómicos con K_THREADS)."""
         arity(2)
         c, t = self.ex(args[0])
-        SC = ("Int", "Dec", "Bool")
         if not (isinstance(t, tuple) and t[0] == "List"):
             self.err("K042", f"par_map() trabaja con listas, no {tstr(t)}", tok)
         A = t[1]
         fa = args[1]
         fc, ft = self.ex(fa, ("Fn", (A,), None, True))
         if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == 1 and assignable(ft, ("Fn", (A,), ft[2], ft[3]))):
-            self.err("K046", f"par_map(): la función debe ser pure fn({tstr(A)}) -> Int, Dec o Bool, no {tstr(ft)}", fa["tok"])
+            self.err("K046", f"par_map(): la función debe ser pure fn({tstr(A)}) -> T, no {tstr(ft)}", fa["tok"])
         if not ft[3]:
             self.err("K099", "par_map() necesita una función pure (se ejecuta en varios hilos a la vez)", fa["tok"],
                      "marca la función o la lambda como pure fn")
-        if ft[2] not in SC:
-            self.err("K099", f"par_map(): la función debe devolver Int, Dec o Bool, no {tstr(ft[2])}", fa["tok"])
         if fa["k"] != "lambda" and not (fa["k"] == "var" and fa["name"] in self.fns and not self.exists(fa["name"])):
             self.err("K099", "par_map() necesita una lambda o el nombre de una función (no una variable de tipo función)", fa["tok"])
         self.uses_threads = True
