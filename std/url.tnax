@@ -1,0 +1,304 @@
+// std/url.tnax: codificación y decodificación de URL (formularios y query) para Tenaxo, escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/url.tnax) e impórtalo con `import "lib/url.tnax"`.
+//   match url.url_decode("a+b%20c") {
+//       Some(t) => { print(t) }
+//       None => { print("mal formada") }
+//   }
+//   print(url.url_encode("a b/ñ"))
+//   let q = url.parse_query("a=1&b=2&a=3")
+// Decisiones:
+// - Son TODAS funciones puras (`pub pure fn`): no hacen E/S, no necesitan capacidades y se pueden usar
+//   dentro de `pure fn` y de lambdas.
+// - Se sigue la forma de formulario (application/x-www-form-urlencoded): `+` se decodifica como el
+//   espacio U+0020, y `url_encode` codifica el espacio como %20 (no como `+`). Es la convención de
+//   `urllib.parse.unquote_plus` / `urllib.parse.quote` de Python, que son el oráculo.
+// - `url_decode(s)` devuelve `Some(t)` o `None` en tres casos: un `%` que no va seguido de dos dígitos
+//   hexadecimales (mayúsculas o minúsculas), un byte que no forma parte de un UTF-8 válido (estricto:
+//   sin formas largas, sin sustitutos U+D800..U+DFFF, sin nada sobre U+10FFFF, sin bytes de
+//   continuación sueltos ni caracteres truncados) o un byte 0 (%00 y el carácter NUL). Los bytes
+//   ASCII se copian tal cual con recortes `s[i..i+1]`; los puntos de código de 2 a 4 bytes se
+//   construyen con `from_code(cp)`.
+// - `url_encode(s)` deja sin tocar exactamente A-Z a-z 0-9 `-` `_` `.` `~` (el conjunto "unreserved"
+//   de RFC 3986, que es el `safe='-_.~'` de `urllib.parse.quote` de Python) y codifica todo lo demás
+//   byte a byte como `%XX` en hexadecimal MAYÚSCULA. Un texto con bytes que no son UTF-8 válido se
+//   codifica igual (byte a byte), porque `bytes(s)` los da tal cual.
+// - `parse_query(q)` parte por `&`, y cada par por el PRIMER `=`; si no hay `=`, el valor es ""; si
+//   hay varios `=`, los demás quedan dentro del valor. Nombre y valor se decodifican con
+//   `url_decode`; un par que no decodifica (nombre o valor) se ignora, y un par repetido conserva el
+//   ÚLTIMO valor (como `dict(parse_qsl(...))` de Python). `parse_query("")` es `{}`. El orden de las
+//   claves del `Map` es el de inserción de la PRIMERA aparición del nombre.
+// - Coste lineal en el tamaño de la entrada; todo con bucles planos, sin recursión, así que un texto
+//   enorme no desborda la pila.
+
+// ---- url_decode
+
+// hex_val(c): el valor (0..15) del dígito hexadecimal c (ASCII), o -1 si no es un dígito hexadecimal.
+pure fn hex_val(c: Int) -> Int {
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    return -1
+}
+
+// at(s, i): el byte de s en i, o -1 si está fuera.
+pure fn at(s: Text, i: Int) -> Int {
+    match byte_at(s, i) {
+        Some(b) => {
+            return b
+        }
+        None => {
+            return -1
+        }
+    }
+}
+
+// from_cp(cp): el carácter UTF-8 del punto de código cp; "" si no es un valor escalar válido
+// (from_code nunca falla con un punto de código válido, así que el "" es inalcanzable aquí).
+pure fn from_cp(cp: Int) -> Text {
+    match from_code(cp) {
+        Some(t) => {
+            return t
+        }
+        None => {
+            return ""
+        }
+    }
+}
+
+// byte_at_pos(s, i): el byte que vale s[i] en la posición i; -1 si no hay.
+// (para los bytes que no se decodifican se usa el texto ya decodificado, no s)
+pure fn utf8_ok(cp: Int) -> Bool {
+    // rechaza sustitutos, valores sobre U+10FFFF y 0 (que url_decode marca como None)
+    if cp == 0 {
+        return false
+    }
+    if cp >= 55296 and cp <= 57343 {
+        return false
+    }
+    if cp > 1114111 {
+        return false
+    }
+    return true
+}
+
+// decode_bytes(raw): decodifica una lista de bytes (ya sin los %XX y con + convertido en espacio)
+// como UTF-8 estricto. Devuelve Some(t) o None si los bytes no son UTF-8 válido o hay un 0.
+pure fn decode_bytes(raw: List[Int]) -> Maybe[Text] {
+    var out = ""
+    var i = 0
+    let n = len(raw)
+    while i < n {
+        let b0 = raw[i]
+        if b0 < 128 {
+            // ASCII: se copia tal cual; el byte 0 no se admite
+            if b0 == 0 {
+                return None
+            }
+            out = out + from_cp(b0)
+            i = i + 1
+        } else if b0 >= 194 and b0 <= 223 {
+            // 2 bytes
+            if i + 1 >= n {
+                return None
+            }
+            let b1 = raw[i + 1]
+            if b1 < 128 or b1 > 191 {
+                return None
+            }
+            let cp = (b0 - 192) * 64 + (b1 - 128)
+            if not utf8_ok(cp) {
+                return None
+            }
+            out = out + from_cp(cp)
+            i = i + 2
+        } else if b0 >= 224 and b0 <= 239 {
+            // 3 bytes
+            if i + 2 >= n {
+                return None
+            }
+            let b1 = raw[i + 1]
+            let b2 = raw[i + 2]
+            if b1 < 128 or b1 > 191 or b2 < 128 or b2 > 191 {
+                return None
+            }
+            // forma larga: E0 con b1 < A0 (sobrecodifica) y ED con b1 >= A0 (sustitutos)
+            if b0 == 224 and b1 < 160 {
+                return None
+            }
+            if b0 == 237 and b1 >= 160 {
+                return None
+            }
+            let cp = (b0 - 224) * 4096 + (b1 - 128) * 64 + (b2 - 128)
+            if not utf8_ok(cp) {
+                return None
+            }
+            out = out + from_cp(cp)
+            i = i + 3
+        } else if b0 >= 240 and b0 <= 244 {
+            // 4 bytes
+            if i + 3 >= n {
+                return None
+            }
+            let b1 = raw[i + 1]
+            let b2 = raw[i + 2]
+            let b3 = raw[i + 3]
+            if b1 < 128 or b1 > 191 or b2 < 128 or b2 > 191 or b3 < 128 or b3 > 191 {
+                return None
+            }
+            // forma larga: F0 con b1 < 90; F4 con b1 > 8F (sobre U+10FFFF)
+            if b0 == 240 and b1 < 144 {
+                return None
+            }
+            if b0 == 244 and b1 > 143 {
+                return None
+            }
+            let cp = (b0 - 240) * 262144 + (b1 - 128) * 4096 + (b2 - 128) * 64 + (b3 - 128)
+            if not utf8_ok(cp) {
+                return None
+            }
+            out = out + from_cp(cp)
+            i = i + 4
+        } else {
+            // byte de continuación suelto (128..191) o inicio inválido (192, 193, 245..255)
+            return None
+        }
+    }
+    return Some(out)
+}
+
+// url_decode(s): decodifica s como texto de formulario (application/x-www-form-urlencoded).
+// - `%XX` (dos dígitos hexadecimales en mayúscula o minúscula) es el byte XX; `+` es el espacio.
+// - Devuelve None si: hay un `%` sin dos dígitos hexadecimales detrás, los bytes resultantes no son
+//   UTF-8 válido (estricto) o aparece un byte 0.
+// - Los caracteres que no son `%`, `+` ni nada especial se copian tal cual (la forma de
+//   `unquote_plus` de Python con errors='strict').
+pub pure fn url_decode(s: Text) -> Maybe[Text] {
+    var raw: List[Int] = []
+    let n = len(s)
+    var i = 0
+    while i < n {
+        let c = at(s, i)
+        if c == 37 {
+            // '%': hacen falta dos dígitos hexadecimales
+            if i + 2 >= n {
+                return None
+            }
+            let h1 = hex_val(at(s, i + 1))
+            let h2 = hex_val(at(s, i + 2))
+            if h1 < 0 or h2 < 0 {
+                return None
+            }
+            raw = push(raw, h1 * 16 + h2)
+            i = i + 3
+        } else if c == 43 {
+            // '+': espacio (forma de formulario)
+            raw = push(raw, 32)
+            i = i + 1
+        } else {
+            // cualquier otro byte: se copia tal cual (los no ASCII se decodifican luego como UTF-8)
+            raw = push(raw, c)
+            i = i + 1
+        }
+    }
+    return decode_bytes(raw)
+}
+
+// ---- url_encode
+
+// hex_digit(v): el dígito hexadecimal MAYÚSCULA (como texto) del valor 0..15.
+pure fn hex_digit(v: Int) -> Text {
+    if v < 10 {
+        return from_cp(48 + v)
+    }
+    return from_cp(55 + v)
+}
+
+// unreserved(c): true si el byte c se deja sin codificar: A-Z a-z 0-9 - _ . ~
+// (el conjunto "unreserved" de RFC 3986; el safe='-_.~' de urllib.parse.quote de Python).
+pure fn unreserved(c: Int) -> Bool {
+    if c >= 65 and c <= 90 {
+        return true
+    }
+    if c >= 97 and c <= 122 {
+        return true
+    }
+    if c >= 48 and c <= 57 {
+        return true
+    }
+    if c == 45 or c == 95 or c == 46 or c == 126 {
+        return true
+    }
+    return false
+}
+
+// url_encode(s): codifica s para URL (percent-encoding) byte a byte.
+// - Deja sin tocar A-Z a-z 0-9 `-` `_` `.` `~`; todo lo demás (incluido el espacio) se codifica
+//   como `%XX` con hexadecimal MAYÚSCULA. El espacio es %20 (no `+`).
+// - Se usan los bytes de s (bytes(s)): un texto UTF-8 válido da un %XX por byte de cada carácter.
+pub pure fn url_encode(s: Text) -> Text {
+    let bs = bytes(s)
+    var parts: List[Text] = []
+    for i in 0..len(bs) {
+        let b = bs[i]
+        if unreserved(b) {
+            parts = push(parts, from_cp(b))
+        } else {
+            parts = push(parts, "%" + hex_digit(b / 16) + hex_digit(b % 16))
+        }
+    }
+    return join(parts, "")
+}
+
+// ---- parse_query
+
+// parse_query(q): el Map de nombre → valor de una query string (sin el '?' inicial).
+// - Se parte por `&`; cada par se parte por el PRIMER `=` (si no hay `=`, el valor es "").
+// - Nombre y valor se decodifican con url_decode; un par cuyo nombre o valor no decodifica se ignora.
+// - Si un nombre se repite, gana el ÚLTIMO valor; la posición de la clave en el Map es la de su
+//   primera aparición.
+// - parse_query("") es {}.
+pub pure fn parse_query(q: Text) -> Map[Text, Text] {
+    var m: Map[Text, Text] = {}
+    if len(q) == 0 {
+        return m
+    }
+    let pares = split(q, "&")
+    for i in 0..len(pares) {
+        let par = pares[i]
+        let eq = find(par, "=")
+        var name_part = par
+        var val_part = ""
+        match eq {
+            Some(k) => {
+                name_part = par[0..k]
+                val_part = par[k + 1..len(par)]
+            }
+            None => {
+                name_part = par
+                val_part = ""
+            }
+        }
+        match url_decode(name_part) {
+            Some(name) => {
+                match url_decode(val_part) {
+                    Some(val) => {
+                        m = put(m, name, val)
+                    }
+                    None => {
+                        // valor mal formado: se ignora el par
+                    }
+                }
+            }
+            None => {
+                // nombre mal formado: se ignora el par
+            }
+        }
+    }
+    return m
+}
