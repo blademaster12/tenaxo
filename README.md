@@ -167,7 +167,7 @@ fn main(ctx: Ctx) -> Int {
 }
 ```
 
-`./tenaxo.py run app.tnax --allow serve:8080`. A complete app with an HTML form, a JSON API and file storage: [`ejemplos/notas/`](ejemplos/notas/main.tnax). Also `std/url` and `std/html`.
+`./tenaxo.py run app.tnax --allow serve:8080`. A complete app with an HTML form, a JSON API and file storage: [`ejemplos/notas/`](ejemplos/notas/main.tnax). Also `serve_state` (in-memory state between requests), `std/url`, `std/html` and `std/template` (HTML templates escaped against XSS).
 
 Rebuilding an unchanged program reuses the binary from `~/.cache/tenaxo` (`TENAXO_NO_CACHE=1` turns it off).
 Editor: VS Code extension in [`editors/textmate`](editors/textmate) (colours, live errors, formatting, outline).
