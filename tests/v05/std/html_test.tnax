@@ -1,0 +1,106 @@
+// Pruebas de std/html.tnax: escape de HTML, etiquetas y documento mínimo.
+//   cd /root/kilo-work/v05 && TENAXO_LANG=en ./tenaxo.py test tests/v05/std/html_test.tnax --root .
+// El oráculo es html.escape de Python con quote=True (pero el apóstrofo es &#39; y no &#x27;);
+// el fuzz diferencial está en html_oracle.py.
+import "std/html.tnax"
+
+// ---- escape
+
+test fn escape_sin_nada_que_escapar() {
+    assert_eq(html.escape("hola mundo"), "hola mundo")
+    assert_eq(html.escape(""), "")
+}
+
+test fn escape_los_cinco() {
+    assert_eq(html.escape("&"), "&amp;")
+    assert_eq(html.escape("<"), "&lt;")
+    assert_eq(html.escape(">"), "&gt;")
+    assert_eq(html.escape("\""), "&quot;")
+    assert_eq(html.escape("'"), "&#39;")
+}
+
+test fn escape_frase() {
+    assert_eq(html.escape("a < b & c > d"), "a &lt; b &amp; c &gt; d")
+    assert_eq(html.escape("<a href=\"x\">"), "&lt;a href=&quot;x&quot;&gt;")
+}
+
+test fn escape_ya_escapado_se_vuelve_a_escapar() {
+    assert_eq(html.escape("&amp;"), "&amp;amp;")
+}
+
+test fn escape_multibyte_no_cambia() {
+    assert_eq(html.escape("ñ€𝄞"), "ñ€𝄞")
+    assert_eq(html.escape("cañón <ñ>"), "cañón &lt;ñ&gt;")
+}
+
+test fn escape_varios_seguidos() {
+    assert_eq(html.escape("<<>>"), "&lt;&lt;&gt;&gt;")
+    assert_eq(html.escape("&<>\"'&"), "&amp;&lt;&gt;&quot;&#39;&amp;")
+}
+
+// ---- tag
+
+test fn tag_simple() {
+    assert_eq(html.tag("p", "hola"), "<p>hola</p>")
+}
+
+test fn tag_escapa_el_cuerpo() {
+    assert_eq(html.tag("p", "a < b & c"), "<p>a &lt; b &amp; c</p>")
+    assert_eq(html.tag("div", "\"hola\" 'mundo'"), "<div>&quot;hola&quot; &#39;mundo&#39;</div>")
+}
+
+test fn tag_vacio() {
+    assert_eq(html.tag("br", ""), "<br></br>")
+}
+
+test fn tag_nombre_tal_cual() {
+    // el nombre de la etiqueta no se escapa: es del programa, no texto del usuario
+    assert_eq(html.tag("h1", "Título"), "<h1>Título</h1>")
+    assert_eq(html.tag("a", "x"), "<a>x</a>")
+}
+
+test fn tag_cuerpo_multibyte() {
+    assert_eq(html.tag("p", "ñ € 𝄞"), "<p>ñ € 𝄞</p>")
+    assert_eq(html.tag("p", "<ñ>"), "<p>&lt;ñ&gt;</p>")
+}
+
+// ---- page
+
+test fn page_minima() {
+    assert_eq(
+        html.page("T", "x"),
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>T</title></head><body>x</body></html>",
+    )
+}
+
+test fn page_escapa_titulo_y_deja_body() {
+    let p = html.page("a < b & c", html.tag("p", "hola"))
+    assert_eq(
+        p,
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>a &lt; b &amp; c</title></head><body><p>hola</p></body></html>",
+    )
+}
+
+test fn page_title_apostrofo() {
+    // el apóstrofo del título se escapa como &#39; (no &#x27;)
+    assert_eq(
+        html.page("it's", ""),
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>it&#39;s</title></head><body></body></html>",
+    )
+}
+
+test fn page_body_no_se_escapa() {
+    // body_html se inserta tal cual: ya es HTML
+    let p = html.page("t", "<p>a &amp; b</p>")
+    assert_eq(
+        p,
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>t</title></head><body><p>a &amp; b</p></body></html>",
+    )
+}
+
+test fn page_vacia() {
+    assert_eq(
+        html.page("", ""),
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title></title></head><body></body></html>",
+    )
+}

@@ -1,0 +1,521 @@
+// Pruebas de std/url.tnax: codificación y decodificación de URL (forma de formulario).
+//   cd /root/kilo-work/v05 && TENAXO_LANG=en ./tenaxo.py test tests/v05/std/url_test.tnax --root .
+// El oráculo es urllib.parse de Python (unquote_plus con errors='strict', quote con safe='-_.~',
+// parse_qsl con keep_blank_values=True y último valor repetido); el fuzz diferencial está en url_oracle.py.
+import "std/url.tnax"
+
+// ---- url_decode: texto sin escapes
+
+test fn decode_texto_plano() {
+    match url.url_decode("hola") {
+        Some(t) => {
+            assert_eq(t, "hola")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match url.url_decode("") {
+        Some(t) => {
+            assert_eq(t, "")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn decode_mas_es_espacio() {
+    match url.url_decode("a+b") {
+        Some(t) => {
+            assert_eq(t, "a b")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match url.url_decode("a+b+c") {
+        Some(t) => {
+            assert_eq(t, "a b c")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn decode_llaves_pct() {
+    match url.url_decode("a%20b") {
+        Some(t) => {
+            assert_eq(t, "a b")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match url.url_decode("%41%42%43") {
+        Some(t) => {
+            assert_eq(t, "ABC")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn decode_hex_mayus_y_minus() {
+    match url.url_decode("%c3%b1") {
+        Some(t) => {
+            assert_eq(t, "ñ")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match url.url_decode("%C3%B1") {
+        Some(t) => {
+            assert_eq(t, "ñ")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn decode_multibyte() {
+    match url.url_decode("%C3%B1") {
+        Some(t) => {
+            assert_eq(t, "ñ")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match url.url_decode("%E2%82%AC") {
+        Some(t) => {
+            assert_eq(t, "€")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match url.url_decode("%F0%9D%84%9E") {
+        Some(t) => {
+            assert_eq(t, "𝄞")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn decode_multibyte_mezclado() {
+    // + es espacio; el € y el 𝄞 van codificados byte a byte
+    match url.url_decode("ca%C3%B1a+%E2%82%AC+F0%9D%84%9E") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("ca%C3%B1a+%E2%82%AC+%F0%9D%84%9E") {
+        Some(t) => {
+            assert_eq(t, "caña € 𝄞")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn decode_texto_utf8_literal() {
+    // un texto UTF-8 válido que no lleva % ni + se devuelve tal cual
+    match url.url_decode("ñ€𝄞") {
+        Some(t) => {
+            assert_eq(t, "ñ€𝄞")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- url_decode: errores
+
+test fn decode_pct_colgando() {
+    match url.url_decode("%") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("%2") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("a%") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn decode_pct_no_hex() {
+    match url.url_decode("%zz") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("%2g") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("a%2") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn decode_utf8_invalido() {
+    match url.url_decode("%C3") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("%C3%41") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("%FF") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("%80") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("%C0%80") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn decode_utf8_sustituto_y_sobre_max() {
+    match url.url_decode("%ED%A0%80") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("%F4%90%80%80") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("%F0%9F") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn decode_byte_nulo_es_none() {
+    match url.url_decode("%00") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("a%00b") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+test fn decode_error_tardio_no_se_corta() {
+    // un % mal formado al final invalida todo el texto, aunque antes hubiera algo válido
+    match url.url_decode("%C3%B1%") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+    match url.url_decode("x=y&z=%zz") {
+        Some(t) => {
+            assert(false)
+        }
+        None => {
+            assert(true)
+        }
+    }
+}
+
+// ---- url_encode
+
+test fn encode_deja_lo_no_reservado() {
+    assert_eq(url.url_encode("abcXYZ019-_.~"), "abcXYZ019-_.~")
+    assert_eq(url.url_encode(""), "")
+}
+
+test fn encode_espacio_y_simbolos() {
+    assert_eq(url.url_encode("a b"), "a%20b")
+    assert_eq(url.url_encode("a/b"), "a%2Fb")
+    assert_eq(url.url_encode("a?b=c&d"), "a%3Fb%3Dc%26d")
+    assert_eq(url.url_encode("!#$%&'()*+,;:@"), "%21%23%24%25%26%27%28%29%2A%2B%2C%3B%3A%40")
+    assert_eq(url.url_encode("\"'<>\\^`{|}"), "%22%27%3C%3E%5C%5E%60%7B%7C%7D")
+}
+
+test fn encode_no_usa_mas_para_espacio() {
+    // el espacio se codifica como %20, no como '+'
+    assert_eq(url.url_encode("hola mundo"), "hola%20mundo")
+}
+
+test fn encode_multibyte() {
+    assert_eq(url.url_encode("ñ"), "%C3%B1")
+    assert_eq(url.url_encode("€"), "%E2%82%AC")
+    assert_eq(url.url_encode("𝄞"), "%F0%9D%84%9E")
+    assert_eq(url.url_encode("caña"), "ca%C3%B1a")
+}
+
+test fn encode_ida_y_vuelta() {
+    match url.url_decode(url.url_encode("a b/ñ€𝄞?")) {
+        Some(t) => {
+            assert_eq(t, "a b/ñ€𝄞?")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+// ---- parse_query
+
+test fn parse_vacio() {
+    let m = url.parse_query("")
+    assert_eq(len(m), 0)
+}
+
+test fn parse_un_par() {
+    let m = url.parse_query("a=1")
+    assert_eq(len(m), 1)
+    match get(m, "a") {
+        Some(v) => {
+            assert_eq(v, "1")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_varios_pares() {
+    let m = url.parse_query("a=1&b=2&c=3")
+    assert_eq(len(m), 3)
+    assert_eq(text(keys(m)), "'[\"a\", \"b\", \"c\"]'")
+    assert_eq(text(values(m)), "'[\"1\", \"2\", \"3\"]'")
+}
+
+test fn parse_sin_igual_valor_vacio() {
+    let m = url.parse_query("a&b")
+    assert_eq(len(m), 2)
+    match get(m, "a") {
+        Some(v) => {
+            assert_eq(v, "")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match get(m, "b") {
+        Some(v) => {
+            assert_eq(v, "")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_igual_vacio() {
+    let m = url.parse_query("a=&b=")
+    assert_eq(len(m), 2)
+    match get(m, "a") {
+        Some(v) => {
+            assert_eq(v, "")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match get(m, "b") {
+        Some(v) => {
+            assert_eq(v, "")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_primer_igual() {
+    // solo el PRIMER '=' separa; el resto queda en el valor
+    let m = url.parse_query("a=1=2")
+    match get(m, "a") {
+        Some(v) => {
+            assert_eq(v, "1=2")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_valor_vacio() {
+    let m = url.parse_query("a=")
+    assert_eq(len(m), 1)
+    match get(m, "a") {
+        Some(v) => {
+            assert_eq(v, "")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_nombre_vacio() {
+    let m = url.parse_query("=x")
+    assert_eq(len(m), 1)
+    match get(m, "") {
+        Some(v) => {
+            assert_eq(v, "x")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_decodifica_nombre_y_valor() {
+    let m = url.parse_query("a+b=c+d&%C3%B1=%E2%82%AC")
+    assert_eq(len(m), 2)
+    match get(m, "a b") {
+        Some(v) => {
+            assert_eq(v, "c d")
+        }
+        None => {
+            assert(false)
+        }
+    }
+    match get(m, "ñ") {
+        Some(v) => {
+            assert_eq(v, "€")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_pares_mal_formados_se_ignoran() {
+    let m = url.parse_query("a=1&%zz=2&b=%C3&c=3")
+    assert_eq(len(m), 2)
+    assert_eq(text(keys(m)), "'[\"a\", \"c\"]'")
+}
+
+test fn parse_nombre_repetido_gana_el_ultimo() {
+    let m = url.parse_query("a=1&a=2&a=3")
+    assert_eq(len(m), 1)
+    match get(m, "a") {
+        Some(v) => {
+            assert_eq(v, "3")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_repetido_conserva_posicion() {
+    // la clave se queda en la posición de su primera aparición
+    let m = url.parse_query("a=1&b=2&a=3")
+    assert_eq(text(keys(m)), "'[\"a\", \"b\"]'")
+    assert_eq(text(values(m)), "'[\"3\", \"2\"]'")
+}
+
+test fn parse_ampersand_extra() {
+    // un '&' de más produce un par vacío: su nombre y su valor son "" (como parse_qsl de Python)
+    let m = url.parse_query("a=1&&b=2")
+    assert_eq(len(m), 3)
+    assert_eq(text(keys(m)), "'[\"a\", \"\", \"b\"]'")
+    match get(m, "") {
+        Some(v) => {
+            assert_eq(v, "")
+        }
+        None => {
+            assert(false)
+        }
+    }
+}
+
+test fn parse_pct_nulo_se_ignora() {
+    let m = url.parse_query("a=%00&b=1")
+    assert_eq(len(m), 1)
+    assert_eq(text(keys(m)), "'[\"b\"]'")
+}
