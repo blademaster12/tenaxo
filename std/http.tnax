@@ -68,13 +68,23 @@ pub fn method_not_allowed() -> HttpResponse {
 
 // redirect(to): 303 con la cabecera `location: to` (el cuerpo va vacío).
 pub fn redirect(to: Text) -> HttpResponse {
-    return HttpResponse { status: 303, content_type: "text/plain; charset=utf-8", headers: {"location": to}, body: "" }
+    return HttpResponse {
+        status: 303,
+        content_type: "text/plain; charset=utf-8",
+        headers: {"location": to},
+        body: "",
+    }
 }
 
 // with_header(r, name, value): la misma respuesta con la cabecera name = value añadida (pisa si ya
 // estaba). No cambia el código ni el cuerpo.
 pub fn with_header(r: HttpResponse, name: Text, value: Text) -> HttpResponse {
-    return HttpResponse { status: r.status, content_type: r.content_type, headers: put(r.headers, name, value), body: r.body }
+    return HttpResponse {
+        status: r.status,
+        content_type: r.content_type,
+        headers: put(r.headers, name, value),
+        body: r.body,
+    }
 }
 
 // ---- ruta y cabeceras de la petición
