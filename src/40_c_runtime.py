@@ -729,7 +729,7 @@ static void k_write_vis(const char *a) {
 __attribute__((noreturn)) static void k_usage(const char *m, const char *a) {
     k_write_all(2, "tenaxo: ", 8); k_write_all(2, m, strlen(m));
     if (a) { k_write_all(2, " '", 2); k_write_vis(a); k_write_all(2, "'", 1); }
-    static const char h[] = "\nuso: programa [--allow read|write|stderr|args|clock|net|net:HOST|read:DIR|write:DIR]... [-- argumentos...]\n";
+    static const char h[] = "\nuso: programa [--allow read|write|stderr|args|clock|net|net:HOST|read:DIR|write:DIR|serve:PUERTO]... [-- argumentos...]\n";
     k_write_all(2, h, sizeof h - 1);
     _exit(2);
 }
@@ -1187,7 +1187,7 @@ static const char *k_srv_reason(int64_t s) {
     case 429: return "Too Many Requests"; case 431: return "Request Header Fields Too Large";
     case 500: return "Internal Server Error"; case 501: return "Not Implemented"; case 503: return "Service Unavailable";
     case 505: return "HTTP Version Not Supported";
-    default: return "Status";
+    default: return "";
     }
 }
 static bool k_srv_tchar(unsigned char c) {

@@ -1698,7 +1698,7 @@ def main(argv):
         if not (a in ("read", "write", "stderr", "args", "clock", "net") or re.fullmatch(r"(read|write):[^\0]+", a)
                 or re.fullmatch(r"net:[A-Za-z0-9.-]{1,253}", a) or re.fullmatch(r"serve:(0\.0\.0\.0:)?[0-9]{1,5}", a)):
             print(f"tenaxo: capacidad no válida '{safe_path(a)[:200]}' (use: read, write, stderr, args, clock, net, net:HOST, read:DIR, "
-                  "write:DIR)", file=sys.stderr)
+                  "write:DIR, serve:PUERTO, serve:0.0.0.0:PUERTO)", file=sys.stderr)
             return 2
     for d in ("read:", "write:"):
         if sum(a.startswith(d) for a in allows) > 1:

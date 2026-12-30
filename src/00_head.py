@@ -1,9 +1,9 @@
 #!/usr/bin/env -S python3 -I -S
-"""Tenaxo v0.9.0 (H1-H8, v0.4–v0.9) - compilador de Tenaxo a C (binario nativo endurecido).
+"""Tenaxo v0.10.0 (H1-H8, v0.4–v0.10) - compilador de Tenaxo a C (binario nativo endurecido).
 
 Uso:
   tenaxo.py run   archivo.tnax [--allow CAP]... [-- ARG...]   compila y ejecuta (CAP: read, write, stderr, args, clock,
-                                       net, net:HOST, read:DIR, write:DIR; ARG... son los argumentos del programa, solo visibles con --allow args)
+                                       net, net:HOST, read:DIR, write:DIR, serve:PUERTO; ARG... son los argumentos del programa, solo visibles con --allow args)
   tenaxo.py build archivo.tnax [-o x]    compila a binario nativo
   tenaxo.py check archivo.tnax [--json]  solo comprueba (humanos o IAs)
   tenaxo.py c     archivo.tnax           muestra el C generado
@@ -64,7 +64,7 @@ if __name__ == "__main__":      # antes de la primera importación que no es int
 # ----8<---- (v0.5) tools/bundle.py: lo que sigue va dentro de _TENAXO_SRC (ver _boot) ----8<----
 import json, os, re, subprocess, tempfile
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 DEC_SCALE = 10 ** 12
 DEC_DIGITS = 12
 INT_MAX = 2 ** 63 - 1

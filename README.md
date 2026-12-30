@@ -10,7 +10,7 @@
 **English** · [Español](README.es.md)
 
 > [!WARNING]
-> **Experimental (v0.9.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
+> **Experimental (v0.10.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
 
 ```tenaxo
 pure fn apr(rate8h: Dec) -> Dec {
@@ -144,6 +144,30 @@ pure fn isqrt(n: Int) -> Int {
 ```
 
 A broken contract stops the program (exit 70) with `contract broken in 'isqrt': requires(n >= 0)`; `tenaxo doc` lists the contracts with the signature.
+
+New in 0.10: web programs.
+
+```tenaxo
+use io
+
+import "std/http.tnax" as http
+
+fn handle(ctx: Ctx, req: HttpRequest) -> HttpResponse {
+    match http.match_route("/hello/:name", req.path) {
+        Some(p) => { return http.text_ok("hello") }
+        None => { return http.not_found() }
+    }
+}
+
+fn main(ctx: Ctx) -> Int {
+    match serve(ctx, 8080, handle) {
+        Ok(_) => { return 0 }
+        Err(_) => { return 1 }
+    }
+}
+```
+
+`./tenaxo.py run app.tnax --allow serve:8080`. A complete app with an HTML form, a JSON API and file storage: [`ejemplos/notas/`](ejemplos/notas/main.tnax). Also `std/url` and `std/html`.
 
 Rebuilding an unchanged program reuses the binary from `~/.cache/tenaxo` (`TENAXO_NO_CACHE=1` turns it off).
 Editor: VS Code extension in [`editors/textmate`](editors/textmate) (colours, live errors, formatting, outline).
