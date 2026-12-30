@@ -39,7 +39,7 @@ macOS/Windows: use the `Dockerfile` or WSL (`docs/PLATFORMS.md`). Use `./tenaxo.
 - Hermetic I/O tests: `test fn t(ctx: Ctx)` with `tenaxo test --sandbox`: each test gets a fresh empty folder (paths are relative to it), a fixed clock (`--clock=MS`) and optional starting files (`--fixtures=DIR`).
 
 ## 5. Libraries
-Standard modules in `std/` (json, csv, math, path, time, regex, strings, money, stats, url, html, http, template): `python3 tools/tnpkg.py std json` copies one to `deps/std/`, then `import "deps/std/json.tnax"` and call `json.parse(...)`.
+Standard modules in `std/` (json, csv, math, path, time, regex, strings, money, stats, url, html, http, template, kv): `python3 tools/tnpkg.py std json` copies one to `deps/std/`, then `import "deps/std/json.tnax"` and call `json.parse(...)`.
 
 ## 6. Don't
 - Don't edit `tenaxo.py` if you are changing the compiler: edit `src/` and run `python3 tools/bundle.py` (CI checks `--check`).

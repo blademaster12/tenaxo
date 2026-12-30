@@ -1,0 +1,251 @@
+// Tienda: una aplicación web con sesiones, carrito y pedidos persistentes, escrita en Tenaxo.
+// - GET  /              catálogo (plantillas de std/template, valores escapados)
+// - POST /carrito       añade un producto (formulario: producto=ID) al carrito de la sesión (cookie sid) y vuelve a / (303)
+// - GET  /carrito       el carrito con el total exacto (Dec)
+// - POST /pedido        convierte el carrito en un pedido y lo vacía
+// - GET  /api/pedidos   número de pedidos y el último, en JSON
+// El estado (sesiones, carritos, pedidos) vive en memoria con serve_state y se guarda en datos/tienda.kv en cada cambio
+// (std/kv): al reiniciar, la tienda sigue igual. Ejecutar (desde la raíz del repositorio):
+//   ./tenaxo.py run ejemplos/tienda/main.tnax --allow serve:8081 --allow write --allow read:ejemplos/tienda/datos --allow write:ejemplos/tienda/datos
+use io
+
+import "lib/http.tnax" as http
+import "lib/url.tnax" as url
+import "lib/template.tnax" as tpl
+import "lib/kv.tnax" as kv
+
+struct Producto {
+    id: Text
+    nombre: Text
+    precio: Dec
+}
+
+pure fn catalogo() -> List[Producto] {
+    return [
+        Producto { id: "cafe", nombre: "Café de Colombia (250 g)", precio: 6.90 },
+        Producto { id: "te", nombre: "Té verde <matcha>", precio: 12.50 },
+        Producto { id: "taza", nombre: "Taza \"Tenaxo\"", precio: 9.99 },
+    ]
+}
+
+pure fn producto(id: Text) -> Maybe[Producto] {
+    for p in catalogo() {
+        if p.id == id {
+            return Some(p)
+        }
+    }
+    return None
+}
+
+pure fn valor(m: Map[Text, Text], k: Text) -> Text {
+    match get(m, k) {
+        Some(v) => {
+            return v
+        }
+        None => {
+            return ""
+        }
+    }
+}
+
+pure fn numero(t: Text) -> Int {
+    match parse_int(t) {
+        Some(n) => {
+            return n
+        }
+        None => {
+            return 0
+        }
+    }
+}
+
+// la sesión: la cookie sid, si es un número de sesión que existe
+pure fn sesion(req: HttpRequest, st: Map[Text, Text]) -> Text {
+    for parte in split(valor(req.headers, "cookie"), ";") {
+        let c = trim(parte)
+        if starts_with(c, "sid=") {
+            let sid = c[4..len(c)]
+            if has(st, "sesion:" + sid) {
+                return sid
+            }
+        }
+    }
+    return ""
+}
+
+fn pagina(cuerpo: Text) -> Text {
+    match tpl.render(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Tienda Tenaxo</title></head><body><h1><a href=\"/\">Tienda Tenaxo</a></h1>{{{cuerpo}}}<p><a href=\"/carrito\">Ver carrito</a></p></body></html>",
+        {"cuerpo": cuerpo},
+    ) {
+        Ok(t) => {
+            return t
+        }
+        Err(e) => {
+            return e
+        }
+    }
+}
+
+fn inicio() -> HttpResponse {
+    var filas: List[Map[Text, Text]] = []
+    for p in catalogo() {
+        filas = push(filas, {"id": p.id, "nombre": p.nombre, "precio": fmt_dec(p.precio, 2)})
+    }
+    let fila = "<li>{{nombre}} — {{precio}} € <form method=\"post\" action=\"/carrito\" style=\"display:inline\"><input type=\"hidden\" name=\"producto\" value=\"{{id}}\"><button>Añadir</button></form></li>"
+    match tpl.render_list(fila, filas) {
+        Ok(li) => {
+            return http.html(pagina("<ul>" + li + "</ul>"))
+        }
+        Err(e) => {
+            return http.respond(500, "text/plain; charset=utf-8", e)
+        }
+    }
+}
+
+fn carrito(cart: Text) -> HttpResponse {
+    var filas: List[Map[Text, Text]] = []
+    var total = 0.0
+    for id in split(cart, ",") {
+        match producto(id) {
+            Some(p) => {
+                filas = push(filas, {"nombre": p.nombre, "precio": fmt_dec(p.precio, 2)})
+                total = total + p.precio
+            }
+            None => {}
+        }
+    }
+    if len(filas) == 0 {
+        return http.html(pagina("<p>El carrito está vacío.</p>"))
+    }
+    match tpl.render_list("<li>{{nombre}} — {{precio}} €</li>", filas) {
+        Ok(li) => {
+            let pie = "<p><b>Total: " + fmt_dec(total, 2) + " €</b></p><form method=\"post\" action=\"/pedido\"><button>Hacer pedido</button></form>"
+            return http.html(pagina("<ul>" + li + "</ul>" + pie))
+        }
+        Err(e) => {
+            return http.respond(500, "text/plain; charset=utf-8", e)
+        }
+    }
+}
+
+// guarda el estado nuevo en el disco y lo devuelve con la respuesta (si no se puede guardar: 500 y el estado de antes)
+fn guardar(ctx: Ctx, antes: Map[Text, Text], st: Map[Text, Text], r: HttpResponse) -> HttpState {
+    match kv.save(ctx, "tienda.kv", st) {
+        Ok(_) => {
+            return HttpState { response: r, state: st }
+        }
+        Err(e) => {
+            return HttpState {
+                response: http.respond(500, "text/plain; charset=utf-8", "no se pudo guardar: " + e),
+                state: antes,
+            }
+        }
+    }
+}
+
+fn manejar(ctx: Ctx, req: HttpRequest, st: Map[Text, Text]) -> HttpState {
+    let sid = sesion(req, st)
+    let cart = valor(st, "carrito:" + sid)
+    if req.path == "/" and (req.method == "GET" or req.method == "HEAD") {
+        return HttpState { response: inicio(), state: st }
+    }
+    if req.path == "/carrito" and (req.method == "GET" or req.method == "HEAD") {
+        return HttpState { response: carrito(cart), state: st }
+    }
+    if req.path == "/carrito" and req.method == "POST" {
+        let id = valor(url.parse_query(req.body), "producto")
+        match producto(id) {
+            Some(_) => {
+                var s2 = st
+                var sid2 = sid
+                var r = http.redirect("/")
+                if sid2 == "" {
+                    // sesión nueva: un número que no se repite
+                    let n = numero(valor(st, "sesiones")) + 1
+                    sid2 = text(n)
+                    s2 = put(s2, "sesiones", text(n))
+                    s2 = put(s2, "sesion:" + sid2, "1")
+                    r = http.with_header(
+                        r,
+                        "set-cookie",
+                        "sid=" + sid2 + "; HttpOnly; SameSite=Lax; Path=/",
+                    )
+                }
+                let viejo = valor(st, "carrito:" + sid2)
+                s2 = put(s2, "carrito:" + sid2, if_vacio(viejo, id))
+                return guardar(ctx, st, s2, r)
+            }
+            None => {
+                return HttpState { response: http.bad_request("producto desconocido"), state: st }
+            }
+        }
+    }
+    if req.path == "/pedido" and req.method == "POST" {
+        if cart == "" {
+            return HttpState { response: http.bad_request("el carrito está vacío"), state: st }
+        }
+        let n = numero(valor(st, "pedidos")) + 1
+        var s2 = put(st, "pedidos", text(n))
+        s2 = put(s2, "pedido:" + text(n), cart)
+        s2 = remove(s2, "carrito:" + sid)
+        return guardar(ctx, st, s2, http.html(pagina("<p>Pedido " + text(n) + " recibido. ¡Gracias!</p>")))
+    }
+    if req.path == "/api/pedidos" and (req.method == "GET" or req.method == "HEAD") {
+        let n = valor(st, "pedidos")
+        let total = if_cero(n)
+        let ultimo = valor(st, "pedido:" + n)
+        return HttpState {
+            response: http.json("{\"pedidos\": " + total + ", \"ultimo\": \"" + ultimo + "\"}"),
+            state: st,
+        }
+    }
+    if req.path == "/" or req.path == "/carrito" or req.path == "/pedido" or req.path == "/api/pedidos" {
+        return HttpState { response: http.method_not_allowed(), state: st }
+    }
+    return HttpState { response: http.not_found(), state: st }
+}
+
+pure fn if_vacio(lista: Text, id: Text) -> Text {
+    if lista == "" {
+        return id
+    }
+    return lista + "," + id
+}
+
+pure fn if_cero(n: Text) -> Text {
+    if n == "" {
+        return "0"
+    }
+    return n
+}
+
+fn main(ctx: Ctx) -> Int {
+    match kv.load(ctx, "tienda.kv") {
+        Ok(st) => {
+            match serve_state(ctx, 8081, st, manejar) {
+                Ok(n) => {
+                    match write_line(ctx, "tienda: " + text(n) + " peticiones atendidas") {
+                        Ok(_) => {}
+                        Err(_) => {}
+                    }
+                    return 0
+                }
+                Err(e) => {
+                    match write_line(ctx, "tienda: " + e) {
+                        Ok(_) => {}
+                        Err(_) => {}
+                    }
+                    return 1
+                }
+            }
+        }
+        Err(e) => {
+            match write_line(ctx, "tienda: no se pudo leer datos/tienda.kv: " + e) {
+                Ok(_) => {}
+                Err(_) => {}
+            }
+            return 1
+        }
+    }
+}

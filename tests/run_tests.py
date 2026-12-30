@@ -7202,6 +7202,74 @@ def v10_serve_state():
         check(f"v10/serve_state/para{''.join(extra)}", p.returncode == 0 and out == b"atendidas 3\n", repr((p.returncode, out, err[-300:])))
 
 
+def v10_tienda():
+    """v0.10: ejemplos/tienda (serve_state + std/kv + std/template + cookies): catálogo escapado, carrito por sesión con total exacto,
+    pedido, JSON, y el estado sobrevive a un reinicio (datos/tienda.kv); con --sanitize."""
+    import socket, signal as _sig, urllib.request, urllib.error, http.cookiejar
+    d = os.path.join(ROOT, "ejemplos", "tienda")
+    tmp = tempfile.mkdtemp(prefix="tenaxo-tienda-")
+    datos = os.path.join(tmp, "datos")
+    os.makedirs(datos)
+    exe = os.path.join(tmp, "tienda")
+    r = run(["build", "--sanitize", os.path.join(d, "main.tnax"), "-o", exe], timeout=600)
+    check("v10/tienda/build", r.returncode == 0, repr(r.stderr[-300:]))
+    if r.returncode:
+        return
+    jar = http.cookiejar.CookieJar()
+
+    class NoRedir(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    op = urllib.request.build_opener(NoRedir, urllib.request.HTTPCookieProcessor(jar))
+
+    def req(path, data=None):
+        try:
+            rr = op.open(urllib.request.Request("http://127.0.0.1:8081" + path, data=data), timeout=10)
+            return rr.status, rr.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def start():
+        p = subprocess.Popen([exe, "--allow", "serve:8081", "--allow", "write", "--allow", "read:" + datos, "--allow", "write:" + datos],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=lambda: _sig.signal(_sig.SIGINT, _sig.SIG_DFL))
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", 8081), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        return p
+
+    def stop(p):
+        p.send_signal(_sig.SIGINT)
+        try:
+            out, err = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, err = p.communicate()
+        return p.returncode, out, err
+    p = start()
+    try:
+        st, b = req("/")
+        check("v10/tienda/catalogo", st == 200 and "Té verde &lt;matcha&gt;" in b and "Taza &quot;Tenaxo&quot;" in b, b[-300:])
+        check("v10/tienda/anadir", req("/carrito", b"producto=cafe")[0] == 303 and req("/carrito", b"producto=te")[0] == 303)
+        check("v10/tienda/total", "Total: 19.40" in req("/carrito")[1])
+        check("v10/tienda/errores", (req("/carrito", b"producto=zzz")[0], req("/nada")[0]) == (400, 404))
+    finally:
+        rc, out, err = stop(p)
+    check("v10/tienda/para", rc == 0 and b"peticiones atendidas" in out and b"ERROR" not in err, repr((rc, out, err[-300:])))
+    p = start()
+    try:
+        check("v10/tienda/persiste", "Total: 19.40" in req("/carrito")[1])
+        check("v10/tienda/pedido", "Pedido 1 recibido" in req("/pedido", b"")[1])
+        st, b = req("/api/pedidos")
+        check("v10/tienda/json", st == 200 and json.loads(b) == {"pedidos": 1, "ultimo": "cafe,te"}, b)
+        check("v10/tienda/vacio", "vacío" in req("/carrito")[1] and req("/pedido", b"")[0] == 400)
+    finally:
+        rc, out, err = stop(p)
+    check("v10/tienda/para2", rc == 0 and b"ERROR" not in err, repr((rc, err[-300:])))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -7307,6 +7375,7 @@ SUITE = [
     ("v10_serve", v10_serve),
     ("v10_notas", v10_notas),
     ("v10_serve_state", v10_serve_state),
+    ("v10_tienda", v10_tienda),
 ]
 
 
