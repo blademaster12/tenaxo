@@ -741,7 +741,9 @@ def fuzz(n):
         if r.returncode == 0:
             compiled += 1
             b = run(["build", p, "-o", os.path.join(tmp, f"b{i}")])
-            check(f"fuzz-build {p}", b.returncode == 0, b.stderr.decode()[:300])
+            # un archivo de tests sin main (la mutación borró main) pasa `check` a propósito (SPEC §5d, H8 fix1 M1) y `build` da K012
+            sin_main = b.returncode == 1 and b"K012" in b.stderr and b"test fn" in bytes(s)
+            check(f"fuzz-build {p}", b.returncode == 0 or sin_main, b.stderr.decode()[:300])
         else:
             check("fuzz", True)
     print(f"fuzz: {n} casos, {compiled} compilaron")
