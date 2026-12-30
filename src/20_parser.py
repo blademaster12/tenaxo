@@ -186,7 +186,7 @@ class Parser:
         if self.io or self.fmt:
             # (v0.10) los dos últimos, de serve(). fmt formatea un módulo suelto sin saber si el programa tiene `use io`: ahí
             # `HttpResponse { ... }` se lee siempre como literal (el compilador comprueba después si existe)
-            self.structs |= {"Ctx", "HttpRequest", "HttpResponse"}
+            self.structs |= {"Ctx", "HttpRequest", "HttpResponse", "HttpState"}
         # nombres de enum y de sus variantes (reservados: no pueden ser variables)
         self.enum_names = {d["name"] for d in table.decls if d["kind"] == "enum"}
         self.variant_names = {vn for d in table.decls for vn, _ in d["variants"]}

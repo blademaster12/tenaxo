@@ -25,10 +25,10 @@ TEXT_FNS = {
     "repeat": (["Text", "Int"], "Text"), "fmt_dec": (["Dec", "Int"], "Text"),
 }
 IO_FNS = {"write", "write_line", "read_file", "write_file", "write_err", "args", "now_ms",
-          "http_get", "http_post", "serve"}   # solo existen (y se reservan) con `use io`; http_* desde v0.4
-IO_TYPES = {"Ctx", "HttpRequest", "HttpResponse"}    # (v0.10) tipos que trae `use io`
+          "http_get", "http_post", "serve", "serve_state"}   # solo existen (y se reservan) con `use io`; http_* desde v0.4
+IO_TYPES = {"Ctx", "HttpRequest", "HttpResponse", "HttpState"}    # (v0.10) tipos que trae `use io`
 IO_ARITY = {"read_line": 1, "write": 2, "write_line": 2, "read_file": 2, "write_file": 3, "write_err": 2, "args": 1, "now_ms": 1,
-            "http_get": 2, "http_post": 4, "serve": 3}
+            "http_get": 2, "http_post": 4, "serve": 3, "serve_state": 4}
 IO_CAP_BITS = {"read": 1, "write": 2, "readdir": 4, "writedir": 8, "args": 16, "stderr": 32, "clock": 64, "net": 128}
 CMP_NAME = {"==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
 MAX_INSTANCES = 1000
@@ -551,6 +551,9 @@ class Gen:
                 ("method", "Text", utok), ("path", "Text", utok), ("query", "Text", utok), ("headers", _MTT, utok), ("body", "Text", utok)]}
             self.structs["HttpResponse"] = {"k": "struct", "name": "HttpResponse", "tok": utok, "fields": [
                 ("status", "Int", utok), ("content_type", "Text", utok), ("headers", _MTT, utok), ("body", "Text", utok)]}
+            # (v0.10) serve_state(): el manejador devuelve la respuesta y el estado nuevo
+            self.structs["HttpState"] = {"k": "struct", "name": "HttpState", "tok": utok, "fields": [
+                ("response", ("Struct", "HttpResponse"), utok), ("state", _MTT, utok)]}
         for it in items:
             tok = it["tok"]
             if it["k"] == "use":
@@ -2171,8 +2174,8 @@ class Gen:
         if ct != ("Struct", "Ctx"):
             self.err("K042", f"{n}() necesita el Ctx como primer valor, no {tstr(ct)}", args[0]["tok"],
                      "el Ctx llega por main(ctx: Ctx); pásalo a las funciones que hagan E/S")
-        if n == "serve":
-            return self.serve_call(cc, args, tok)
+        if n in ("serve", "serve_state"):
+            return self.serve_call(cc, args, tok, n == "serve_state")
         vals = []
         for i, a in enumerate(args[1:], 1):
             c, t = self.ex(a)
@@ -2221,7 +2224,7 @@ class Gen:
         self.need(rt)
         return self.temp(rt, f"k_io_write_file({caps}, {vals[0]}, {vals[1]})", own=True), rt
 
-    def serve_call(self, cc, args, tok):
+    def serve_call(self, cc, args, tok, stateful=False):
         """(v0.10) serve(ctx, puerto, manejador): servidor HTTP hasta SIGINT/SIGTERM; Result[Int] (peticiones atendidas). El
         manejador es fn(Ctx, HttpRequest) -> HttpResponse (puede hacer E/S con el Ctx). La función C de enlace construye la
         petición (+1: la recibe el manejador), lo llama, vuelca la respuesta validada y la suelta."""
@@ -2229,17 +2232,60 @@ class Gen:
         if pt != "Int":
             self.err("K042", f"serve(): el puerto debe ser Int, no {tstr(pt)}", args[1]["tok"])
         CT, RQ, RS, MTT = ("Struct", "Ctx"), ("Struct", "HttpRequest"), ("Struct", "HttpResponse"), ("Map", "Text", "Text")
-        want = ("Fn", (CT, RQ), RS, False)
-        fc, ft = self.ex(args[2], want)
+        HS = ("Struct", "HttpState")
+        if stateful:
+            # (v0.10) serve_state(ctx, puerto, inicial, manejador): el estado (Map[Text, Text]) vive entre peticiones; el manejador
+            # recibe el actual y devuelve HttpState { response, state } con el nuevo
+            sc, st_ = self.ex(args[2], MTT)
+            if st_ != MTT:
+                self.err("K042", f"serve_state(): el estado inicial debe ser Map[Text, Text], no {tstr(st_)}", args[2]["tok"])
+            (sc,), spost = self.take([(args[2], sc, st_)])
+            want = ("Fn", (CT, RQ, MTT), HS, False)
+            fa = args[3]
+        else:
+            want = ("Fn", (CT, RQ), RS, False)
+            fa = args[2]
+        fc, ft = self.ex(fa, want)
         if not (isinstance(ft, tuple) and ft[0] == "Fn" and assignable(ft, want)):
-            self.err("K046", f"serve(): el manejador debe ser fn(Ctx, HttpRequest) -> HttpResponse, no {tstr(ft)}", args[2]["tok"],
+            if stateful:
+                self.err("K046", f"serve_state(): el manejador debe ser fn(Ctx, HttpRequest, Map[Text, Text]) -> HttpState, no {tstr(ft)}",
+                         fa["tok"], "forma: fn manejar(ctx: Ctx, req: HttpRequest, st: Map[Text, Text]) -> HttpState { ... }")
+            self.err("K046", f"serve(): el manejador debe ser fn(Ctx, HttpRequest) -> HttpResponse, no {tstr(ft)}", fa["tok"],
                      "forma: fn manejar(ctx: Ctx, req: HttpRequest) -> HttpResponse { ... }")
-        for t_ in (CT, RQ, RS, MTT, ("Result", "Int")):
+        for t_ in (CT, RQ, RS, MTT, ("Result", "Int")) + ((HS,) if stateful else ()):
             self.need(t_)
         self.io_used.add("serve")
         fm, ctm, rqm, rsm, mm = self.ctype(ft), self.ctype(CT), self.ctype(RQ), self.ctype(RS), self.ctype(MTT)
         name = f"k_srv_{fm}"
         rel = self.release(RS, "rs")
+        if stateful:
+            hsm = self.ctype(HS)
+
+            def code_st():
+                return f"""struct {name}_e {{ {fm} f; {ctm} ctx; {mm} st; }};
+static void {name}_cb(void *e_, ktext method, ktext path, ktext query, ktext body, int64_t nh, ktext *hn, ktext *hv, k_sb *o) {{
+    struct {name}_e *e = (struct {name}_e *)e_;
+    {mm} h = {{0}};
+    for (int64_t i = 0; i < nh; i++) h = {mm}_put_own(h, hn[i], hv[i]);
+    {rqm} rq = ({rqm}){{ .x_method = method, .x_path = path, .x_query = query, .x_headers = h, .x_body = body }};
+    {hsm} hs = e->f.fn(e->f.env, e->ctx, rq, {self.retain(MTT, "e->st")});
+    {rsm} rs = hs.x_response;
+    {self.release(MTT, "e->st")} e->st = hs.x_state;
+    k_srv_begin(o, rs.x_status);
+    if (rs.x_headers.b) for (int64_t i = 0; i < rs.x_headers.b->used; i++)
+        if (rs.x_headers.b->e[k_sz(i)].live) k_srv_header(o, rs.x_headers.b->e[k_sz(i)].k, rs.x_headers.b->e[k_sz(i)].v);
+    k_srv_end(o, rs.x_content_type, rs.x_body);
+    {rel}
+}}
+static {self.ctype(("Result", "Int"))} {name}({ctm} ctx, int64_t port, {mm} st, {fm} f) {{
+    struct {name}_e e = {{ f, ctx, st }};
+    {self.ctype(("Result", "Int"))} r = k_io_serve(ctx.x_h, port, {name}_cb, &e);
+    {self.release(MTT, "e.st")}
+    return r;
+}}"""
+            self.add_extra(name, code_st)
+            rt = ("Result", "Int")
+            return self.make(rt, f"{name}({cc}, {pc}, {sc}, {fc})", spost), rt
 
         def code():
             return f"""struct {name}_e {{ {fm} f; {ctm} ctx; }};

@@ -7157,6 +7157,51 @@ def v10_notas():
     check("v10/notas/archivo", open(os.path.join(datos, "notas.txt"), encoding="utf-8").read() == "Hola ñandú <b>\nsegunda\n")
 
 
+def v10_serve_state():
+    """v0.10: serve_state(ctx, puerto, inicial, manejador): el Map[Text, Text] de estado pasa de una petición a la siguiente
+    (contador 101, 102, 103 desde {"visitas": "100"}); con --sanitize, sin fugas al parar."""
+    import socket, signal as _sig
+    f = os.path.join(ROOT, "tests", "v10", "estado.tnax")
+    tmp = tempfile.mkdtemp(prefix="tenaxo-st-")
+    for extra in ([], ["--sanitize"]):
+        exe = os.path.join(tmp, "st" + "".join(extra).replace("-", ""))
+        r = run(["build", *extra, f, "-o", exe], timeout=300)
+        check(f"v10/serve_state/build{''.join(extra)}", r.returncode == 0, repr(r.stderr[-300:]))
+        if r.returncode:
+            continue
+        p = subprocess.Popen([exe, "--allow", "serve:18095", "--allow", "write"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             preexec_fn=lambda: _sig.signal(_sig.SIGINT, _sig.SIG_DFL))
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", 18095), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        got = []
+        try:
+            for i in range(1, 4):
+                s = socket.create_connection(("127.0.0.1", 18095), timeout=5)
+                s.sendall(b"GET /p%d HTTP/1.1\r\n\r\n" % i)
+                o = b""
+                while True:
+                    d = s.recv(4096)
+                    if not d:
+                        break
+                    o += d
+                s.close()
+                got.append(o.split(b"\r\n\r\n", 1)[-1])
+        finally:
+            p.send_signal(_sig.SIGINT)
+            try:
+                out, err = p.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out, err = p.communicate()
+        # la primera conexión es la de comprobar que escucha (sin petición): no cuenta
+        check(f"v10/serve_state/contador{''.join(extra)}", got == [b"visita 101 /p1", b"visita 102 /p2", b"visita 103 /p3"], repr(got))
+        check(f"v10/serve_state/para{''.join(extra)}", p.returncode == 0 and out == b"atendidas 3\n", repr((p.returncode, out, err[-300:])))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -7261,6 +7306,7 @@ SUITE = [
     ("v09_contratos", v09_contratos),
     ("v10_serve", v10_serve),
     ("v10_notas", v10_notas),
+    ("v10_serve_state", v10_serve_state),
 ]
 
 

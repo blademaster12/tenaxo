@@ -6,6 +6,7 @@ The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 
 New: web programs
 - `serve(ctx, port, handler)`: an HTTP/1.1 server in the native binary (`--allow serve:PORT` on 127.0.0.1, `serve:0.0.0.0:PORT` on all interfaces). The handler is `fn(Ctx, HttpRequest) -> HttpResponse` and can read and write files with the Ctx. One thread with `poll`, up to 256 connections, 10 s per connection, limits on headers (16 KiB, 64) and body (1 MiB); malformed or ambiguous requests (bare LF, folded headers, `Transfer-Encoding`, conflicting `Content-Length`, non-UTF-8, pipelining) are refused before the handler; invalid responses (CR/LF in headers, framing headers, bad status) become a 500. SIGINT/SIGTERM stop it cleanly with `Ok(requests served)`.
+- `serve_state(ctx, port, initial, handler)`: the same with a `Map[Text, Text]` state that the handler receives and returns (`HttpState { response, state }`), kept in memory between requests.
 - `std/http` (responses, redirects, headers, routing with `/users/:id`), `std/url` (`url_decode`, `url_encode`, `parse_query`) and `std/html` (`escape`, `tag`, `page`).
 - `ejemplos/notas/`: a complete web app (HTML form, JSON API, one page per note, file storage).
 
