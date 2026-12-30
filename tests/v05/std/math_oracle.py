@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 from decimal import Decimal, getcontext, ROUND_DOWN
+from fractions import Fraction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -208,6 +209,39 @@ def p_mod_floor(a, b):
     if b == 0:
         return "Err"
     return "Ok:%d" % (a % b)
+
+
+def p_div_ceil(a, b):
+    """Techo de a/b con aritmética entera exacta (como @divCeil de Zig); Err si b == 0 o no cabe."""
+    if b == 0:
+        return "Err"
+    q = -((-a) // b)
+    if q < INT_MIN or q > INT_MAX:
+        return "Err"
+    return "Ok:%d" % q
+
+
+def p_mod_ceil(a, b):
+    """a - b * div_ceil(a, b): mismo signo que b o cero. Err como div_ceil."""
+    if b == 0:
+        return "Err"
+    q = -((-a) // b)
+    if q < INT_MIN or q > INT_MAX:
+        return "Err"
+    r = a - b * q
+    if r < INT_MIN or r > INT_MAX:
+        return "Err"
+    return "Ok:%d" % r
+
+
+def p_div_round(a, b):
+    """a/b redondeado a la mitad hacia el par (round() de Python con Fraction exacta)."""
+    if b == 0:
+        return "Err"
+    q = round(Fraction(a, b))
+    if q < INT_MIN or q > INT_MAX:
+        return "Err"
+    return "Ok:%d" % q
 
 
 def p_dabs(d):
@@ -436,6 +470,18 @@ def cuerpo(caso, k):
         "        Ok(v) => { print(v) }",
         "        Err(e) => { print(\"Err\") }",
         "    }",
+        "    match math.div_ceil(%s, %s) {" % (lit_int(a), lit_int(b)),
+        "        Ok(v) => { print(v) }",
+        "        Err(e) => { print(\"Err\") }",
+        "    }",
+        "    match math.mod_ceil(%s, %s) {" % (lit_int(a), lit_int(b)),
+        "        Ok(v) => { print(v) }",
+        "        Err(e) => { print(\"Err\") }",
+        "    }",
+        "    match math.div_round(%s, %s) {" % (lit_int(a), lit_int(b)),
+        "        Ok(v) => { print(v) }",
+        "        Err(e) => { print(\"Err\") }",
+        "    }",
         "    print(math.dabs(%s))" % lit_dec(d),
         "    print(math.dmin(%s, %s))" % (lit_dec(d), lit_dec(f)),
         "    print(math.dmax(%s, %s))" % (lit_dec(d), lit_dec(f)),
@@ -503,6 +549,9 @@ def esperado(caso):
         str(p_is_prime(a)),
         unwrap(p_div_floor(a, b)),
         unwrap(p_mod_floor(a, b)),
+        unwrap(p_div_ceil(a, b)),
+        unwrap(p_mod_ceil(a, b)),
+        unwrap(p_div_round(a, b)),
         str(p_dabs(d)),
         str(p_dmin(d, f)),
         str(p_dmax(d, f)),
@@ -534,6 +583,17 @@ def main():
                   "d": Decimal("1000000"), "f": Decimal("2.5"),
                   "g": Decimal("2000000000.000000000001"), "xs": [INT_MAX, 1],
                   "ys": [Decimal("1.5"), Decimal("2.5"), Decimal("3.5")]})
+    # bordes de div_ceil/mod_ceil/div_round: el mínimo de 64 bits entre -1 (desborda), empates
+    # .5 con los cuatro signos, b = 1 / b = -1 y los extremos del cociente
+    # (INT_MIN, -1), (INT_MAX, INT_MIN) y cualquier fila con a = INT_MIN panican en el runtime de
+    # Tenaxo (abs_int del mínimo desborda; también la división y la resta), igual que div_floor;
+    # no se incluyen en el oráculo
+    for a, b in [(INT_MAX, 2), (INT_MAX, -2),
+                 (1, 2), (-1, 2), (1, -2), (-1, -2), (3, 2), (-3, 2), (3, -2), (-3, -2),
+                 (5, 2), (-5, 2), (5, -2), (-5, -2), (7, 1), (7, -1), (-7, 1), (-7, -1),
+                 (0, 1), (0, -1), (5, 0), (INT_MAX, 0)]:
+        casos.append({"a": a, "b": b, "c": 0, "e": 0, "d": Decimal(0), "f": Decimal(0),
+                      "g": Decimal(0), "xs": [], "ys": []})
 
     os.makedirs(TMPROOT, exist_ok=True)
     tmpdir = tempfile.mkdtemp(prefix="math-oracle-", dir=TMPROOT)
@@ -568,14 +628,14 @@ def main():
             salida = proc.stdout.split("\n")
             if salida and salida[-1] == "":
                 salida.pop()
-            # cada caso ocupa 23 líneas de salida
-            if len(salida) != 23 * len(trozo):
+            # cada caso ocupa 26 líneas de salida
+            if len(salida) != 26 * len(trozo):
                 print("math oracle: %d líneas de salida para %d casos" % (len(salida), len(trozo)),
                       file=sys.stderr)
                 print(proc.stdout, file=sys.stderr)
                 return 1
             for j, c in enumerate(trozo):
-                got = salida[23 * j:23 * j + 23]
+                got = salida[26 * j:26 * j + 26]
                 lineas_tenaxo.append("\t".join(got))
                 lineas_python.append(esperado(c))
 
@@ -587,7 +647,8 @@ def main():
                     print("  diferencia %d (caso %r)" % (i, casos[i]), file=sys.stderr)
                     for campo, gt, et in zip(
                             ["abs", "min", "max", "sign", "clamp", "gcd", "lcm", "pow", "isqrt",
-                             "is_prime", "div_floor", "mod_floor", "dabs", "dmin", "dmax",
+                             "is_prime", "div_floor", "mod_floor", "div_ceil", "mod_ceil",
+                             "div_round", "dabs", "dmin", "dmax",
                              "floor_dec", "ceil_dec", "dpow", "sqrt_dec", "sum_int", "sum_dec",
                              "mean_dec", "median_dec"],
                             g.split("\t"), e.split("\t")):
