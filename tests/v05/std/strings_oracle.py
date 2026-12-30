@@ -155,6 +155,37 @@ def py_levenshtein(a, b):
     return prev[lb]
 
 
+def py_split_once(s, sep):
+    """Como split_once/rsplit_once de Rust: None con sep "" o si no aparece."""
+    if sep == "":
+        return None
+    if sep not in s:
+        return None
+    return s.split(sep, 1)
+
+
+def py_rsplit_once(s, sep):
+    if sep == "":
+        return None
+    if sep not in s:
+        return None
+    return s.rsplit(sep, 1)
+
+
+def py_replace_first(s, old, new):
+    """str.replace(old, new, 1), pero con old == "" deja s sin cambios (como Rust)."""
+    if old == "":
+        return s
+    return s.replace(old, new, 1)
+
+
+def fmt_part(x, k):
+    """Una parte de split_once: "None" o "A|B" (esc), con k piezas si Some."""
+    if x is None:
+        return "None"
+    return "|".join(esc(v) for v in x)
+
+
 def esperado(caso):
     """La línea que Python calcula para un caso."""
     t, sub, pre, suf, w, fill, b = caso
@@ -177,6 +208,9 @@ def esperado(caso):
         esc_list(py_lines(t)),                            # lines
         esc_list(py_words(t)),                            # words
         esc(common_prefix(t, b)),                         # common_prefix
+        fmt_part(py_split_once(t, sub), 2),               # split_once
+        fmt_part(py_rsplit_once(t, sub), 2),              # rsplit_once
+        esc(py_replace_first(t, sub, pre)),               # replace_first
     ]
     return "\t".join(partes)
 
@@ -306,6 +340,15 @@ def cuerpo(caso, k):
         "    print(esc_list(strings.lines(%s)))" % lit(t),
         "    print(esc_list(strings.words(%s)))" % lit(t),
         "    print(esc(strings.common_prefix(%s, %s)))" % (lit(t), lit(b)),
+        "    match strings.split_once(%s, %s) {" % (lit(t), lit(sub)),
+        "        Some(p) => { print(esc(p[0]) + \"|\" + esc(p[1])) }",
+        "        None => { print(\"None\") }",
+        "    }",
+        "    match strings.rsplit_once(%s, %s) {" % (lit(t), lit(sub)),
+        "        Some(p) => { print(esc(p[0]) + \"|\" + esc(p[1])) }",
+        "        None => { print(\"None\") }",
+        "    }",
+        "    print(esc(strings.replace_first(%s, %s, %s)))" % (lit(t), lit(sub), lit(pre)),
     ]
 
 
@@ -371,13 +414,13 @@ def main():
             salida = proc.stdout.split("\n")
             if salida and salida[-1] == "":
                 salida.pop()
-            # cada caso ocupa 18 líneas de salida
-            if len(salida) != 18 * len(trozo):
+            # cada caso ocupa 21 líneas de salida
+            if len(salida) != 21 * len(trozo):
                 print("strings oracle: %d líneas de salida para %d casos" % (len(salida), len(trozo)), file=sys.stderr)
                 print(proc.stdout, file=sys.stderr)
                 return 1
             for j, c in enumerate(trozo):
-                got = salida[18 * j:18 * j + 18]
+                got = salida[21 * j:21 * j + 21]
                 lineas_tenaxo.append("\t".join(got))
                 lineas_python.append(esperado(c))
 

@@ -454,3 +454,262 @@ test fn common_prefix_sin_prefijo() {
 test fn common_prefix_es_el_mas_corto() {
     assert_eq(strings.common_prefix("ab", "abcd"), "ab")
 }
+
+// ---- split_once / rsplit_once
+
+test fn split_once_normal() {
+    match strings.split_once("clave=valor=otro", "=") {
+        Some(p) => {
+            assert_eq(len(p), 2)
+            assert_eq(p[0], "clave")
+            assert_eq(p[1], "valor=otro")
+        }
+        None => { assert(false) }
+    }
+}
+
+test fn split_once_al_principio() {
+    match strings.split_once("=a=b", "=") {
+        Some(p) => {
+            assert_eq(p[0], "")
+            assert_eq(p[1], "a=b")
+        }
+        None => { assert(false) }
+    }
+}
+
+test fn split_once_al_final() {
+    match strings.split_once("a=b=", "=") {
+        Some(p) => {
+            assert_eq(p[0], "a")
+            assert_eq(p[1], "b=")
+        }
+        None => { assert(false) }
+    }
+}
+
+test fn split_once_repetido() {
+    // "aaa" con "aa": la primera aparición da ["", "a"].
+    match strings.split_once("aaa", "aa") {
+        Some(p) => {
+            assert_eq(p[0], "")
+            assert_eq(p[1], "a")
+        }
+        None => { assert(false) }
+    }
+    match strings.split_once("aaaa", "aa") {
+        Some(p) => {
+            assert_eq(p[0], "")
+            assert_eq(p[1], "aa")
+        }
+        None => { assert(false) }
+    }
+    match strings.split_once("xaaa", "aa") {
+        Some(p) => {
+            assert_eq(p[0], "x")
+            assert_eq(p[1], "a")
+        }
+        None => { assert(false) }
+    }
+}
+
+test fn split_once_multibyte() {
+    // "ñ" ocupa 2 bytes y "€" 3: el corte cae en el límite correcto.
+    match strings.split_once("mañanañsol", "ñ") {
+        Some(p) => {
+            assert_eq(p[0], "ma")
+            assert_eq(p[1], "anañsol")
+        }
+        None => { assert(false) }
+    }
+    match strings.split_once("a€b€c", "€") {
+        Some(p) => {
+            assert_eq(p[0], "a")
+            assert_eq(p[1], "b€c")
+        }
+        None => { assert(false) }
+    }
+    match strings.split_once("ñ€𝄞", "€") {
+        Some(p) => {
+            assert_eq(p[0], "ñ")
+            assert_eq(p[1], "𝄞")
+        }
+        None => { assert(false) }
+    }
+}
+
+test fn split_once_sin_sep() {
+    match strings.split_once("abc", "z") {
+        Some(p) => { assert(false) }
+        None => { assert(true) }
+    }
+    // sep más largo que s
+    match strings.split_once("ab", "abcdef") {
+        Some(p) => { assert(false) }
+        None => { assert(true) }
+    }
+    // sep vacío: None
+    match strings.split_once("abc", "") {
+        Some(p) => { assert(false) }
+        None => { assert(true) }
+    }
+}
+
+test fn split_once_s_vacio() {
+    match strings.split_once("", "a") {
+        Some(p) => { assert(false) }
+        None => { assert(true) }
+    }
+    match strings.split_once("", "") {
+        Some(p) => { assert(false) }
+        None => { assert(true) }
+    }
+}
+
+test fn rsplit_once_normal() {
+    match strings.rsplit_once("clave=valor=otro", "=") {
+        Some(p) => {
+            assert_eq(len(p), 2)
+            assert_eq(p[0], "clave=valor")
+            assert_eq(p[1], "otro")
+        }
+        None => { assert(false) }
+    }
+}
+
+test fn rsplit_once_al_principio() {
+    match strings.rsplit_once("=a=b", "=") {
+        Some(p) => {
+            assert_eq(p[0], "=a")
+            assert_eq(p[1], "b")
+        }
+        None => { assert(false) }
+    }
+}
+
+test fn rsplit_once_al_final() {
+    match strings.rsplit_once("a=b=", "=") {
+        Some(p) => {
+            assert_eq(p[0], "a=b")
+            assert_eq(p[1], "")
+        }
+        None => { assert(false) }
+    }
+}
+
+test fn rsplit_once_repetido() {
+    // "aaa" con "aa": la última aparición da ["a", ""].
+    match strings.rsplit_once("aaa", "aa") {
+        Some(p) => {
+            assert_eq(p[0], "a")
+            assert_eq(p[1], "")
+        }
+        None => { assert(false) }
+    }
+    match strings.rsplit_once("aaaa", "aa") {
+        Some(p) => {
+            assert_eq(p[0], "aa")
+            assert_eq(p[1], "")
+        }
+        None => { assert(false) }
+    }
+    match strings.rsplit_once("aaax", "aa") {
+        Some(p) => {
+            assert_eq(p[0], "a")
+            assert_eq(p[1], "x")
+        }
+        None => { assert(false) }
+    }
+}
+
+test fn rsplit_once_multibyte() {
+    match strings.rsplit_once("mañanañsolñfin", "ñ") {
+        Some(p) => {
+            assert_eq(p[0], "mañanañsol")
+            assert_eq(p[1], "fin")
+        }
+        None => { assert(false) }
+    }
+    match strings.rsplit_once("a€b€c", "€") {
+        Some(p) => {
+            assert_eq(p[0], "a€b")
+            assert_eq(p[1], "c")
+        }
+        None => { assert(false) }
+    }
+    match strings.rsplit_once("ñ€𝄞", "ñ") {
+        Some(p) => {
+            assert_eq(p[0], "")
+            assert_eq(p[1], "€𝄞")
+        }
+        None => { assert(false) }
+    }
+}
+
+test fn rsplit_once_sin_sep() {
+    match strings.rsplit_once("abc", "z") {
+        Some(p) => { assert(false) }
+        None => { assert(true) }
+    }
+    match strings.rsplit_once("ab", "abcdef") {
+        Some(p) => { assert(false) }
+        None => { assert(true) }
+    }
+    match strings.rsplit_once("abc", "") {
+        Some(p) => { assert(false) }
+        None => { assert(true) }
+    }
+}
+
+test fn rsplit_once_s_vacio() {
+    match strings.rsplit_once("", "a") {
+        Some(p) => { assert(false) }
+        None => { assert(true) }
+    }
+    match strings.rsplit_once("", "") {
+        Some(p) => { assert(false) }
+        None => { assert(true) }
+    }
+}
+
+// ---- replace_first
+
+test fn replace_first_normal() {
+    assert_eq(strings.replace_first("banana", "a", "o"), "bonana")
+    assert_eq(strings.replace_first("aaa", "aa", "b"), "ba")
+    assert_eq(strings.replace_first("xaaa", "aa", "b"), "xba")
+}
+
+test fn replace_first_es_la_primera() {
+    assert_eq(strings.replace_first("a=b=c", "=", ":"), "a:b=c")
+    assert_eq(strings.replace_first("=a=", "=", "x"), "xa=")
+    assert_eq(strings.replace_first("a=", "=", "x"), "ax")
+}
+
+test fn replace_first_multibyte() {
+    assert_eq(strings.replace_first("mañanañsol", "ñ", "-"), "ma-anañsol")
+    assert_eq(strings.replace_first("a€b€c", "€", "X"), "aXb€c")
+    assert_eq(strings.replace_first("ñ€𝄞", "€", "ñ"), "ññ𝄞")
+    assert_eq(strings.replace_first("ñ€𝄞", "𝄞", ""), "ñ€")
+}
+
+test fn replace_first_sin_aparicion() {
+    assert_eq(strings.replace_first("abc", "z", "x"), "abc")
+    assert_eq(strings.replace_first("ab", "abcdef", "x"), "ab")
+    assert_eq(strings.replace_first("", "a", "x"), "")
+}
+
+test fn replace_first_old_vacio() {
+    // old == "": devuelve s sin cambios (Python insertaría new al principio).
+    assert_eq(strings.replace_first("abc", "", "x"), "abc")
+    assert_eq(strings.replace_first("", "", "x"), "")
+}
+
+test fn replace_first_new_vacio() {
+    assert_eq(strings.replace_first("banana", "an", ""), "bana")
+}
+
+test fn replace_first_new_con_sep() {
+    assert_eq(strings.replace_first("a-b", "-", "--"), "a--b")
+    assert_eq(strings.replace_first("abc", "b", "b"), "abc")
+}
