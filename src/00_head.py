@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I -S
-"""Tenaxo v0.7.0 (H1-H8, v0.4, v0.5, v0.6, v0.7) - compilador de Tenaxo a C (binario nativo endurecido).
+"""Tenaxo v0.8.0 (H1-H8, v0.4, v0.5, v0.6, v0.7, v0.8) - compilador de Tenaxo a C (binario nativo endurecido).
 
 Uso:
   tenaxo.py run   archivo.tnax [--allow CAP]... [-- ARG...]   compila y ejecuta (CAP: read, write, stderr, args, clock,
@@ -9,6 +9,7 @@ Uso:
   tenaxo.py c     archivo.tnax           muestra el C generado
   tenaxo.py fmt   archivo.tnax [--check] [--write]   formatea (stdout; --check: código 1 si cambiaría; --write: atómico)
   tenaxo.py test  archivo.tnax [--allow CAP]... [--filter=TEXTO] [--jobs=N]   ejecuta los `test fn` (un proceso por test; N a la vez)
+  tenaxo.py doc   archivo.tnax [--json]  referencia en Markdown de lo `pub` del módulo (firmas y comentarios)
   tenaxo.py new   NOMBRE   crea la carpeta NOMBRE con un proyecto mínimo (main.tnax, lib.tnax, tests.tnax, README.md, .gitignore)
   tenaxo.py check|test DIR/lib/m.tnax --root DIR   el archivo es un módulo del proyecto DIR: sus `import` se buscan desde DIR
 Opciones: --sanitize (ASan+UBSan, para pruebas), --mem-limit=MB (16..1024, por defecto 1024; solo run, build y test),
@@ -63,7 +64,7 @@ if __name__ == "__main__":      # antes de la primera importación que no es int
 # ----8<---- (v0.5) tools/bundle.py: lo que sigue va dentro de _TENAXO_SRC (ver _boot) ----8<----
 import json, os, re, subprocess, tempfile
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 DEC_SCALE = 10 ** 12
 DEC_DIGITS = 12
 INT_MAX = 2 ** 63 - 1

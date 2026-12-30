@@ -96,6 +96,7 @@
   "índice %lld fuera de la lista (tamaño %lld); set() no añade al final, usa push()": "index %lld out of the list (size %lld); set() does not append, use push()"
  },
  "m": {
+  "tenaxo: --allow y los argumentos no tienen efecto con `doc`": "tenaxo: --allow and the arguments have no effect with `doc`",
   "tenaxo: `new` no admite opciones (solo el nombre del proyecto)": "tenaxo: `new` takes no options (only the project name)",
   "          (salida truncada en ": "          (output truncated at ",
   "          (salida truncada en {0}: {1} bytes escritos; solo se conserva el principio y el final)": "          (output truncated at {0}: {1} bytes written; only the beginning and end are kept)",
@@ -576,7 +577,7 @@
   "la variante {0} tiene paréntesis vacíos": "variant {0} has empty parentheses",
   "las comparaciones no se encadenan": "comparisons cannot be chained",
   "las funciones de E/S necesitan declarar `use io` al principio": "I/O functions need to declare `use io` at the top",
-  "las rutas no salen de la carpeta del archivo principal": "paths do not leave the folder of the main file",
+  "las rutas no salen de la carpeta del archivo principal": "a path cannot go outside the main file's folder",
   "las rutas son relativas a la carpeta del archivo principal": "paths are relative to the folder of the main file",
   "las rutas son relativas al directorio capa (--allow read:DIR / write:DIR), sin '..' ni '/' inicial": "paths are relative to the sandbox directory (--allow read:DIR / write:DIR), with no '..' or leading '/'",
   "len() mide Text, List o Map, no ": "len() measures Text, List or Map, not ",
@@ -653,8 +654,7 @@
   "par_map() necesita una función pure (se ejecuta en varios hilos a la vez)": "par_map() needs a pure function (it runs on several threads at once)",
   "par_map() necesita una lambda o el nombre de una función (no una variable de tipo función)": "par_map() needs a lambda or the name of a function (not a variable of function type)",
   "par_map() trabaja con listas, no {0}": "par_map() works on lists, not {0}",
-  "par_map(): la función debe devolver Int, Dec o Bool, no {0}": "par_map(): the function must return Int, Dec or Bool, not {0}",
-  "par_map(): la función debe ser pure fn({0}) -> Int, Dec o Bool, no {1}": "par_map(): the function must be pure fn({0}) -> Int, Dec or Bool, not {1}",
+  "par_map(): la función debe ser pure fn({0}) -> T, no {1}": "par_map(): the function must be pure fn({0}) -> T, not {1}",
   "para declarar usa un solo '=': ": "to declare use a single '=': ",
   "para números usa: for i in 0..10": "for numbers use: for i in 0..10",
   "para otros tipos usa sort_by(lista, fn(a: T, b: T) -> Bool { ... })": "for other types use sort_by(list, fn(a: T, b: T) -> Bool { ... })",

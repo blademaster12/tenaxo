@@ -43,6 +43,14 @@
 // - `words` parte por rachas de espacios en blanco, como `str.split()` sin argumentos.
 // - `common_prefix` devuelve el prefijo común más largo, en bytes.
 // - `zfill(s, w)` rellena con ceros por la izquierda y conserva el signo inicial (+ o -).
+// - `split_once(s, sep)` parte s en la PRIMERA aparición de sep y devuelve `Some([antes, después])`,
+//   como `str.split_once` de Rust; con `sep == ""` o si sep no aparece devuelve `None` (Python,
+//   en cambio, lanza ValueError con "" y devuelve (s, "") si no está). `rsplit_once` hace lo mismo
+//   en la ÚLTIMA aparición, como `rsplit_once` de Rust / `str.rpartition` cuando sí está.
+//   Los cortes son en BYTES, en el límite de carácter que da la búsqueda, con los recortes `s[a..b]`.
+// - `replace_first(s, old, new)` sustituye SOLO la primera aparición de `old` por `new` (como
+//   `str.replace(old, new, 1)` de Python); si `old == ""` o no aparece, devuelve s sin cambios.
+//   (Python con old == "" inserta new al principio; aquí no, como Rust.)
 
 pure fn at(s: Text, i: Int) -> Int {
     match byte_at(s, i) {
@@ -204,7 +212,7 @@ pub pure fn title_ascii(s: Text) -> Text {
     while i < len(s) {
         let w = char_width(s, i)
         let c = at(s, i)
-        if (c >= 65 and c <= 90) or (c >= 97 and c <= 122) {
+        if c >= 65 and c <= 90 or c >= 97 and c <= 122 {
             if at_start {
                 parts = push(parts, one_up(s[i..i + w]))
             } else {
@@ -522,6 +530,58 @@ pub pure fn last_index_of(s: Text, sub: Text) -> Maybe[Int] {
     return Some(best)
 }
 
+// ---- split_once / rsplit_once / replace_first
+
+// split_once(s, sep): parte s en la PRIMERA aparición de sep.
+// Devuelve `Some([antes, después])`; `None` si sep es "" o no aparece.
+// Como `str.split_once` de Rust. El índice es en BYTES y siempre cae en un límite de carácter
+// (sep es UTF-8 válido), así que los recortes `s[0..i]` y `s[i + len(sep)..len(s)]` son válidos.
+pub pure fn split_once(s: Text, sep: Text) -> Maybe[List[Text]] {
+    if len(sep) == 0 {
+        return None
+    }
+    match index_of(s, sep) {
+        Some(i) => {
+            return Some([s[0..i], s[i + len(sep)..len(s)]])
+        }
+        None => {
+            return None
+        }
+    }
+}
+
+// rsplit_once(s, sep): parte s en la ÚLTIMA aparición de sep.
+// Devuelve `Some([antes, después])`; `None` si sep es "" o no aparece.
+pub pure fn rsplit_once(s: Text, sep: Text) -> Maybe[List[Text]] {
+    if len(sep) == 0 {
+        return None
+    }
+    match last_index_of(s, sep) {
+        Some(i) => {
+            return Some([s[0..i], s[i + len(sep)..len(s)]])
+        }
+        None => {
+            return None
+        }
+    }
+}
+
+// replace_first(s, old, new): sustituye solo la PRIMERA aparición de old por new.
+// Si old es "" o no aparece, devuelve s sin cambios.
+pub pure fn replace_first(s: Text, old: Text, new: Text) -> Text {
+    if len(old) == 0 {
+        return s
+    }
+    match index_of(s, old) {
+        Some(i) => {
+            return s[0..i] + new + s[i + len(old)..len(s)]
+        }
+        None => {
+            return s
+        }
+    }
+}
+
 // ---- reverse
 
 // reverse(s): s con los CARACTERES en orden inverso (puntos de código UTF-8; no invierte bytes).
@@ -571,7 +631,7 @@ pub pure fn is_alpha_ascii(s: Text) -> Bool {
     var i = 0
     while i < len(s) {
         let c = at(s, i)
-        if not ((c >= 65 and c <= 90) or (c >= 97 and c <= 122)) {
+        if not (c >= 65 and c <= 90 or c >= 97 and c <= 122) {
             return false
         }
         i = i + 1
@@ -610,12 +670,12 @@ pure fn is_ws_byte(c: Int) -> Bool {
 // una letra A-Z/a-z o el guion bajo. Los caracteres no ASCII NO cuentan como letra (limitación
 // documentada: difiere de Python con texto Unicode que además lleva guiones).
 pure fn is_letter_ascii(c: Int) -> Bool {
-    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+    return c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 95
 }
 
 // is_wordish_ascii(c): `\w` de Python pero solo en ASCII: letra o dígito.
 pure fn is_wordish_ascii(c: Int) -> Bool {
-    return is_letter_ascii(c) or (c >= 48 and c <= 57)
+    return is_letter_ascii(c) or c >= 48 and c <= 57
 }
 
 // is_punct_word(c): los caracteres de la clase `[\w!"'&.,?]` de textwrap.
@@ -790,7 +850,7 @@ pure fn munge(s: Text) -> Text {
         let w = char_width(s, i)
         if c == 9 {
             parts = push(parts, s[start..i])
-            let spaces = 8 - (col % 8)
+            let spaces = 8 - col % 8
             parts = push(parts, repeat_char(" ", spaces))
             col = col + spaces
             i = i + w
@@ -1019,4 +1079,3 @@ pub pure fn levenshtein(a: Text, b: Text) -> Int {
     }
     return prev[nt]
 }
-
