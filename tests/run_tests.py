@@ -7021,6 +7021,83 @@ def v09_contratos():
     check("v09/contratos/sin-cambios", r.returncode == 0 and b"contrato" not in r.stdout and b"contract" not in r.stdout)
 
 
+def v10_serve():
+    """v0.10: serve(ctx, puerto, manejador): responde, valida peticiones malformadas con su código (400/413/431/501/505), una
+    conexión lenta no bloquea a las demás, SIGINT para el servidor (Ok con las peticiones atendidas), sin --allow serve es K090,
+    con --sanitize no hay fugas, y --wasm lo rechaza."""
+    import socket, signal as _sig
+    f = os.path.join(ROOT, "tests", "v10", "servidor.tnax")
+    tmp = tempfile.mkdtemp(prefix="tenaxo-srv-")
+    for extra in ([], ["--sanitize"]):
+        exe = os.path.join(tmp, "srv" + "".join(extra).replace("-", ""))
+        r = run(["build", *extra, f, "-o", exe], timeout=300)
+        check(f"v10/serve/build{''.join(extra)}", r.returncode == 0, repr(r.stderr[-300:]))
+        if r.returncode:
+            continue
+        p = subprocess.Popen([exe, "--allow", "serve:18093", "--allow", "write"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             preexec_fn=lambda: _sig.signal(_sig.SIGINT, _sig.SIG_DFL))
+        up = False
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", 18093), timeout=0.2).close()
+                up = True
+                break
+            except OSError:
+                time.sleep(0.05)
+
+        def raw(b):
+            s = socket.create_connection(("127.0.0.1", 18093), timeout=5)
+            s.sendall(b)
+            out = b""
+            try:
+                while True:
+                    d = s.recv(65536)
+                    if not d:
+                        break
+                    out += d
+            except OSError:
+                pass
+            s.close()
+            return out
+        try:
+            check(f"v10/serve/arranca{''.join(extra)}", up)
+            o = raw(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            check(f"v10/serve/html{''.join(extra)}", o.startswith(b"HTTP/1.1 200 OK\r\n") and o.endswith(b"\r\n\r\n<h1>Hola desde Tenaxo</h1>")
+                  and b"Content-Length: 26\r\n" in o, repr(o[:300]))
+            o = raw(b"POST /eco?a=1 HTTP/1.1\r\nUser-Agent: t\r\nuser-agent: u\r\nContent-Length: 3\r\n\r\nx=y")
+            check(f"v10/serve/eco{''.join(extra)}", o.endswith(b"POST a=1 x=y t, u") and b"x-tenaxo: si\r\n" in o, repr(o[-200:]))
+            o = raw(b"HEAD / HTTP/1.1\r\n\r\n")
+            check(f"v10/serve/head{''.join(extra)}", o.startswith(b"HTTP/1.1 200") and o.endswith(b"\r\n\r\n") and b"Content-Length: 26" in o, repr(o))
+            for name, req, code in (("lf", b"GET / HTTP/1.1\n\n", b"400"), ("te", b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", b"501"),
+                                    ("big", b"POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n", b"413"),
+                                    ("hdr", b"GET / HTTP/1.1\r\nX: " + b"a" * 20000 + b"\r\n\r\n", b"431"), ("v2", b"GET / HTTP/2.0\r\n\r\n", b"505"),
+                                    ("utf8", b"POST / HTTP/1.1\r\nContent-Length: 1\r\n\r\n\xff", b"400"), ("pipe", b"GET / HTTP/1.1\r\n\r\nGET / HTTP/1.1\r\n\r\n", b"400")):
+                o = raw(req)
+                check(f"v10/serve/{name}{''.join(extra)}", o.startswith(b"HTTP/1.1 " + code), repr(o[:80]))
+            slow = [socket.create_connection(("127.0.0.1", 18093)) for _ in range(20)]
+            for s_ in slow:
+                s_.sendall(b"GET / HTTP/1.1\r\n")
+            t0 = time.monotonic()
+            o = raw(b"GET / HTTP/1.1\r\n\r\n")
+            check(f"v10/serve/lentas{''.join(extra)}", o.startswith(b"HTTP/1.1 200") and time.monotonic() - t0 < 2, f"{time.monotonic() - t0:.2f}s")
+            for s_ in slow:
+                s_.close()
+        finally:
+            p.send_signal(_sig.SIGINT)
+            try:
+                out, err = p.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out, err = p.communicate()
+        check(f"v10/serve/para{''.join(extra)}", p.returncode == 0 and out.startswith(b"atendidas: "), repr((p.returncode, out, err[-400:])))
+    r = subprocess.run([os.path.join(tmp, "srv"), "--allow", "write"], capture_output=True, timeout=30)
+    check("v10/serve/sin-capacidad", r.returncode == 1 and b"K090" in r.stdout, repr((r.returncode, r.stdout)))
+    r = subprocess.run([os.path.join(tmp, "srv"), "--allow", "serve:18094", "--allow", "write"], capture_output=True, timeout=30)
+    check("v10/serve/otro-puerto", r.returncode == 1 and b"K090" in r.stdout, repr((r.returncode, r.stdout)))
+    r = run(["build", "--wasm", f, "-o", os.path.join(tmp, "x.wasm")])
+    check("v10/serve/wasm", r.returncode == 2 and b"serve" in r.stderr, repr(r.stderr[-200:]))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -7123,6 +7200,7 @@ SUITE = [
     ("v08_par_map_ret", v08_par_map_ret),
     ("v08_doc", v08_doc),
     ("v09_contratos", v09_contratos),
+    ("v10_serve", v10_serve),
 ]
 
 

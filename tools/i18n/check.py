@@ -13,7 +13,7 @@ import ast, glob, json, os, re, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SP = re.compile(r"[áéíóúñ¿¡]|\b(de|la|el|en|que|no|se|una|un|los|las|con|por|para|es|del|usa|esperaba|tipo|función|variable|línea|texto|lista)\b")
 C_SOURCES = ("src/40_c_runtime.py", "src/50_textlib.py")
-C_OK = set()        # literales C de dos o más palabras que no son mensajes en español (ninguno por ahora)
+C_OK = set(['No Content', 'Moved Permanently', 'See Other', 'Not Modified', 'Temporary Redirect', 'Permanent Redirect', 'Bad Request', 'Not Found', 'Method Not Allowed', 'Request Timeout', 'Length Required', 'Content Too Large', 'Unsupported Media Type', 'Unprocessable Content', 'Too Many Requests', 'Request Header Fields Too Large', 'Internal Server Error', 'Not Implemented', 'Service Unavailable', 'HTTP Version Not Supported', '500 internal server error: invalid response\\n', '413 content too large\\n', '408 request timeout\\n'])    # (v0.10) frases del protocolo HTTP (van en la respuesta, en inglés en los dos idiomas)
 
 
 def tmpl(node):
