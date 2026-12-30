@@ -10,7 +10,7 @@
 **English** · [Español](README.es.md)
 
 > [!WARNING]
-> **Experimental (v0.8.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
+> **Experimental (v0.9.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
 
 ```tenaxo
 pure fn apr(rate8h: Dec) -> Dec {
@@ -133,6 +133,18 @@ New in 0.8:
 - `par_map` returns any type: texts, lists, structs, `Maybe`… (`par_map(xs, pure fn(x: Int) -> Text { ... })`).
 - `std/strings`: `split_once`, `rsplit_once`, `replace_first`. `std/math`: `div_ceil`, `mod_ceil`, `div_round`.
 
+New in 0.9: checked contracts.
+
+```tenaxo
+pure fn isqrt(n: Int) -> Int {
+    requires(n >= 0)
+    ensures(result * result <= n)
+    ...
+}
+```
+
+A broken contract stops the program (exit 70) with `contract broken in 'isqrt': requires(n >= 0)`; `tenaxo doc` lists the contracts with the signature.
+
 Rebuilding an unchanged program reuses the binary from `~/.cache/tenaxo` (`TENAXO_NO_CACHE=1` turns it off).
 Editor: VS Code extension in [`editors/textmate`](editors/textmate) (colours, live errors, formatting, outline).
 
@@ -210,7 +222,6 @@ python3 tests/run_tests.py --shard 2/6    # one sixth of it (CI runs the six sha
 Ideas, not promises. Open an issue if you want to take one:
 
 - Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
-- Checked `requires` / `ensures` contracts
 - Version ranges in `tnpkg`
 
 ## Contributing

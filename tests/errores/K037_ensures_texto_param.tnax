@@ -1,0 +1,9 @@
+// K037: ensures() usa un parámetro que no es Int, Dec ni Bool.
+fn f(s: Text) -> Int {
+    ensures(len(s) > result)
+    return 0
+}
+
+fn main() {
+    print(f("a"))
+}

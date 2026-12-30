@@ -1859,6 +1859,8 @@ class Gen:
 
         if e.get("assert_"):
             return self.assert_(e, L)
+        if e.get("contract_"):
+            return self.contract(e, L)
         tail = self.tail_node == id(e)
         self.tail_node = None
         v = self.find(n)
@@ -2021,9 +2023,83 @@ class Gen:
             c, t = (self.read_ex if n == "get" else self.ex)(args[0])
             return self.list_builtin(n, c, t, args, tok, L, arity)
         f = self.fns.get(n)
+        if not f and n in ("requires", "ensures"):
+            self.err("K037", f"{n}() solo va al principio del cuerpo de una fn con nombre (antes de cualquier otra instrucción; no en lambdas ni en tests)", tok,
+                     "pon los requires(...) y ensures(...) en las primeras líneas de la función")
         if not f:
             self.err("K043", f"la función '{n}' no existe", tok, dym_hint(n, self.near_fns(tok) + self.near_vars(tok)))
         return self.call_fn(f, n, args, tok, L, tail)
+
+    def contract_msg(self, e):
+        txt = e.get("src")
+        if txt is None:
+            txt = show(", ".join(fmt_expr_text(a) for a in e["args"]))
+        txt = vis(txt)
+        desc = f"{e['contract_']}({txt[:100]}{'…' if len(txt) > 100 else ''})"
+        fname = self.fn["name"].split("__")[0] if self.fn else "?"
+        return (f"contrato roto en '{fname}': {desc}" if lang() == "es" else f"contract broken in '{fname}': {desc}")
+
+    def contract(self, e, L):
+        """(v0.9) requires(cond): se comprueba al entrar en la función; si es falso, error de ejecución (código 70) con el texto
+        del contrato. ensures(cond) no genera nada aquí: lo comprueba cada `return` (Gen.ensure_return)."""
+        n, args, tok = e["contract_"], e["args"], e["tok"]
+        if len(args) != 1:
+            self.err("K037", f"{n}() recibe 1 valor (una condición Bool) y recibió {len(args)}", tok)
+        if n == "ensures":
+            return "", None
+        c, t = self.ex(args[0])
+        if t != "Bool":
+            self.err("K037", f"requires() necesita una condición Bool y recibió {tstr(t)}", tok, "por ejemplo: requires(x > 0)")
+        self.emit(f"if (!({c})) k_panic({L}, {c_lit(self.contract_msg(e))});")
+        return "", None
+
+    def ensures_check(self, f, params, ret):
+        """(v0.9) los ensures(cond) del principio del cuerpo de f: la condición solo puede usar `result` (el valor devuelto) y
+        parámetros Int, Dec o Bool (no hay nada que liberar ni mover: la condición se evalúa en cada return)."""
+        ens = []
+        for s in f["body"]:
+            if not (s["k"] == "exprstmt" and s["expr"].get("contract_")):
+                break
+            if s["expr"]["contract_"] == "ensures":
+                ens.append(s["expr"])
+        if not ens:
+            return []
+        tok = ens[0]["tok"]
+        if ret not in ("Int", "Dec", "Bool"):
+            self.err("K037", f"ensures() solo vale en funciones que devuelven Int, Dec o Bool, y '{f['name'].split('__')[0]}' devuelve "
+                     + ("nada" if ret is None else tstr(ret)), tok, "comprueba el resultado con requires() en quien lo usa, o con un test")
+        scal = {n for n, t, _ in params if t in ("Int", "Dec", "Bool")}
+        if any(n == "result" for n, _, _ in params):
+            self.err("K037", "con ensures(), ningún parámetro puede llamarse 'result' (es el valor devuelto)", tok)
+        for e in ens:
+            stack = list(e["args"])
+            while stack:
+                x = stack.pop()
+                if isinstance(x, dict):
+                    if x.get("k") == "var" and x["name"] != "result" and x["name"] not in scal and x["name"] not in self.fns:
+                        self.err("K037", f"ensures() solo puede usar 'result' y parámetros Int, Dec o Bool, no '{x['name']}'", x["tok"],
+                                 "los demás valores pueden haberse movido o liberado antes del return")
+                    if x.get("k") == "lambda":
+                        self.err("K037", "ensures() no admite lambdas", x["tok"])
+                    stack.extend(v for k_, v in x.items() if k_ != "tok" and isinstance(v, (dict, list, tuple)))
+                elif isinstance(x, (list, tuple)):
+                    stack.extend(y for y in x if isinstance(y, (dict, list, tuple)))
+        return ens
+
+    def ensure_return(self, rv, want, L):
+        """(v0.9) return con ensures: el valor (Int, Dec o Bool: nada que liberar) se guarda, se comprueba cada condición con
+        `result` = ese valor, y se devuelve."""
+        self.emit(f"{{ {self.ctype(want)} k_res = {rv};")
+        self.scopes.append({"result": {"type": want, "mut": False, "c": "k_res"}})
+        for e in self.fn["ensures"]:
+            mark = self.stmt_open()
+            c, t = self.ex(e["args"][0])
+            if t != "Bool":
+                self.err("K037", f"ensures() necesita una condición Bool y recibió {tstr(t)}", e["tok"], "por ejemplo: ensures(result >= 0)")
+            self.emit(f"if (!({c})) k_panic({L}, {c_lit(self.contract_msg(e))});")
+            self.stmt_close(mark)
+        self.scopes.pop()
+        self.emit("return k_res; }")
 
     def assert_(self, e, L):
         """assert(cond) / assert_eq(a, b) dentro de un `test fn` (H8): si falla, el proceso del test termina con el código 72 tras
@@ -2711,7 +2787,8 @@ static {rm} {name}({lm} xs, {fm} f) {{
                 self.emit("return;")
             else:
                 self.set_stmt_expr(s["expr"])
-                self.tail_node = id(s["expr"]) if (want is not None and s["expr"]["k"] == "call") else None
+                ens = self.fn.get("ensures")
+                self.tail_node = id(s["expr"]) if (want is not None and s["expr"]["k"] == "call" and not ens) else None
                 c, t = self.ex(s["expr"], want)
                 self.tail_node = None
                 if want is None:
@@ -2723,6 +2800,8 @@ static {rm} {name}({lm} xs, {fm} f) {{
                 if c == TAIL:
                     if self.ctype(t) != self.ctype(want):
                         raise TenaxoError("K901", "llamada de cola con tipos C distintos", tok.line, tok.col)
+                elif ens:
+                    self.ensure_return(rv, want, tok.line)
                 elif z:   # cesión: se devuelve la referencia de la variable/temporal y se anula antes del cleanup
                     self.emit(f"{{ {self.ctype(want)} k_r = {c}; {z} return k_r; }}")
                 else:
@@ -3262,6 +3341,7 @@ static {rm} {name}({lm} xs, {fm} f) {{
         self.trail, self.outer_log = [], []
         self.res_lets = [(self.scopes[0][n], n, ptok, True) for n, t, ptok in params
                          if self.io and isinstance(t, tuple) and t[0] == "Result"]   # (r2) parámetro Result sin leer
+        self.fn["ensures"] = self.ensures_check(f, params, ret)
         self.block(f["body"])
         self.check_res_lets()
         if ret is not None:

@@ -1,0 +1,10 @@
+// K037: requires() después de otra instrucción.
+fn f(x: Int) -> Int {
+    let y = x + 1
+    requires(y > 0)
+    return y
+}
+
+fn main() {
+    print(f(1))
+}

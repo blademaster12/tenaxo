@@ -1,0 +1,9 @@
+// K037: ensures() solo vale en funciones que devuelven Int, Dec o Bool.
+fn f(x: Int) -> Text {
+    ensures(true)
+    return "a"
+}
+
+fn main() {
+    print(f(1))
+}
