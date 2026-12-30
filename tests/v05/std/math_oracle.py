@@ -222,12 +222,10 @@ def p_div_ceil(a, b):
 
 
 def p_mod_ceil(a, b):
-    """a - b * div_ceil(a, b): mismo signo que b o cero. Err como div_ceil."""
+    """a - b * div_ceil(a, b): signo opuesto al de b o cero. Err solo si b == 0 (el resto siempre cabe)."""
     if b == 0:
         return "Err"
     q = -((-a) // b)
-    if q < INT_MIN or q > INT_MAX:
-        return "Err"
     r = a - b * q
     if r < INT_MIN or r > INT_MAX:
         return "Err"

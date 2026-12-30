@@ -33,16 +33,16 @@
 // - Igual que en `Int`, `dabs` del Dec más negativo posible también desborda (su valor absoluto es
 //   2^127/10^12, una unidad por encima del Dec máximo representable). Ninguna otra función toca ese
 //   valor límite.
-// - `div_floor`/`mod_floor` usan el suelo matemático (división entera con resto no negativo, como el
-//   operador `//` y `%` de Python), no la división truncante de Tenaxo. `Err` si b == 0.
-// - `div_ceil`/`mod_ceil` usan el techo matemático (como @divCeil de Zig / ceil_div en C): `div_ceil`
-//   es el cociente redondeado hacia +infinito y `mod_ceil(a, b)` es `a - b * div_ceil(a, b)`, con el
-//   signo de b o cero. Devuelven `Err("math: división por cero")` si b == 0 y `Err` si el resultado no
-//   cabe en un Int (p. ej. `div_ceil(-9223372036854775808, -1)` desborda en Tenaxo, aunque el techo
-//   matemático de ese cociente sí cabría; igual que `div_floor`).
-// - `div_round` redondea `a/b` a la mitad hacia el par (half to even, como `round()` de Python y
-//   `@divRound`/`@round` sobre enteros): `div_round(5, 2) == 2`, `div_round(7, 2) == 4`,
-//   `div_round(-5, 2) == -2`, `div_round(1, 2) == 0`. Mismos `Err` que `div_floor`.
+// - `div_floor`/`mod_floor` usan el suelo matemático (como `//` y `%` de Python: el resto tiene el
+//   signo de b o es cero), no la división truncante de Tenaxo.
+// - `div_ceil`/`mod_ceil` usan el techo matemático (como @divCeil de Zig): `div_ceil` es el cociente
+//   redondeado hacia +infinito y `mod_ceil(a, b)` es `a - b * div_ceil(a, b)` (signo opuesto al de b, o
+//   cero).
+// - `div_round` redondea `a/b` a la mitad hacia el par (como `round()` de Python sobre una fracción):
+//   `div_round(5, 2) == 2`, `div_round(7, 2) == 4`, `div_round(-5, 2) == -2`, `div_round(1, 2) == 0`.
+// - Las tres divisiones devuelven `Err("math: división por cero")` si b == 0 y
+//   `Err("math: el resultado no cabe en un Int")` para `-9223372036854775808 / -1` (2^63 no cabe);
+//   `mod_floor`/`mod_ceil` dan `Err("math: módulo por cero")` si b == 0 y 0 en ese caso.
 // - `clamp(n, lo, hi)` compara primero contra `lo` y después contra `hi`: si `lo > hi` (rango vacío)
 //   gana `hi` para los valores por encima de `hi` y `lo` para los valores por debajo de `lo`.
 // - `floor_dec` y `ceil_dec` son exactos cuando el entero cabe en un Int de 64 bits; si no cabe, se
@@ -383,6 +383,10 @@ pub pure fn div_floor(a: Int, b: Int) -> Result[Int] {
     if b == 0 {
         return Err("math: división por cero")
     }
+    // (árbitro v0.8) mínimo Int entre -1 no cabe en un Int: Err, no el aborto del operador /
+    if b == -1 and a == -9223372036854775807 - 1 {
+        return Err("math: el resultado no cabe en un Int")
+    }
     var q = a / b
     let r = a % b
     // si los signos difieren y el resto no es cero, hay que restar uno
@@ -411,6 +415,10 @@ pub pure fn div_ceil(a: Int, b: Int) -> Result[Int] {
     if b == 0 {
         return Err("math: división por cero")
     }
+    // (árbitro v0.8) mínimo Int entre -1 no cabe en un Int: Err, no el aborto del operador /
+    if b == -1 and a == -9223372036854775807 - 1 {
+        return Err("math: el resultado no cabe en un Int")
+    }
     // a/b trunca hacia cero; el techo es ese cociente salvo que el resto sea del mismo
     // signo que el divisor (y distinto de cero), en cuyo caso hay que alejarse de cero
     var q = a / b
@@ -424,27 +432,24 @@ pub pure fn div_ceil(a: Int, b: Int) -> Result[Int] {
 // a - b * div_ceil(a, b): resto con el signo opuesto al de b (o cero); mismos `Err` que div_ceil
 pub pure fn mod_ceil(a: Int, b: Int) -> Result[Int] {
     if b == 0 {
-        return Err("math: división por cero")
+        return Err("math: módulo por cero")
     }
-    match div_ceil(a, b) {
-        Ok(_) => {
-            let r = a % b
-            if r != 0 and (r < 0) == (b < 0) {
-                // r - b nunca desborda: |r| < |b| y el resultado es a - b * div_ceil(a, b)
-                return Ok(r - b)
-            }
-            return Ok(r)
-        }
-        Err(e) => {
-            return Err(e)
-        }
+    var r = a % b
+    // r - b nunca desborda: r y b tienen el mismo signo y |r| < |b|
+    if r != 0 and (r < 0) == (b < 0) {
+        r = r - b
     }
+    return Ok(r)
 }
 
 // a/b redondeado a la mitad hacia el par (half even); `Err` si b == 0 o si no cabe
 pub pure fn div_round(a: Int, b: Int) -> Result[Int] {
     if b == 0 {
         return Err("math: división por cero")
+    }
+    // (árbitro v0.8) mínimo Int entre -1 no cabe en un Int: Err, no el aborto del operador /
+    if b == -1 and a == -9223372036854775807 - 1 {
+        return Err("math: el resultado no cabe en un Int")
     }
     let q = a / b
     let r = a % b
