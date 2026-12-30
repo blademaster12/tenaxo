@@ -6937,6 +6937,41 @@ def v08_par_map_ret():
                   repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
 
 
+def v08_doc():
+    """v0.8: `tenaxo doc` escribe la referencia en Markdown de lo `pub` de un módulo: la cabecera del archivo, un índice y cada
+    declaración pub con su firma y su comentario; lo privado no sale. Errores: sintaxis → su K0## (1); --allow → uso (2)."""
+    tmp = tempfile.mkdtemp(prefix="tenaxo-doc-")
+    f = os.path.join(tmp, "geo.tnax")
+    with open(f, "w") as fh:
+        fh.write("// geo: utilidades de geometría.\n//   ejemplo: geo.area(2, 3)\n\n"
+                 "// Un punto del plano.\npub struct P {\n    x: Int\n    y: Int\n}\n\n"
+                 "// El área de un rectángulo.\n// Nunca negativa si a y b no lo son.\npub pure fn area(a: Int, b: Int) -> Int {\n    return a * b\n}\n\n"
+                 "// privada: no sale\nfn interna() -> Int {\n    return 1\n}\n\npub fn sin_comentario() -> Text {\n    return \"x\"\n}\n")
+    r = subprocess.run([*TENAXO, "doc", f], capture_output=True, timeout=120, env=dict(os.environ, TENAXO_LANG="en"))
+    o = r.stdout.decode()
+    check("v08/doc/rc", r.returncode == 0, repr(r.stderr[-200:]))
+    check("v08/doc/cabecera", o.startswith("# geo.tnax\n\ngeo: utilidades de geometría.\n  ejemplo: geo.area(2, 3)\n"), repr(o[:200]))
+    check("v08/doc/indice", "- [`P`](#p) (struct)\n- [`area`](#area) (fn)\n- [`sin_comentario`](#sin_comentario) (fn)" in o, repr(o[:600]))
+    check("v08/doc/firma", "```tenaxo\npub pure fn area(a: Int, b: Int) -> Int\n```\n\nEl área de un rectángulo.\nNunca negativa si a y b no lo son.\n" in o, repr(o))
+    check("v08/doc/struct", "```tenaxo\npub struct P {\n    x: Int\n    y: Int\n}\n```\n\nUn punto del plano." in o, repr(o))
+    check("v08/doc/privada", "interna" not in o and "privada" not in o, repr(o))
+    r = run(["doc", f, "--json"])
+    try:
+        j = json.loads(r.stdout)
+    except ValueError:
+        j = {}
+    check("v08/doc/json", r.returncode == 0 and j.get("ok") is True and "## area" in j.get("markdown", ""), repr(r.stdout[-200:]))
+    bad = os.path.join(tmp, "mal.tnax")
+    with open(bad, "w") as fh:
+        fh.write("pub fn f( {\n")
+    r = run(["doc", bad])
+    check("v08/doc/sintaxis", r.returncode == 1 and b"K0" in r.stderr, repr(r.stderr[-200:]))
+    r = run(["doc", f, "--allow", "read"])
+    check("v08/doc/allow", r.returncode == 2, repr(r.stderr[-200:]))
+    r = run(["doc", os.path.join(ROOT, "std", "money.tnax")])
+    check("v08/doc/std", r.returncode == 0 and b"## allocate" in r.stdout and b"## round_to" in r.stdout, repr(r.stderr[-200:]))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -7037,6 +7072,7 @@ SUITE = [
     ("v07_backtest", v07_backtest),
     ("v07_salida_llena", v07_salida_llena),
     ("v08_par_map_ret", v08_par_map_ret),
+    ("v08_doc", v08_doc),
 ]
 
 

@@ -96,6 +96,7 @@
   "índice %lld fuera de la lista (tamaño %lld); set() no añade al final, usa push()": "index %lld out of the list (size %lld); set() does not append, use push()"
  },
  "m": {
+  "tenaxo: --allow y los argumentos no tienen efecto con `doc`": "tenaxo: --allow and the arguments have no effect with `doc`",
   "tenaxo: `new` no admite opciones (solo el nombre del proyecto)": "tenaxo: `new` takes no options (only the project name)",
   "          (salida truncada en ": "          (output truncated at ",
   "          (salida truncada en {0}: {1} bytes escritos; solo se conserva el principio y el final)": "          (output truncated at {0}: {1} bytes written; only the beginning and end are kept)",

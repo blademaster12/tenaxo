@@ -919,6 +919,102 @@ def run_new(name, flags, flag_list, allows, prog_args):
     return 0
 
 
+def doc_markdown(text, title):
+    """(v0.8) `tenaxo doc`: la referencia en Markdown de lo `pub` de un módulo, a partir del código YA formateado (fmt es
+    canónico: cada declaración empieza en su línea). Cada entrada lleva su firma y el bloque de comentarios `//` que tiene
+    justo encima; los comentarios de cabecera del archivo (antes de la primera declaración, separados por una línea en
+    blanco) son la introducción. Lo que no es `pub` no sale."""
+    lines = text.split("\n")
+    out = [f"# {title}", ""]
+    i, n = 0, len(lines)
+    intro = []
+    while i < n and lines[i].startswith("//"):
+        intro.append(lines[i][3:] if lines[i].startswith("// ") else lines[i][2:])
+        i += 1
+    if intro and (i >= n or lines[i].strip() == ""):
+        out += [x for x in intro] + [""]
+    entries = []
+    for j in range(n):
+        ln = lines[j]
+        m = re.match(r"pub (pure fn|fn|struct|enum) ([A-Za-z_][A-Za-z0-9_]*)", ln)
+        if not m:
+            continue
+        kind = {"pure fn": "fn", "fn": "fn", "struct": "struct", "enum": "enum"}[m.group(1)]
+        k = j
+        sig = [ln]
+        if kind == "fn":
+            while not sig[-1].rstrip().endswith("{") and k + 1 < n:
+                k += 1
+                sig.append(lines[k])
+            sig[-1] = sig[-1].rstrip()[:-1].rstrip()
+        else:
+            while k + 1 < n and lines[k] != "}":
+                k += 1
+                sig.append(lines[k])
+        c, cm = j - 1, []
+        while c >= 0 and lines[c].startswith("//"):
+            cm.insert(0, lines[c][3:] if lines[c].startswith("// ") else lines[c][2:])
+            c -= 1
+        if c < 0 and intro:         # el comentario de cabecera es de todo el archivo, no de la primera declaración
+            cm = []
+        entries.append((m.group(2), kind, sig, cm))
+    if not entries:
+        out += ["(sin declaraciones `pub`)" if lang() == "es" else "(no `pub` declarations)", ""]
+    else:
+        out += ["## " + ("Índice" if lang() == "es" else "Index"), ""]
+        out += [f"- [`{nm}`](#{nm.lower()}) ({kd})" for nm, kd, _, _ in entries] + [""]
+    for nm, kd, sig, cm in entries:
+        out += [f"## {nm}", "", "```tenaxo"] + sig + ["```", ""]
+        if cm:
+            out += [x.rstrip() for x in cm] + [""]
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def run_doc(path, flags, allows, prog_args):
+    """tenaxo doc ARCHIVO: escribe en stdout la referencia en Markdown de lo `pub` del módulo (firmas y comentarios). No
+    compila ni ejecuta nada; un archivo con errores de sintaxis da su K0##."""
+    as_json = "--json" in flags
+    if allows or prog_args is not None:
+        print("tenaxo: --allow y los argumentos no tienen efecto con `doc`", file=sys.stderr)
+        return 2
+    dfd = None
+    try:
+        dfd = open_dir(path)
+        got = open_regular(dfd, os.path.basename(path), nofollow=False)
+        if isinstance(got, str):
+            print(f"tenaxo: no se puede leer {safe_path(path)}: {got}", file=sys.stderr)
+            return 2
+        src, _st = got
+        old = _limit_self()
+        try:
+            text = fmt_source(src)
+        finally:
+            _restore_self(old)
+    except TenaxoError as e:
+        report(e, path, as_json)
+        return 1
+    except OSError as e:
+        unreadable(path, e.strerror or "error", as_json)
+        return 1
+    except (MemoryError, RecursionError):
+        report(TenaxoError("K025", "el programa es demasiado complejo para formatearlo dentro de los límites", 1, 1), path, as_json)
+        return 1
+    except StdoutError:
+        raise
+    except Exception as e:  # nunca mostrar trazas internas
+        report_k900(e, path, as_json)
+        return 3
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+    md = doc_markdown(text, os.path.basename(path))
+    if as_json:
+        print(json.dumps({"ok": True, "file": safe_path(path), "markdown": md}, ensure_ascii=False))
+    else:
+        sys.stdout.write(md)
+    return 0
+
+
 def run_fmt(path, flags, flag_list, allows, prog_args):
     """tenaxo fmt ARCHIVO [--check] [--write]: sin opciones escribe el resultado en stdout; --check sale con 1 si el archivo cambiaría
     (no escribe nada); --write lo reemplaza de forma atómica. Una entrada inválida da su error K0## y no toca nada."""
@@ -1487,7 +1583,7 @@ def main(argv):
     args = [a for a in rest if not a.startswith("--")]
     flag_list = [a for a in rest if a.startswith("--")]
     flags = set(flag_list)
-    if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new"):
+    if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc"):
         print(__doc__ if lang() == "es" else HELP_EN)
         return 2
     if any("\0" in a for a in argv):        # (imposible desde un shell; sí desde quien llame a main() como biblioteca)
@@ -1577,6 +1673,8 @@ def main(argv):
         return 2
     if cmd == "fmt":
         return run_fmt(path, flags, flag_list, allows, prog_args)
+    if cmd == "doc":
+        return run_doc(path, flags, allows, prog_args)
     if len(set(allows)) != len(allows):
         print("tenaxo: capacidad repetida en --allow", file=sys.stderr)
         return 2
