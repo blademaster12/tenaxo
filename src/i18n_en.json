@@ -106,7 +106,7 @@
   "serve_state(): el estado inicial debe ser Map[Text, Text], no {0}": "serve_state(): the initial state must be Map[Text, Text], not {0}",
   "serve_state(): el manejador debe ser fn(Ctx, HttpRequest, Map[Text, Text]) -> HttpState, no {0}": "serve_state(): the handler must be fn(Ctx, HttpRequest, Map[Text, Text]) -> HttpState, not {0}",
   "forma: fn manejar(ctx: Ctx, req: HttpRequest, st: Map[Text, Text]) -> HttpState { ... }": "form: fn handle(ctx: Ctx, req: HttpRequest, st: Map[Text, Text]) -> HttpState { ... }",
-  "serve(): el puerto debe ser Int, no {0}": "serve(): the port must be Int, not {0}",
+  "{0}(): el puerto debe ser Int, no {1}": "{0}(): the port must be Int, not {1}",
   "serve(): el manejador debe ser fn(Ctx, HttpRequest) -> HttpResponse, no {0}": "serve(): the handler must be fn(Ctx, HttpRequest) -> HttpResponse, not {0}",
   "forma: fn manejar(ctx: Ctx, req: HttpRequest) -> HttpResponse { ... }": "form: fn handle(ctx: Ctx, req: HttpRequest) -> HttpResponse { ... }",
   "tenaxo: serve no existe en WebAssembly (solo en el binario nativo)": "tenaxo: serve does not exist in WebAssembly (only in the native binary)",

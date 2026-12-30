@@ -2230,7 +2230,7 @@ class Gen:
         petición (+1: la recibe el manejador), lo llama, vuelca la respuesta validada y la suelta."""
         pc, pt = self.ex(args[1])
         if pt != "Int":
-            self.err("K042", f"serve(): el puerto debe ser Int, no {tstr(pt)}", args[1]["tok"])
+            self.err("K042", f"{'serve_state' if stateful else 'serve'}(): el puerto debe ser Int, no {tstr(pt)}", args[1]["tok"])
         CT, RQ, RS, MTT = ("Struct", "Ctx"), ("Struct", "HttpRequest"), ("Struct", "HttpResponse"), ("Map", "Text", "Text")
         HS = ("Struct", "HttpState")
         if stateful:
