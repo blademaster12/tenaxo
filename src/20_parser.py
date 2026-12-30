@@ -184,7 +184,7 @@ class Parser:
             self.io = ctx.program_io        # `use io` vale para todo el programa y solo se declara en el principal
         self.structs = {d["name"] for d in table.decls if d["kind"] == "struct"} | table.more_structs
         if self.io:
-            self.structs.add("Ctx")
+            self.structs |= {"Ctx", "HttpRequest", "HttpResponse"}     # (v0.10) los dos últimos, de serve()
         # nombres de enum y de sus variantes (reservados: no pueden ser variables)
         self.enum_names = {d["name"] for d in table.decls if d["kind"] == "enum"}
         self.variant_names = {vn for d in table.decls for vn, _ in d["variants"]}
