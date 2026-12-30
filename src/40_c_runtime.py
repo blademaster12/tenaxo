@@ -1359,6 +1359,16 @@ static @RI@ k_io_serve(int64_t caps, int64_t port, k_srv_cb cb, void *env) {
             int64_t left = cs[j].dl - now;
             if (left < tmo) tmo = left < 0 ? 0 : left;
         }
+        if (used == K_SRV_MAXC) {
+            /* todas las ranuras ocupadas: si hay conexiones esperando, se cierra la que lleva más tiempo sin terminar de enviar
+               su petición (slowloris: las conexiones lentas no pueden dejar fuera a las nuevas durante 10 s) */
+            struct pollfd lp = { lfd, POLLIN, 0 };
+            if (poll(&lp, 1, 0) > 0 && (lp.revents & POLLIN)) {
+                int old = -1;
+                for (int j = 0; j < K_SRV_MAXC; j++) if (cs[j].st == 1 && (old < 0 || cs[j].dl < cs[old].dl)) old = j;
+                if (old >= 0) { k_srv_close(&cs[old]); used--; for (int q = 0; q < np; q++) if (ix[q] == old) { pf[q].fd = -1; } }
+            }
+        }
         if (used < K_SRV_MAXC) { pf[np] = (struct pollfd){ lfd, POLLIN, 0 }; ix[np++] = -1; }
         int r = poll(pf, (nfds_t)np, (int)tmo);
         if (r < 0) { if (errno == EINTR) continue; break; }
