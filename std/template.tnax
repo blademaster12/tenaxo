@@ -1,0 +1,239 @@
+// std/template.tnax: plantillas HTML seguras para Tenaxo, escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/template.tnax) e impórtalo con `import "lib/template.tnax"`.
+//   match template.render("hola {{ nombre }}", {"nombre": "Ana"}) {
+//       Ok(html) => { print(html) }
+//       Err(e) => { print(e) }
+//   }
+// Decisiones:
+// - Son TODAS funciones puras (`pub pure fn`): no hacen E/S, no necesitan capacidades y se pueden usar
+//   dentro de `pure fn` y de lambdas.
+// - `{{nombre}}` inserta `vars[nombre]` ESCAPADO para HTML con el mismo escape que `std/html.tnax`
+//   (los cinco caracteres & < > " ' como &amp; &lt; &gt; &quot; &#39;); `{{{nombre}}}` lo inserta TAL
+//   CUAL (HTML de confianza, ya escapado por el programa).
+// - Dentro de las llaves se ignoran los espacios SOLO al principio y al final del nombre
+//   (`{{  nombre  }}` vale; `{{ nom bre }}` no: el nombre tiene un espacio en medio). Un nombre es
+//   [A-Za-z_][A-Za-z0-9_.]* (las letras son ASCII; un nombre con ñ, eñe o con un punto suelto no vale).
+// - Un `{{` (o `{{{`) que no se cierra es `Err("template: llave sin cerrar en el byte N")`, donde N es
+//   el índice en BYTES del primer `{` de la apertura (como `len` y los recortes de Text).
+// - Un nombre que no es válido es `Err("template: nombre no válido en el byte N")`, con N el índice
+//   del primer carácter del nombre (tras los espacios iniciales y los `{`).
+// - Un nombre válido que no está en `vars` es `Err("template: falta la variable 'x'")`, con la clave
+//   entre comillas simples tal cual.
+// - El cierre de `{{nombre}}` y `{{{nombre}}}` admite espacios antes de `}}`: `{{x }}` y `{{{x }}}`.
+// - `{{{x}}` (dos llaves de cierre para tres de apertura) es error: la apertura tripe pide `}}}`.
+// - Lo que se sustituye NO se vuelve a procesar: un valor con `{{y}}` sale literal (escapado o no).
+// - Un `}}` o un `}` sueltos, y un `{` o `{{` que no forman una apertura completa, se copian tal cual
+//   (un `{` suelto se copia y se sigue mirando detrás).
+// - `render_list(tpl, items)` es `render` de cada elemento del Map, concatenado en orden; el primer
+//   error (con su nombre o su posición en la plantilla, no en el elemento) se devuelve tal cual.
+// - Coste lineal en el tamaño de la plantilla (más el de los valores sustituidos).
+
+// ---- render
+
+// render(tpl, vars): sustituye `{{nombre}}` (escapado) y `{{{nombre}}}` (tal cual) en tpl.
+pub pure fn render(tpl: Text, vars: Map[Text, Text]) -> Result[Text] {
+    var parts: List[Text] = []
+    let n = len(tpl)
+    var i = 0
+    while i < n {
+        match find(tpl[i..n], "{{") {
+            None => {
+                parts = push(parts, tpl[i..n])
+                i = n
+            }
+            Some(off) => {
+                let open = i + off
+                if open > i {
+                    parts = push(parts, tpl[i..open])
+                }
+                let triple = byte_eq(tpl, open + 2, 123)
+                let start = choose(triple, open + 3, open + 2)
+                match find(tpl[start..n], "}}") {
+                    None => {
+                        return Err("template: llave sin cerrar en el byte \(open)")
+                    }
+                    Some(coff) => {
+                        let close = start + coff
+                        let raw = tpl[start..close]
+                        let name = trim_blank(raw)
+                        if not valid_name(name) {
+                            return Err("template: nombre no válido en el byte \(start)")
+                        }
+                        match get(vars, name) {
+                            None => {
+                                return Err("template: falta la variable '" + name + "'")
+                            }
+                            Some(v) => {
+                                if triple {
+                                    parts = push(parts, v)
+                                } else {
+                                    parts = push(parts, escape(v))
+                                }
+                            }
+                        }
+                        if triple and not byte_eq(tpl, close + 2, 125) {
+                            return Err("template: llave sin cerrar en el byte \(open)")
+                        }
+                        i = choose(triple, close + 3, close + 2)
+                    }
+                }
+            }
+        }
+    }
+    return Ok(join(parts, ""))
+}
+
+// render_list(tpl, items): render(tpl, item) de cada item, concatenado en orden.
+pub pure fn render_list(tpl: Text, items: List[Map[Text, Text]]) -> Result[Text] {
+    var parts: List[Text] = []
+    for i in 0..len(items) {
+        match render(tpl, items[i]) {
+            Ok(r) => {
+                parts = push(parts, r)
+            }
+            Err(e) => {
+                return Err(e)
+            }
+        }
+    }
+    return Ok(join(parts, ""))
+}
+
+// ---- partes
+
+// escape(s): los cinco caracteres de HTML, igual que html.escape de std/html.tnax.
+pure fn escape(s: Text) -> Text {
+    var parts: List[Text] = []
+    let n = len(s)
+    var i = 0
+    while i < n {
+        let k = char_width(s, i)
+        let c = s[i..i + k]
+        if c == "&" {
+            parts = push(parts, "&amp;")
+        } else if c == "<" {
+            parts = push(parts, "&lt;")
+        } else if c == ">" {
+            parts = push(parts, "&gt;")
+        } else if c == "\"" {
+            parts = push(parts, "&quot;")
+        } else if c == "'" {
+            parts = push(parts, "&#39;")
+        } else {
+            parts = push(parts, c)
+        }
+        i = i + k
+    }
+    return join(parts, "")
+}
+
+// char_width(s, i): ancho en bytes del carácter que empieza en i (1 si no es UTF-8 válido).
+pure fn char_width(s: Text, i: Int) -> Int {
+    match char_len(s, i) {
+        Some(k) => {
+            return k
+        }
+        None => {
+            return 1
+        }
+    }
+}
+
+// byte_eq(s, i, b): el byte en i es b (false si i cae fuera; no recorta Text, así que un
+// índice en medio de un multibyte no aborta con K082).
+pure fn byte_eq(s: Text, i: Int, b: Int) -> Bool {
+    match byte_at(s, i) {
+        Some(v) => {
+            return v == b
+        }
+        None => {
+            return false
+        }
+    }
+}
+
+// choose(c, a, b): a si c, si no b (evita repetir el ternario).
+pure fn choose(c: Bool, a: Int, b: Int) -> Int {
+    if c {
+        return a
+    }
+    return b
+}
+
+// trim_blank(s): quita espacios ASCII (espacio, tabulador, CR, LF) al principio y al final.
+// Mira bytes con byte_at (nunca recorta): un multibyte al borde no aborta con K082.
+pure fn trim_blank(s: Text) -> Text {
+    let n = len(s)
+    var a = 0
+    while a < n and is_blank_byte(s, a) {
+        a = a + 1
+    }
+    var b = n
+    while b > a and is_blank_byte(s, b - 1) {
+        b = b - 1
+    }
+    return s[a..b]
+}
+
+// is_blank_byte(s, i): el byte en i es un espacio ASCII (32, 9, 10 o 13).
+pure fn is_blank_byte(s: Text, i: Int) -> Bool {
+    match byte_at(s, i) {
+        Some(v) => {
+            return v == 32 or v == 9 or v == 10 or v == 13
+        }
+        None => {
+            return false
+        }
+    }
+}
+
+// valid_name(s): [A-Za-z_][A-Za-z0-9_.]* (vacío no vale). Recorre por CARACTERES para no
+// partir un multibyte al recortar (K082): un carácter no ASCII no es letra ni dígito.
+pure fn valid_name(s: Text) -> Bool {
+    let n = len(s)
+    if n == 0 {
+        return false
+    }
+    var i = 0
+    var first = true
+    while i < n {
+        let k = char_width(s, i)
+        let c = s[i..i + k]
+        if first {
+            if not is_alpha_start(c) {
+                return false
+            }
+            first = false
+        } else {
+            if not is_name_char(c) {
+                return false
+            }
+        }
+        i = i + k
+    }
+    return true
+}
+
+// is_alpha_start(c): letra ASCII o guion bajo.
+pure fn is_alpha_start(c: Text) -> Bool {
+    if c == "_" {
+        return true
+    }
+    return is_letter(c)
+}
+
+// is_letter(c): A-Z o a-z (solo ASCII; comparar Text es por bytes).
+pure fn is_letter(c: Text) -> Bool {
+    return c >= "A" and c <= "Z" or c >= "a" and c <= "z"
+}
+
+// is_name_char(c): letra ASCII, dígito, guion bajo o punto.
+pure fn is_name_char(c: Text) -> Bool {
+    if c == "_" or c == "." {
+        return true
+    }
+    if is_letter(c) {
+        return true
+    }
+    return c >= "0" and c <= "9"
+}
