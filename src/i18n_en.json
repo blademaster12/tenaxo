@@ -577,7 +577,7 @@
   "la variante {0} tiene paréntesis vacíos": "variant {0} has empty parentheses",
   "las comparaciones no se encadenan": "comparisons cannot be chained",
   "las funciones de E/S necesitan declarar `use io` al principio": "I/O functions need to declare `use io` at the top",
-  "las rutas no salen de la carpeta del archivo principal": "paths do not leave the folder of the main file",
+  "las rutas no salen de la carpeta del archivo principal": "a path cannot go outside the main file's folder",
   "las rutas son relativas a la carpeta del archivo principal": "paths are relative to the folder of the main file",
   "las rutas son relativas al directorio capa (--allow read:DIR / write:DIR), sin '..' ni '/' inicial": "paths are relative to the sandbox directory (--allow read:DIR / write:DIR), with no '..' or leading '/'",
   "len() mide Text, List o Map, no ": "len() measures Text, List or Map, not ",

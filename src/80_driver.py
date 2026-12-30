@@ -933,6 +933,8 @@ def doc_markdown(text, title):
         i += 1
     if intro and (i >= n or lines[i].strip() == ""):
         out += [x for x in intro] + [""]
+    else:
+        intro = []      # (árbitro r1) sin línea en blanco detrás, el comentario es de la primera declaración
     entries = []
     for j in range(n):
         ln = lines[j]
@@ -943,26 +945,29 @@ def doc_markdown(text, title):
         k = j
         sig = [ln]
         if kind == "fn":
-            while not sig[-1].rstrip().endswith("{") and k + 1 < n:
-                k += 1
-                sig.append(lines[k])
-            sig[-1] = sig[-1].rstrip()[:-1].rstrip()
+            # fmt deja la cabecera en una línea y el `{` del cuerpo en ella (también `{}` o `{  // comentario`); en una firma
+            # no hay llaves, así que la firma es lo que hay antes de la primera (árbitro r1)
+            sig = [ln[:ln.index("{")].rstrip() if "{" in ln else ln]
         else:
-            while k + 1 < n and lines[k] != "}":
+            while k + 1 < n and not lines[k].startswith("}"):
                 k += 1
                 sig.append(lines[k])
         c, cm = j - 1, []
         while c >= 0 and lines[c].startswith("//"):
             cm.insert(0, lines[c][3:] if lines[c].startswith("// ") else lines[c][2:])
             c -= 1
-        if c < 0 and intro:         # el comentario de cabecera es de todo el archivo, no de la primera declaración
-            cm = []
         entries.append((m.group(2), kind, sig, cm))
     if not entries:
         out += ["(sin declaraciones `pub`)" if lang() == "es" else "(no `pub` declarations)", ""]
     else:
         out += ["## " + ("Índice" if lang() == "es" else "Index"), ""]
-        out += [f"- [`{nm}`](#{nm.lower()}) ({kd})" for nm, kd, _, _ in entries] + [""]
+        seen = {}
+        anchors = []
+        for nm, _, _, _ in entries:     # nombres repetidos (el archivo no compila: K011) con anclas distintas, como GitHub
+            c_ = seen.get(nm.lower(), 0)
+            seen[nm.lower()] = c_ + 1
+            anchors.append(nm.lower() + (f"-{c_}" if c_ else ""))
+        out += [f"- [`{nm}`](#{a}) ({kd})" for (nm, kd, _, _), a in zip(entries, anchors)] + [""]
     for nm, kd, sig, cm in entries:
         out += [f"## {nm}", "", "```tenaxo"] + sig + ["```", ""]
         if cm:

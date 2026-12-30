@@ -6968,6 +6968,19 @@ def v08_doc():
     check("v08/doc/sintaxis", r.returncode == 1 and b"K0" in r.stderr, repr(r.stderr[-200:]))
     r = run(["doc", f, "--allow", "read"])
     check("v08/doc/allow", r.returncode == 2, repr(r.stderr[-200:]))
+    # (árbitro r1) comentario inicial sin línea en blanco = de la primera declaración; cuerpo vacío y comentario tras el `{` no se
+    # tragan la declaración siguiente; nombres repetidos con anclas distintas
+    f2 = os.path.join(tmp, "b.tnax")
+    with open(f2, "w") as fh:
+        fh.write("// de uno\npub fn uno() {}\n\n// de dos\npub fn dos(x: Int) -> Int {  // fin\n    return x\n}\n\n"
+                 "pub struct S {\n    a: Int\n}  // cierre\n\n// de tres\npub fn tres() -> Int {\n    return 3\n}\n")
+    o = run(["doc", f2]).stdout.decode()
+    check("v08/doc/sin-tragar", "```tenaxo\npub fn uno()\n```\n\nde uno\n" in o and "```tenaxo\npub fn dos(x: Int) -> Int\n```\n\nde dos\n" in o
+          and "```tenaxo\npub fn tres() -> Int\n```\n\nde tres" in o and o.count("pub fn tres") == 1, repr(o))
+    with open(f2, "w") as fh:
+        fh.write("pub fn h() -> Int {\n    return 1\n}\n\npub fn h() -> Int {\n    return 2\n}\n")
+    o = run(["doc", f2]).stdout.decode()
+    check("v08/doc/anclas-repetidas", "(#h)" in o and "(#h-1)" in o, repr(o))
     r = run(["doc", os.path.join(ROOT, "std", "money.tnax")])
     check("v08/doc/std", r.returncode == 0 and b"## allocate" in r.stdout and b"## round_to" in r.stdout, repr(r.stderr[-200:]))
 
