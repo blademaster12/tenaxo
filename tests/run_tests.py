@@ -7205,7 +7205,7 @@ def v10_serve_state():
 def v10_tienda():
     """v0.10: ejemplos/tienda (serve_state + std/kv + std/template + cookies): catálogo escapado, carrito por sesión con total exacto,
     pedido, JSON, y el estado sobrevive a un reinicio (datos/tienda.kv); con --sanitize."""
-    import socket, signal as _sig, urllib.request, urllib.error, http.cookiejar
+    import re, socket, signal as _sig, urllib.request, urllib.error, http.cookiejar
     d = os.path.join(ROOT, "ejemplos", "tienda")
     tmp = tempfile.mkdtemp(prefix="tenaxo-tienda-")
     datos = os.path.join(tmp, "datos")
@@ -7254,6 +7254,8 @@ def v10_tienda():
         check("v10/tienda/catalogo", st == 200 and "Té verde &lt;matcha&gt;" in b and "Taza &quot;Tenaxo&quot;" in b, b[-300:])
         check("v10/tienda/anadir", req("/carrito", b"producto=cafe")[0] == 303 and req("/carrito", b"producto=te")[0] == 303)
         check("v10/tienda/total", "Total: 19.40" in req("/carrito")[1])
+        sid = next((c.value for c in jar if c.name == "sid"), "")
+        check("v10/tienda/sid-aleatorio", re.fullmatch(r"[0-9a-f]{32}", sid) is not None, repr(sid))
         check("v10/tienda/errores", (req("/carrito", b"producto=zzz")[0], req("/nada")[0]) == (400, 404))
     finally:
         rc, out, err = stop(p)

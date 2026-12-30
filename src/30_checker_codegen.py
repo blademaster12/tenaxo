@@ -25,10 +25,10 @@ TEXT_FNS = {
     "repeat": (["Text", "Int"], "Text"), "fmt_dec": (["Dec", "Int"], "Text"),
 }
 IO_FNS = {"write", "write_line", "read_file", "write_file", "write_err", "args", "now_ms",
-          "http_get", "http_post", "serve", "serve_state"}   # solo existen (y se reservan) con `use io`; http_* desde v0.4
+          "http_get", "http_post", "serve", "serve_state", "random_token"}   # solo existen (y se reservan) con `use io`; http_* desde v0.4
 IO_TYPES = {"Ctx", "HttpRequest", "HttpResponse", "HttpState"}    # (v0.10) tipos que trae `use io`
 IO_ARITY = {"read_line": 1, "write": 2, "write_line": 2, "read_file": 2, "write_file": 3, "write_err": 2, "args": 1, "now_ms": 1,
-            "http_get": 2, "http_post": 4, "serve": 3, "serve_state": 4}
+            "http_get": 2, "http_post": 4, "serve": 3, "serve_state": 4, "random_token": 1}
 IO_CAP_BITS = {"read": 1, "write": 2, "readdir": 4, "writedir": 8, "args": 16, "stderr": 32, "clock": 64, "net": 128}
 CMP_NAME = {"==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
 MAX_INSTANCES = 1000
@@ -2206,6 +2206,10 @@ class Gen:
             rt = ("Result", "Int")
             self.need(rt)
             return self.temp(rt, f"k_io_now_ms({caps})", own=True), rt
+        if n == "random_token":
+            rt = ("Result", "Text")
+            self.need(rt)
+            return self.temp(rt, f"k_io_random_token({caps})", own=True), rt
         if n == "args":
             rt = ("Result", _LT)
             self.need(rt)

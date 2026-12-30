@@ -161,10 +161,18 @@ fn manejar(ctx: Ctx, req: HttpRequest, st: Map[Text, Text]) -> HttpState {
                 var sid2 = sid
                 var r = http.redirect("/")
                 if sid2 == "" {
-                    // sesión nueva: un número que no se repite
-                    let n = numero(valor(st, "sesiones")) + 1
-                    sid2 = text(n)
-                    s2 = put(s2, "sesiones", text(n))
+                    // sesión nueva: 128 bits aleatorios del sistema (no se pueden adivinar)
+                    match random_token(ctx) {
+                        Ok(t) => {
+                            sid2 = t
+                        }
+                        Err(e) => {
+                            return HttpState {
+                                response: http.respond(500, "text/plain; charset=utf-8", e),
+                                state: st,
+                            }
+                        }
+                    }
                     s2 = put(s2, "sesion:" + sid2, "1")
                     r = http.with_header(
                         r,

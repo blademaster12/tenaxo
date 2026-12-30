@@ -1099,6 +1099,34 @@ static @RI@ k_io_now_ms(int64_t caps) {
     return (@RI@){ .ok = true, .v = (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000) };
 }
 """,
+"random_token": r"""
+/* (v0.10) random_token(ctx): 32 cifras hexadecimales (128 bits) del generador del sistema (getrandom / getentropy): para
+   identificadores de sesión, tokens CSRF... No necesita capacidad. Err K096 si el sistema no da aleatoriedad. */
+#ifdef __wasi__
+#include <unistd.h>
+#else
+#include <sys/random.h>
+#endif
+static @RT@ k_io_random_token(int64_t caps) {
+    (void)caps;
+    unsigned char r[16];
+#ifdef __wasi__
+    if (getentropy(r, sizeof r) != 0) return (@RT@){ .ok = false, .err = K_ERR_TEXT("K096: el sistema no da números aleatorios") };
+#else
+    size_t got = 0;
+    while (got < sizeof r) {
+        ssize_t g = getrandom(r + got, sizeof r - got, 0);
+        if (g < 0 && errno == EINTR) continue;
+        if (g <= 0) return (@RT@){ .ok = false, .err = K_ERR_TEXT("K096: el sistema no da números aleatorios") };
+        got += (size_t)g;
+    }
+#endif
+    static const char hx[] = "0123456789abcdef";
+    unsigned char o[32];
+    for (int i = 0; i < 16; i++) { o[2 * i] = (unsigned char)hx[r[i] >> 4]; o[2 * i + 1] = (unsigned char)hx[r[i] & 15]; }
+    return (@RT@){ .ok = true, .v = k_copy(o, 32) };
+}
+""",
 "read_file": r"""
 static @RT@ k_io_read_file(int64_t caps, ktext path) {
     if (!(caps & K_CAP_RDIR)) return (@RT@){ .ok = false, .err = K_ERR_TEXT("K090: capacidad denegada: el programa no recibió --allow read:DIR") };

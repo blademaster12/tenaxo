@@ -1,5 +1,6 @@
 {
  "c": {
+  "K096: el sistema no da números aleatorios": "K096: the system gives no random numbers",
   "puerto no válido (1..65535) en": "port not valid (1..65535) in",
   "solo se admite un --allow serve:PUERTO:": "only one --allow serve:PORT is allowed:",
   "K090: capacidad denegada: el programa no recibió --allow serve:PUERTO": "K090: capability denied: the program did not receive --allow serve:PORT",
