@@ -1541,3 +1541,40 @@ test fn division_del_minimo_entre_menos_uno_es_err() {
         }
     }
 }
+
+// (árbitro v0.8 r1) div_round no desborda al comparar 2|r| con |b| y redondea también con b = mínimo Int
+test fn div_round_en_los_extremos() {
+    let mn = -9223372036854775807 - 1
+    match math.div_round(9223372036854775806, 9223372036854775807) {
+        Ok(v) => {
+            assert_eq(v, 1)
+        }
+        Err(_) => {
+            assert(false)
+        }
+    }
+    match math.div_round(9223372036854775807, mn) {
+        Ok(v) => {
+            assert_eq(v, -1)
+        }
+        Err(_) => {
+            assert(false)
+        }
+    }
+    match math.div_round(-9223372036854775807, mn) {
+        Ok(v) => {
+            assert_eq(v, 1)
+        }
+        Err(_) => {
+            assert(false)
+        }
+    }
+    match math.div_round(4611686018427387904, mn) {
+        Ok(v) => {
+            assert_eq(v, 0)
+        }
+        Err(_) => {
+            assert(false)
+        }
+    }
+}
