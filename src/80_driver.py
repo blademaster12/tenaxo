@@ -367,6 +367,8 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
     if debug_info:
         # (v0.5) --debug-info: para gdb/lldb, sin optimizar y con información de depuración (las líneas son las del .tnax)
         flags = [f for f in flags if f not in ("-O2", "-O0", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3")] + ["-O0", "-g3", "-fno-omit-frame-pointer"]
+        # (v0.8) la carpeta temporal de compilación no entra en el binario: el directorio de compilación queda como «.»
+        flags += [f"-fdebug-prefix-map={os.path.realpath(d)}=.", f"-fdebug-prefix-map={d}=."]
     if csrc.count("\n") > BIG_C_LINES:
         flags = [f if f != "-O2" else "-O1" for f in flags]   # funciones enormes: optimización más ligera
     if mem_mb:

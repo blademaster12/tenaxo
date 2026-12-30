@@ -6591,6 +6591,16 @@ def v05_debug_info():
         check("v05/debug-info/gdb", "fibonacci.tnax:9" in out and "$1 = 1" in out, repr(out[-400:]))
     else:
         print("  (v05/debug-info/gdb omitido: no hay gdb)")
+    # (v0.8) como el trim-paths de Cargo: el binario no lleva la ruta absoluta del .tnax ni la de la carpeta temporal
+    import re
+    blob = open(exe, "rb").read()
+    check("v08/debug-info/sin-rutas-del-host", os.path.dirname(os.path.abspath(src)).encode() not in blob and re.search(rb"/tmp/tenaxo-[a-z0-9_]{6,}", blob) is None
+          and b"fibonacci.tnax" in blob, "")
+    if _sh.which("clang"):
+        exe2 = os.path.join(tmp, "fib2")
+        r = subprocess.run([*TENAXO, "build", "--debug-info", src, "-o", exe2], capture_output=True, timeout=300, env=dict(os.environ, TENAXO_CC="clang"))
+        blob = open(exe2, "rb").read() if r.returncode == 0 else b""
+        check("v08/debug-info/sin-rutas-clang", r.returncode == 0 and os.path.dirname(os.path.abspath(src)).encode() not in blob, repr(r.stderr[-200:]))
     r = run(["check", "--debug-info", src])
     check("v05/debug-info/solo-compilando", r.returncode == 2, repr(r.stderr[-200:]))
 

@@ -7888,7 +7888,7 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
         items = [it for it in items if it["k"] != "test"]
     g = Gen(items, files=[m.key for m in mods] if len(mods) > 1 else None,   # (la clave del principal no llega al C: ver Gen.gen)
             test_mode=None if tests == "ignore" else tests,
-            line_files=[os.path.abspath(m.path) for m in mods] if DEBUG_INFO else None)
+            line_files=[_dbg_rel(m.path, path) for m in mods] if DEBUG_INFO else None)
     csrc = tr_c(g.gen())
     LAST_IO = g.io
     LAST_TESTS = [(t["name"], t["tok"].line) for t in g.tests]
@@ -7899,6 +7899,14 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
 
 
 LAST_IO = False     # ¿el último programa compilado declara `use io`?
+def _dbg_rel(p, main):
+    """(v0.8) --debug-info: la ruta de cada .tnax relativa a la carpeta del archivo principal, como el `trim-paths` de Cargo: el
+    binario no lleva la ruta absoluta del host (ni el nombre de usuario). gdb/lldb la resuelven desde la carpeta donde se lanzan
+    (la del archivo principal) o con `directory DIR`."""
+    r = os.path.relpath(os.path.abspath(p), os.path.dirname(os.path.abspath(main)))
+    return r
+
+
 DEBUG_INFO = False  # (v0.5) --debug-info: el C lleva #line con las rutas del .tnax (solo entonces llega una ruta al C)
 
 
@@ -8422,6 +8430,8 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
     if debug_info:
         # (v0.5) --debug-info: para gdb/lldb, sin optimizar y con información de depuración (las líneas son las del .tnax)
         flags = [f for f in flags if f not in ("-O2", "-O0", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3")] + ["-O0", "-g3", "-fno-omit-frame-pointer"]
+        # (v0.8) la carpeta temporal de compilación no entra en el binario: el directorio de compilación queda como «.»
+        flags += [f"-fdebug-prefix-map={os.path.realpath(d)}=.", f"-fdebug-prefix-map={d}=."]
     if csrc.count("\n") > BIG_C_LINES:
         flags = [f if f != "-O2" else "-O1" for f in flags]   # funciones enormes: optimización más ligera
     if mem_mb:
