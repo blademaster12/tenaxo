@@ -7143,6 +7143,9 @@ def v10_notas():
         st, b, _ = req("/notas/2")
         check("v10/notas/una", st == 200 and "<p>segunda</p>" in b, b)
         check("v10/notas/errores", (req("/notas/9")[0], req("/", method="DELETE")[0], req("/notas", b"texto=")[0], req("/notas/x")[0]) == (404, 405, 400, 404))
+        # (árbitro r1) una nota con saltos de línea o controles codificados partiría el archivo (una nota por línea); métodos y ids
+        check("v10/notas/controles", [req("/notas", b)[0] for b in (b"texto=a%0Ab", b"texto=a%0Db", b"texto=a%0Bb", b"texto=a%C2%85b", b"texto=a%E2%80%A8b")] == [400] * 5)
+        check("v10/notas/metodos", (req("/api/notas", method="DELETE")[0], req("/notas/1", method="PUT")[0], req("/notas/01")[0]) == (405, 405, 404))
     finally:
         p.send_signal(_sig.SIGINT)
         try:

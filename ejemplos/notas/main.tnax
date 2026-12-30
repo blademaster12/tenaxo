@@ -53,14 +53,39 @@ fn api(notas: List[Text]) -> Text {
     return json.stringify(json.JArr(xs))
 }
 
+// una nota es una línea de texto: sin caracteres de control ni separadores de línea Unicode (U+0085, U+2028, U+2029)
+pure fn nota_valida(t: Text) -> Bool {
+    for b in bytes(t) {
+        if b < 32 or b == 127 {
+            return false
+        }
+    }
+    for cp in [133, 8232, 8233] {
+        match from_code(cp) {
+            Some(c) => {
+                match find(t, c) {
+                    Some(_) => {
+                        return false
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    return true
+}
+
 fn anadir(ctx: Ctx, req: HttpRequest) -> HttpResponse {
     let campos = url.parse_query(req.body)
     match get(campos, "texto") {
         Some(t0) => {
-            // una nota es una línea: los saltos de línea se cambian por espacios
-            let t = trim(replace(replace(t0, "\r", " "), "\n", " "))
+            let t = trim(t0)
             if len(t) == 0 or len(t) > 500 {
                 return http.bad_request("la nota debe tener entre 1 y 500 bytes")
+            }
+            if not nota_valida(t) {
+                return http.bad_request("la nota es una sola línea de texto, sin caracteres de control")
             }
             var todo = ""
             for n in leer(ctx) {
@@ -94,6 +119,9 @@ fn manejar(ctx: Ctx, req: HttpRequest) -> HttpResponse {
         }
         return anadir(ctx, req)
     }
+    if req.method != "GET" and req.method != "HEAD" {
+        return http.method_not_allowed()
+    }
     if req.path == "/api/notas" {
         return http.json(api(leer(ctx)))
     }
@@ -109,7 +137,7 @@ fn manejar(ctx: Ctx, req: HttpRequest) -> HttpResponse {
             }
             match parse_int(id) {
                 Some(i) => {
-                    if i >= 1 and i <= len(notas) {
+                    if i >= 1 and i <= len(notas) and text(i) == id {
                         return http.html(
                             html.page(
                                 "Nota " + text(i),
