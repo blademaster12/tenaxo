@@ -7485,6 +7485,17 @@ def v11_explain():
             continue
         if not e.get("check", True):
             nocheck.append(c)
+            # (árbitro v11-C1 6) aunque el error sea de ejecución o del equipo, el ejemplo «bien» compila
+            if c not in ("K000", "K024", "K025", "K028", "K029", "K036", "K077", "K078", "K079") and not c.startswith("K9"):   # K077-K079: necesitan un módulo importado
+                f = os.path.join(tmp, f"{c}_good.tnax")
+                open(f, "w", encoding="utf-8").write(e["good"])
+                r = run(["check", f, "--json"])
+                try:
+                    j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+                except Exception:
+                    j = {}
+                if j.get("ok") is not True:
+                    wrong.append(f"{c}/good(check:false)->{j.get('code')}")
             continue
         for kind, want in (("bad", c), ("good", None)):
             f = os.path.join(tmp, f"{c}_{kind}.tnax")
