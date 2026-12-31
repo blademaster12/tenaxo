@@ -7,7 +7,7 @@
 5) fuzzing del compilador: nunca traza interna, nunca C inválido
 Uso: python3 tests/run_tests.py [--fuzz N] [--shard K/N] [--skip a,b] [--only a,b] [--list]
 """
-import atexit, json, os, random, shutil, signal, subprocess, sys, tempfile, time
+import atexit, json, os, random, re, shutil, signal, subprocess, sys, tempfile, time
 
 # Todo lo temporal de la batería (y de los tenaxo.py que lanza, vía TMPDIR) va a una sola carpeta que se borra
 # al salir, pase lo que pase: fallo de una prueba, excepción, Ctrl-C, SIGTERM, SIGHUP o SIGQUIT.
@@ -7658,6 +7658,46 @@ def v11_drain():
             check("v11/drain/media-peticion-sanitize",
                   o.startswith(b"HTTP/1.1 200 OK\r\n") and o.endswith(b"ok x=y") and rc == 0 and b"ERROR" not in se and b"LeakSanitizer" not in se,
                   repr((o[:120], rc, se[-400:])))
+def v11_docsmap():
+    """(v0.11) tools/docs_map.py: docs/MAP.md y site/llms.txt al día (--check da 0), --check detecta un cambio (da 1)
+    y cada enlace de llms.txt apunta a un archivo que existe en el repo."""
+    script = os.path.join(ROOT, "tools", "docs_map.py")
+    r = subprocess.run([sys.executable, script, "--check"], capture_output=True, text=True, timeout=60)
+    check("v11/docsmap/check-al-dia", r.returncode == 0, r.stdout[-300:] + r.stderr[-300:])
+    mapa = os.path.join(ROOT, "docs", "MAP.md")
+    llms = os.path.join(ROOT, "site", "llms.txt")
+    check("v11/docsmap/mapa-existe", os.path.isfile(mapa) and os.path.isfile(llms), "faltan MAP.md o llms.txt")
+    if not (os.path.isfile(mapa) and os.path.isfile(llms)):
+        return
+    txt_mapa = open(mapa, encoding="utf-8").read()
+    txt_llms = open(llms, encoding="utf-8").read()
+    check("v11/docsmap/aviso", "no editar a mano" in txt_mapa, txt_mapa[:120])
+    for seccion in ("# Tenaxo", "## Docs", "## Standard library", "## Examples"):
+        check(f"v11/docsmap/seccion/{seccion}", seccion in txt_llms, txt_llms[:120])
+    check("v11/docsmap/resumen", any(l.startswith("> ") for l in txt_llms.splitlines() if l), "falta la línea > resumen")
+    check("v11/docsmap/sin-rutas-locales", "/root" not in txt_llms + txt_mapa and "/home/" not in txt_llms + txt_mapa,
+          "hay una ruta local en lo generado")
+    # cada enlace de llms.txt apunta a un archivo del repo
+    enlaces = re.findall(r"\]\((https://github\.com/blademaster12/tenaxo/blob/main/[^)]+)\)", txt_llms)
+    check("v11/docsmap/hay-enlaces", len(enlaces) > 20, f"solo {len(enlaces)} enlaces")
+    faltan = [u for u in enlaces if not os.path.isfile(os.path.join(ROOT, u.split("/main/", 1)[1]))]
+    check("v11/docsmap/enlaces-existen", not faltan, f"no existen: {faltan[:5]}")
+    # --check con otra raíz: al copiar los archivos y añadir un título, debe fallar
+    tmp = tempfile.mkdtemp(prefix="v11docsmap")
+    for rel in ("README.md", "README.es.md", "SPEC.md", "DISENO.md", "CONTRIBUTING.md", "SECURITY.md",
+                "CHANGELOG.md", "AGENTS.md"):
+        shutil.copy(os.path.join(ROOT, rel), os.path.join(tmp, rel))
+    for prefijo in ("skills", "docs", "std", "ejemplos"):
+        shutil.copytree(os.path.join(ROOT, prefijo), os.path.join(tmp, prefijo))
+    os.makedirs(os.path.join(tmp, "site"), exist_ok=True)
+    shutil.copy(llms, os.path.join(tmp, "site", "llms.txt"))
+    shutil.copy(mapa, os.path.join(tmp, "docs", "MAP.md"))
+    r = subprocess.run([sys.executable, script, "--check", "--root", tmp], capture_output=True, text=True, timeout=60)
+    check("v11/docsmap/check-raiz-copia", r.returncode == 0, r.stdout[-300:] + r.stderr[-300:])
+    with open(os.path.join(tmp, "README.md"), "a", encoding="utf-8") as f:
+        f.write("\n## Un título nuevo\n")
+    r = subprocess.run([sys.executable, script, "--check", "--root", tmp], capture_output=True, text=True, timeout=60)
+    check("v11/docsmap/check-detecta-cambio", r.returncode == 1 and "MAP.md" in r.stdout, r.stdout[-300:])
     shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -7770,6 +7810,7 @@ SUITE = [
     ("v11_explain", v11_explain),
     ("v11_kv", v11_kv),
     ("v11_drain", v11_drain),
+    ("v11_docsmap", v11_docsmap),
 ]
 
 

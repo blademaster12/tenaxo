@@ -1,0 +1,79 @@
+# Tenaxo
+
+> A small, statically typed language that compiles to native binaries through C, with exact decimals, explicit errors and no ambient authority.
+
+## Docs
+
+- [README.md](https://github.com/blademaster12/tenaxo/blob/main/README.md): Introduction, examples and the quick start.
+- [README.es.md](https://github.com/blademaster12/tenaxo/blob/main/README.es.md): The same guide in Spanish.
+- [SPEC.md](https://github.com/blademaster12/tenaxo/blob/main/SPEC.md): The full specification and security model.
+- [DISENO.md](https://github.com/blademaster12/tenaxo/blob/main/DISENO.md): The original language design document.
+- [CONTRIBUTING.md](https://github.com/blademaster12/tenaxo/blob/main/CONTRIBUTING.md): How to report bugs and send changes.
+- [SECURITY.md](https://github.com/blademaster12/tenaxo/blob/main/SECURITY.md): How to report a vulnerability.
+- [CHANGELOG.md](https://github.com/blademaster12/tenaxo/blob/main/CHANGELOG.md): What changed in every release.
+- [AGENTS.md](https://github.com/blademaster12/tenaxo/blob/main/AGENTS.md): Instructions for coding agents working on the compiler.
+- [skills/tenaxo/SKILL.md](https://github.com/blademaster12/tenaxo/blob/main/skills/tenaxo/SKILL.md): The skill for coding agents: the loop, the rules and the traps.
+- [docs/BENCHMARKS.md](https://github.com/blademaster12/tenaxo/blob/main/docs/BENCHMARKS.md): Tenaxo compared with C, Node.js and Python.
+- [docs/PLATFORMS.md](https://github.com/blademaster12/tenaxo/blob/main/docs/PLATFORMS.md): Linux, macOS, Windows and WebAssembly.
+- [docs/SPEC.en.md](https://github.com/blademaster12/tenaxo/blob/main/docs/SPEC.en.md): The specification in English.
+- [docs/TUTORIAL.md](https://github.com/blademaster12/tenaxo/blob/main/docs/TUTORIAL.md): Tenaxo in 10 minutes.
+
+## Standard library
+
+- [std/csv.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/csv.tnax): CSV (RFC 4180) para Tenaxo, escrito en Tenaxo.
+- [std/html.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/html.tnax): escape y construcción de HTML mínimo para Tenaxo, escrito en Tenaxo.
+- [std/http.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/http.tnax): respuestas y enrutado para el servidor HTTP de Tenaxo (serve), escrito en Tenaxo.
+- [std/json.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/json.tnax): JSON (RFC 8259) para Tenaxo, escrito en Tenaxo.
+- [std/kv.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/kv.tnax): almacén clave-valor persistente en un archivo de texto, para Tenaxo.
+- [std/math.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/math.tnax): matemáticas enteras y decimales exactas para Tenaxo, escrito en Tenaxo.
+- [std/money.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/money.tnax): dinero exacto para Tenaxo, escrito en Tenaxo.
+- [std/path.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/path.tnax): rutas POSIX como texto, para Tenaxo, escrito en Tenaxo.
+- [std/regex.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/regex.tnax): expresiones regulares en tiempo lineal para Tenaxo, escrito en Tenaxo.
+- [std/stats.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/stats.tnax): estadística descriptiva exacta para Tenaxo, escrito en Tenaxo.
+- [std/strings.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/strings.tnax): utilidades de texto para Tenaxo, escrito en Tenaxo.
+- [std/template.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/template.tnax): plantillas HTML seguras para Tenaxo, escrito en Tenaxo.
+- [std/time.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/time.tnax): fechas y horas en UTC (calendario gregoriano proléptico) para Tenaxo.
+- [std/url.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/url.tnax): codificación y decodificación de URL (formularios y query) para Tenaxo, escrito en Tenaxo.
+
+## Examples
+
+- [ejemplos/backtest/lib/csv.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/backtest/lib/csv.tnax): CSV (RFC 4180) para Tenaxo, escrito en Tenaxo.
+- [ejemplos/backtest/main.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/backtest/main.tnax): backtester de estrategias de funding rate para perpetuos.
+- [ejemplos/cartera.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/cartera.tnax): Structs, listas, Maybe/Result, match y decimales exactos
+- [ejemplos/cli_args.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/cli_args.tnax): CLI con argumentos: APR anual de funding desde un CSV ("símbolo,tasa por 8 h", una línea por activo).
+- [ejemplos/desbordamiento.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/desbordamiento.tnax): A Tenaxo example program (desbordamiento.tnax).
+- [ejemplos/division_cero.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/division_cero.tnax): A Tenaxo example program (division_cero.tnax).
+- [ejemplos/entrada.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/entrada.tnax): Lee números de la entrada estándar y suma los válidos
+- [ejemplos/expresiones.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/expresiones.tnax): Calculadora de expresiones: enum recursivo, match exhaustivo, Map de variables y '?' para errores
+- [ejemplos/fibonacci.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/fibonacci.tnax): A Tenaxo example program (fibonacci.tnax).
+- [ejemplos/finanzas/apr.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/finanzas/apr.tnax): Módulo apr: cálculo de APR a partir de la tasa de funding de 8 h.
+- [ejemplos/finanzas/csv.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/finanzas/csv.tnax): Módulo csv: lee líneas "símbolo,tasa por 8 h".
+- [ejemplos/finanzas/main.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/finanzas/main.tnax): Funding cada 8 h -> APR anual, repartido en módulos (ejemplos/finanzas/{main,csv,apr}.tnax).
+- [ejemplos/funcional.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/funcional.tnax): Funciones como valores, lambdas que capturan valores, genéricos y map/filter/fold/sort
+- [ejemplos/funding.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/funding.tnax): Funding cada 8 h -> APR anual, con decimales exactos (Dec).
+- [ejemplos/hola.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/hola.tnax): A Tenaxo example program (hola.tnax).
+- [ejemplos/io_csv.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/io_csv.tnax): Procesa un CSV de un directorio capa y escribe un resumen en otro.
+- [ejemplos/io_eco.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/io_eco.tnax): E/S con capacidades: copia la entrada estándar a la salida numerando las líneas.
+- [ejemplos/notas/lib/html.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/notas/lib/html.tnax): escape y construcción de HTML mínimo para Tenaxo, escrito en Tenaxo.
+- [ejemplos/notas/lib/http.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/notas/lib/http.tnax): respuestas y enrutado para el servidor HTTP de Tenaxo (serve), escrito en Tenaxo.
+- [ejemplos/notas/lib/json.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/notas/lib/json.tnax): JSON (RFC 8259) para Tenaxo, escrito en Tenaxo.
+- [ejemplos/notas/lib/url.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/notas/lib/url.tnax): codificación y decodificación de URL (formularios y query) para Tenaxo, escrito en Tenaxo.
+- [ejemplos/notas/main.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/notas/main.tnax): Notas: una aplicación web completa escrita en Tenaxo.
+- [ejemplos/palabras.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/palabras.tnax): Cuenta palabras (una por línea) de la entrada: Map, sort_by con lambda, fold y '?'
+- [ejemplos/pruebas.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/pruebas.tnax): Pruebas con `tenaxo test`:  ./tenaxo.py test ejemplos/pruebas.tnax Cada `test fn` se ejecuta en su propio proceso; `run` y `build` los ignoran.
+- [ejemplos/texto.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/texto.tnax): Texto en Tenaxo v0.3: interpolación, recortes s[a..b], orden de Text y Unicode.
+- [ejemplos/tienda/lib/http.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/tienda/lib/http.tnax): respuestas y enrutado para el servidor HTTP de Tenaxo (serve), escrito en Tenaxo.
+- [ejemplos/tienda/lib/kv.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/tienda/lib/kv.tnax): almacén clave-valor persistente en un archivo de texto, para Tenaxo.
+- [ejemplos/tienda/lib/template.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/tienda/lib/template.tnax): plantillas HTML seguras para Tenaxo, escrito en Tenaxo.
+- [ejemplos/tienda/lib/url.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/tienda/lib/url.tnax): codificación y decodificación de URL (formularios y query) para Tenaxo, escrito en Tenaxo.
+- [ejemplos/tienda/main.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/tienda/main.tnax): Tienda: una aplicación web con sesiones, carrito y pedidos persistentes, escrita en Tenaxo.
+- [ejemplos/web/enum_formas.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/web/enum_formas.tnax): A sum type (`enum`) with data, read with an exhaustive `match`.
+- [ejemplos/web/errores.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/web/errores.tnax): Errors as values: `Result[T]` is `Ok(x)` or `Err(text)`, and `?` propagates a failure up to the caller without exceptions.
+- [ejemplos/web/fizzbuzz.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/web/fizzbuzz.tnax): FizzBuzz: the classic interview warm-up.
+- [ejemplos/web/genericos.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/web/genericos.tnax): Generic functions, functions as values and lambdas.
+- [ejemplos/web/mapas.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/web/mapas.tnax): Counting words of a fixed text with a Map[Text, Int].
+- [ejemplos/web/primos.tnax](https://github.com/blademaster12/tenaxo/blob/main/ejemplos/web/primos.tnax): Sieve of Eratosthenes: which numbers below 100 are prime.
+
+## Web
+
+- [Tenaxo in the browser](https://blademaster12.github.io/tenaxo/): Run the examples compiled to WebAssembly.
