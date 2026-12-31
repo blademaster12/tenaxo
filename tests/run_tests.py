@@ -8397,6 +8397,13 @@ def v11_docsmap_setext():
     except SystemExit:
         falta = True
     check("v11/docsmap/sin-marca-falla", falta)
+    for malo in ("[![CI](https://x/badge.svg)](https://x)", "# Título", "- uno dos tres cuatro", "```"):
+        try:
+            dm.resumen_readme("# T\n\n<!-- llms-summary -->\n" + malo + "\n")
+            ok_malo = False
+        except SystemExit:
+            ok_malo = True
+        check(f"v11/docsmap/marca-no-frase/{malo[:6]}", ok_malo)
     check("v11/docsmap/marca", dm.resumen_readme("# T\n\n<!-- llms-summary -->\nTenaxo is small.\nAnd safe.\n\nOther.\n")
           == "Tenaxo is small. And safe.")
     got = dm.titulos("---\nname: x\n---\n# Skill\n\nuna\ndos\n---\n")

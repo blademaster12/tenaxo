@@ -226,7 +226,12 @@ def resumen_readme(readme):
         parrafo.append(linea.strip())
     if not parrafo:
         raise SystemExit(f"docs_map: no hay ningún párrafo detrás de {MARCA_RESUMEN} en README.md")
-    return " ".join(parrafo)
+    texto = " ".join(parrafo)
+    # (árbitro v11-final2) tiene que ser una frase: no una insignia, un título, una lista, una cita, código ni solo enlaces
+    plano = re.sub(r"!?\[[^\]]*\]\([^)]*\)", "", texto).strip(" *_")
+    if (re.match(r"^(#|[-*+>|]\s|```|<)", texto) or len(re.findall(r"[A-Za-zÀ-ÿ]{2,}", plano)) < 4):
+        raise SystemExit(f"docs_map: lo que sigue a {MARCA_RESUMEN} en README.md no es una frase de resumen: {texto[:80]!r}")
+    return texto
 
 
 def generar_llms():
