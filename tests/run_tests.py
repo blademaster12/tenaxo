@@ -7313,6 +7313,62 @@ def v11_schema():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def v11_explain():
+    """(v0.11) tenaxo explain KNNN: todo código K que aparece en src/ tiene explicación en es y en; los ejemplos con
+    "check": true dan ese código (bad) y compilan (good); código desconocido = exit 2; --json; check --json lleva "explain"."""
+    import glob as _g, re
+    src = "".join(open(f, encoding="utf-8").read() for f in _g.glob(os.path.join(ROOT, "src", "*.py")))
+    codes = sorted(set(re.findall(r"K\d{3}", src)))
+    table = json.load(open(os.path.join(ROOT, "src", "explain.json"), encoding="utf-8"))
+    missing = [c for c in codes if c not in table or any(not table[c].get(l, {}).get(k) for l in ("es", "en")
+               for k in ("title", "meaning", "fix")) or not table[c].get("bad") or not table[c].get("good")]
+    check("v11/explain/todos-los-codigos", not missing and len(codes) > 90, f"faltan: {missing}")
+    extra = sorted(set(table) - set(codes))
+    check("v11/explain/sin-codigos-de-sobra", not extra, f"de sobra: {extra}")
+    tmp = tempfile.mkdtemp(prefix="v11e")
+    wrong = []
+    nocheck = []
+    for c in codes:
+        e = table.get(c)
+        if not e:
+            continue
+        if not e.get("check", True):
+            nocheck.append(c)
+            continue
+        for kind, want in (("bad", c), ("good", None)):
+            f = os.path.join(tmp, f"{c}_{kind}.tnax")
+            open(f, "w", encoding="utf-8").write(e[kind])
+            r = run(["check", f, "--json"])
+            try:
+                j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+            except Exception:
+                j = {}
+            if (want and j.get("code") != want) or (not want and j.get("ok") is not True):
+                wrong.append(f"{c}/{kind}->{j.get('code') or j.get('ok')}")
+    check("v11/explain/ejemplos-verificados", not wrong, ", ".join(wrong[:20]))
+    check("v11/explain/pocos-sin-comprobar", len(nocheck) <= 25, f"{len(nocheck)}: {nocheck}")
+    r = run(["explain", "K020"])
+    check("v11/explain/humano", r.returncode == 0 and b"K020" in r.stdout and r.stdout.count(b"fn main") >= 2, r.stdout[:200])
+    r = run(["explain", "K020", "--json", "--lang=en"])
+    j = json.loads(r.stdout or b"{}")
+    check("v11/explain/json", r.returncode == 0 and j.get("code") == "K020" and j.get("schemaVersion") == 1
+          and j.get("title") == table["K020"]["en"]["title"], r.stdout[:200])
+    r = run(["explain", "K999"])
+    check("v11/explain/desconocido", r.returncode == 2 and not r.stdout, r.stderr[:200])
+    r = run(["explain", "20", "--lang=es"])
+    check("v11/explain/sugerencia", r.returncode == 2 and b"K020" in r.stderr, r.stderr[:200])
+    r = run(["explain"])
+    check("v11/explain/sin-codigo", r.returncode == 2)
+    r = run(["explain", "K020", "--sanitize"])
+    check("v11/explain/opcion-rechazada", r.returncode == 2, r.stderr[:200])
+    f = os.path.join(tmp, "mal.tnax")
+    open(f, "w").write("fn main() {\n    print(x)\n}\n")
+    r = run(["check", f, "--json"])
+    j = json.loads(r.stdout or b"{}")
+    check("v11/explain/check-json-lo-cita", j.get("explain") == "tenaxo explain K020", r.stdout[:200])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -7419,6 +7475,7 @@ SUITE = [
     ("v10_tienda", v10_tienda),
     ("v10_random_token", v10_random_token),
     ("v11_schema", v11_schema),
+    ("v11_explain", v11_explain),
 ]
 
 

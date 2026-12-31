@@ -902,6 +902,11 @@
   "¿querías asignar? '==' compara y su resultado se pierde: para asignar usa un solo '=' (nombre = valor). ": "Did you mean to assign? '==' compares and its result is lost: to assign use a single '=' (name = value). ",
   "¿quisiste comparar con '=='? '=' solo asigna a una variable y no se usa dentro de una condición": "did you mean to compare with '=='? '=' only assigns to a variable and is not used inside a condition",
   "¿quisiste decir ": "did you mean ",
-  "índice": "index"
+  "índice": "index",
+  "tenaxo: `explain` no admite --allow, --root ni `--`": "tenaxo: `explain` does not accept --allow, --root or `--`",
+  "tenaxo: no hay ningún código '{0}' (los códigos son K seguida de tres cifras, p. ej. K020)": "tenaxo: there is no code '{0}' (codes are K followed by three digits, e.g. K020)",
+  "tenaxo: no hay ningún código '{0}'; ¿querías decir {1}?": "tenaxo: there is no code '{0}'; did you mean {1}?",
+  "tenaxo: opción desconocida '{0}' (explain solo admite --json y --lang)": "tenaxo: unknown option '{0}' (explain only accepts --json and --lang)",
+  "tenaxo: uso: tenaxo explain KNNN [--json]": "tenaxo: usage: tenaxo explain KNNN [--json]"
  }
 }
