@@ -7517,6 +7517,147 @@ def v11_explain():
     r = run(["check", f, "--json"])
     j = json.loads(r.stdout or b"{}")
     check("v11/explain/check-json-lo-cita", j.get("explain") == "tenaxo explain K020", r.stdout[:200])
+def v11_drain():
+    """(v0.11) serve(): apagado ordenado. La primera señal (SIGINT/SIGTERM) cierra el socket de escucha y drena 5 s: las
+    respuestas a medio enviar terminan, una petición a medias puede acabarse y se responde con Connection: close, y las
+    conexiones abiertas sin bytes se cierran ya. La segunda señal sale al instante. Sin señal, nada cambia."""
+    import socket
+    f = os.path.join(ROOT, "tests", "v11", "drenaje.tnax")
+    tmp = tempfile.mkdtemp(prefix="v11drain")
+    PUERTO = 18113
+
+    def arrancar(exe):
+        p = subprocess.Popen([exe, "--allow", "serve:%d" % PUERTO, "--allow", "write"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        for _ in range(200):
+            try:
+                socket.create_connection(("127.0.0.1", PUERTO), timeout=0.2).close()
+                return p
+            except OSError:
+                time.sleep(0.05)
+        p.kill()
+        p.communicate()
+        return None
+
+    def parar(p, timeout=30):
+        """Espera a que termine y devuelve (rc, stdout, stderr)."""
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, err = p.communicate()
+        return p.returncode, out, err
+
+    def leer(s):
+        out = b""
+        s.settimeout(10)
+        try:
+            while True:
+                d = s.recv(65536)
+                if not d:
+                    break
+                out += d
+        except OSError:
+            pass
+        return out
+
+    exe = os.path.join(tmp, "srv")
+    r = run(["build", f, "-o", exe], timeout=300)
+    check("v11/drain/build", r.returncode == 0, repr(r.stderr[-300:]))
+    if r.returncode:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return
+
+    # (1) petición POST a medias (cabecera con Content-Length sin el cuerpo) -> SIGTERM -> llega el resto:
+    #     la respuesta completa 200 y el proceso sale con 0
+    p = arrancar(exe)
+    if p is None:
+        check("v11/drain/arranca", False, "el servidor no arrancó")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return
+    check("v11/drain/arranca", True)
+    s = socket.create_connection(("127.0.0.1", PUERTO), timeout=5)
+    s.sendall(b"POST /eco HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n")
+    time.sleep(0.2)
+    p.send_signal(signal.SIGTERM)
+    time.sleep(0.2)
+    s.sendall(b"x=y")
+    o = leer(s)
+    s.close()
+    rc, so, se = parar(p)
+    check("v11/drain/media-peticion", o.startswith(b"HTTP/1.1 200 OK\r\n") and b"Connection: close\r\n" in o and o.endswith(b"ok x=y"), repr(o[:200]))
+    check("v11/drain/media-peticion-exit", rc == 0 and so.startswith(b"atendidas: "), repr((rc, so, se[-300:])))
+
+    # (2) tras SIGTERM no se aceptan conexiones nuevas: se rechazan o se cierran sin respuesta
+    p = arrancar(exe)
+    p.send_signal(signal.SIGTERM)
+    time.sleep(0.3)
+    try:
+        s2 = socket.create_connection(("127.0.0.1", PUERTO), timeout=2)
+        s2.settimeout(2)
+        d = s2.recv(4096)
+        s2.close()
+        check("v11/drain/nueva-rechazada", d == b"", repr(d[:80]))
+    except OSError:
+        check("v11/drain/nueva-rechazada", True)
+    rc, so, se = parar(p)
+    check("v11/drain/nueva-exit", rc == 0 and so.startswith(b"atendidas: "), repr((rc, so, se[-300:])))
+
+    # (3) una conexión abierta sin bytes no retrasa la salida más de 1 s
+    p = arrancar(exe)
+    s3 = socket.create_connection(("127.0.0.1", PUERTO), timeout=5)
+    time.sleep(0.2)
+    t0 = time.monotonic()
+    p.send_signal(signal.SIGTERM)
+    rc, so, se = parar(p)
+    dt = time.monotonic() - t0
+    s3.close()
+    check("v11/drain/vacia-rapida", rc == 0 and dt < 1.0, "%.2fs %r" % (dt, (rc, so)))
+
+    # (4) un cliente con media petición que nunca termina: se sale como mucho en ~5,5 s
+    p = arrancar(exe)
+    s4 = socket.create_connection(("127.0.0.1", PUERTO), timeout=5)
+    s4.sendall(b"POST /eco HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n")
+    time.sleep(0.2)
+    t0 = time.monotonic()
+    p.send_signal(signal.SIGTERM)
+    rc, so, se = parar(p, timeout=20)
+    dt = time.monotonic() - t0
+    s4.close()
+    check("v11/drain/plazo", rc == 0 and 4.0 <= dt <= 6.5, "%.2fs %r" % (dt, (rc, so)))
+
+    # (5) dos SIGTERM seguidos: se sale en menos de 1 s
+    p = arrancar(exe)
+    s5 = socket.create_connection(("127.0.0.1", PUERTO), timeout=5)
+    time.sleep(0.2)
+    t0 = time.monotonic()
+    p.send_signal(signal.SIGTERM)
+    p.send_signal(signal.SIGTERM)
+    rc, so, se = parar(p, timeout=20)
+    dt = time.monotonic() - t0
+    s5.close()
+    check("v11/drain/dos-senales", rc == 0 and dt < 1.0, "%.2fs %r" % (dt, (rc, so)))
+
+    # con --sanitize: el mismo caso (1) sin fugas ni errores de memoria
+    exe_s = os.path.join(tmp, "srvs")
+    r = run(["build", "--sanitize", f, "-o", exe_s], timeout=600)
+    check("v11/drain/build-sanitize", r.returncode == 0, repr(r.stderr[-300:]))
+    if r.returncode == 0:
+        p = arrancar(exe_s)
+        if p:
+            s6 = socket.create_connection(("127.0.0.1", PUERTO), timeout=5)
+            s6.sendall(b"POST /eco HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n")
+            time.sleep(0.2)
+            p.send_signal(signal.SIGTERM)
+            time.sleep(0.2)
+            s6.sendall(b"x=y")
+            o = leer(s6)
+            s6.close()
+            rc, so, se = parar(p)
+            check("v11/drain/media-peticion-sanitize",
+                  o.startswith(b"HTTP/1.1 200 OK\r\n") and o.endswith(b"ok x=y") and rc == 0 and b"ERROR" not in se and b"LeakSanitizer" not in se,
+                  repr((o[:120], rc, se[-400:])))
     shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -7628,6 +7769,7 @@ SUITE = [
     ("v11_schema", v11_schema),
     ("v11_explain", v11_explain),
     ("v11_kv", v11_kv),
+    ("v11_drain", v11_drain),
 ]
 
 

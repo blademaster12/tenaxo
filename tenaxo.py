@@ -6443,8 +6443,10 @@ PRELUDE_SERVE = r"""
    petición + cabeceras, 64 cabeceras, 1 MiB de cuerpo (Content-Length; Transfer-Encoding se rechaza con 501). La ruta y las
    cabeceras son ASCII imprimible / UTF-8 válido; el cuerpo, UTF-8 válido (si no, 400). El manejador se llama con cada
    petición completa; su respuesta se valida (estado 200..599, sin CR/LF/NUL en las cabeceras ni en el tipo; las cabeceras que
-   pone Tenaxo no se pueden poner a mano): una respuesta no válida se sustituye por un 500. SIGINT/SIGTERM paran el servidor
-   tras la petición en curso: serve devuelve Ok(peticiones atendidas). */
+   pone Tenaxo no se pueden poner a mano): una respuesta no válida se sustituye por un 500. (v0.11) La primera señal
+   (SIGINT/SIGTERM) cierra el socket de escucha y drena 5 s (K_SRV_DRAIN_MS): las respuestas a medio enviar terminan, una
+   petición a medias puede acabarse y se responde con Connection: close, y las conexiones abiertas sin bytes se cierran ya.
+   Una segunda señal durante el drenaje sale al instante. Al terminar, serve devuelve Ok(peticiones atendidas). */
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <strings.h>
@@ -6457,11 +6459,13 @@ PRELUDE_SERVE = r"""
 #define K_SRV_BODY ((size_t)1 << 20)
 #define K_SRV_MAXH 64
 #define K_SRV_TMO 10000
+#define K_SRV_DRAIN_MS 5000
 typedef struct { unsigned char *p; size_t n, cap; bool bad; } k_sb;
 typedef struct { int fd; int st; k_sb in; k_sb out; size_t off; int64_t dl; bool cont; } k_sconn;
-static volatile sig_atomic_t k_srv_stop = 0;
+/* contador de señales: la primera empieza el drenaje, la segunda lo corta */
+static volatile sig_atomic_t k_srv_sigs = 0;
 static bool k_srv_head = false;
-static void k_srv_sig(int s) { (void)s; k_srv_stop = 1; }
+static void k_srv_sig(int s) { (void)s; k_srv_sigs++; }
 static int64_t k_srv_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 static void k_sb_put(k_sb *b, const void *d, size_t n) {
     if (n == 0) return;
@@ -6646,20 +6650,43 @@ static @RI@ k_io_serve(int64_t caps, int64_t port, k_srv_cb cb, void *env) {
     struct sigaction sa_new, sa_int, sa_term;
     memset(&sa_new, 0, sizeof sa_new); sa_new.sa_handler = k_srv_sig; sigemptyset(&sa_new.sa_mask);
     sigaction(SIGINT, &sa_new, &sa_int); sigaction(SIGTERM, &sa_new, &sa_term);
-    k_srv_stop = 0;
+    k_srv_sigs = 0;
     static k_sconn cs[K_SRV_MAXC];
     memset(cs, 0, sizeof cs);
     int64_t served = 0;
-    while (!k_srv_stop) {
+    bool drain = false;            /* drenaje: no se aceptan conexiones nuevas */
+    int64_t drain_end = 0;         /* plazo del drenaje (ms, reloj monótonico) */
+    sig_atomic_t seen = 0;         /* señales ya consumidas */
+    while (true) {
+        if (k_srv_sigs > seen) {
+            /* primera señal: se cierra el socket de escucha y se drenan las conexiones;
+               una segunda (o dos de golpe): se sale ya, como antes */
+            if (drain || k_srv_sigs - seen > 1) break;
+            drain = true;
+            seen = k_srv_sigs;
+            drain_end = k_srv_now() + K_SRV_DRAIN_MS;
+            close(lfd); lfd = -1;
+        }
+        if (drain) {
+            /* en el drenaje se cierra lo que no puede terminar: conexiones abiertas sin bytes recibidos */
+            int alive = 0;
+            for (int j = 0; j < K_SRV_MAXC; j++) if (cs[j].st) {
+                if (cs[j].st == 1 && cs[j].in.n == 0) { k_srv_close(&cs[j]); continue; }
+                alive++;
+            }
+            if (alive == 0) break;
+            if (k_srv_now() >= drain_end) break;
+        }
         struct pollfd pf[K_SRV_MAXC + 1]; int ix[K_SRV_MAXC + 1], np = 0, used = 0;
         int64_t now = k_srv_now(), tmo = 500;
+        if (drain) { int64_t left = drain_end - now; if (left < tmo) tmo = left < 0 ? 0 : left; }
         for (int j = 0; j < K_SRV_MAXC; j++) if (cs[j].st) {
             used++;
             pf[np] = (struct pollfd){ cs[j].fd, (short)(cs[j].st == 1 ? POLLIN : POLLOUT), 0 }; ix[np++] = j;
             int64_t left = cs[j].dl - now;
             if (left < tmo) tmo = left < 0 ? 0 : left;
         }
-        if (used == K_SRV_MAXC) {
+        if (!drain && used == K_SRV_MAXC) {
             /* todas las ranuras ocupadas: si hay conexiones esperando, se cierra la que lleva más tiempo sin terminar de enviar
                su petición (slowloris: las conexiones lentas no pueden dejar fuera a las nuevas durante 10 s) */
             struct pollfd lp = { lfd, POLLIN, 0 };
@@ -6669,7 +6696,7 @@ static @RI@ k_io_serve(int64_t caps, int64_t port, k_srv_cb cb, void *env) {
                 if (old >= 0) { k_srv_close(&cs[old]); used--; for (int q = 0; q < np; q++) if (ix[q] == old) { pf[q].fd = -1; } }
             }
         }
-        if (used < K_SRV_MAXC) { pf[np] = (struct pollfd){ lfd, POLLIN, 0 }; ix[np++] = -1; }
+        if (!drain && used < K_SRV_MAXC) { pf[np] = (struct pollfd){ lfd, POLLIN, 0 }; ix[np++] = -1; }
         int r = poll(pf, (nfds_t)np, (int)tmo);
         if (r < 0) { if (errno == EINTR) continue; break; }
         now = k_srv_now();
@@ -6711,7 +6738,7 @@ static @RI@ k_io_serve(int64_t caps, int64_t port, k_srv_cb cb, void *env) {
         }
     }
     for (int j = 0; j < K_SRV_MAXC; j++) if (cs[j].st) k_srv_close(&cs[j]);
-    close(lfd);
+    if (lfd >= 0) close(lfd);
     sigaction(SIGINT, &sa_int, NULL); sigaction(SIGTERM, &sa_term, NULL);
     return (@RI@){ .ok = true, .v = served };
 }
