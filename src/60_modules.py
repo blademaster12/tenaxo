@@ -351,7 +351,7 @@ def link_program(src, path, root=None, key=None):
                             continue
                         raise TenaxoError("K085", "`main` solo existe en el módulo principal", tok.line, tok.col,
                                         f"'{m.key}' es un módulo: quita su main o llámalo de otra forma")
-                    if nm in BUILTINS or nm == "None" or (io0 and (nm in IO_FNS or nm in IO_TYPES)):
+                    if nm in BUILTINS or nm == "None" or nm == "deprecated" or (io0 and (nm in IO_FNS or nm in IO_TYPES)):
                         raise TenaxoError("K011", f"la función '{nm}' ya existe o es interna", tok.line, tok.col)
                     dup(nm, tok, "la función")
                 else:

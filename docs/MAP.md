@@ -29,7 +29,7 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
 
 ## `SPEC.md`
 
-- Tenaxo v0.10 — especificación y modelo de seguridad
+- Tenaxo v0.11 — especificación y modelo de seguridad
   - 1. Léxico y límites del compilador
   - 2. Tipos
   - 3. Reglas que el compilador comprueba
@@ -42,6 +42,7 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
     - `tenaxo test ARCHIVO [--allow CAP]… [--filter=TEXTO] [--jobs=N] [--root DIR] [--sanitize] [--mem-limit=MB] [--json]`
     - Mensajes con sugerencias
   - 5e. Novedades de v0.5
+  - 5f. Novedades de v0.11 (ideas tomadas de OpenClaw)
   - 6. Códigos de salida
   - 6b. Códigos de error nuevos en v0.3
   - 6c. Códigos de error nuevos en H5/H6
@@ -76,6 +77,7 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
 ## `CHANGELOG.md`
 
 - Changelog
+  - 0.11.0 — 2026-12-31
   - 0.10.0 — 2026-12-30
   - 0.9.0 — 2026-12-30
   - 0.8.0 — 2026-12-30
@@ -114,7 +116,7 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
 
 ## `docs/SPEC.en.md`
 
-- Tenaxo v0.10 — Specification and Security Model
+- Tenaxo v0.11 — Specification and Security Model
   - 1. Lexical rules and compiler limits
   - 2. Types
   - 3. Rules the compiler checks
@@ -127,6 +129,7 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
     - `tenaxo test ARCHIVO [--allow CAP]… [--filter=TEXTO] [--jobs=N] [--root DIR] [--sanitize] [--mem-limit=MB] [--json]`
     - Messages with suggestions
   - 5e. What's new in v0.5
+  - 5f. What's new in v0.11 (ideas taken from OpenClaw)
   - 6. Exit codes
   - 6b. New error codes in v0.3
   - 6c. New error codes in H5/H6

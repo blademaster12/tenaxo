@@ -12,7 +12,7 @@ New: tools (ideas taken from OpenClaw)
 - Every `--json` object has `"schemaVersion": 1`.
 - `tenaxo self-update`: versioned installs with a sha256 check, a smoke test, an atomic switch and `--rollback`. Releases now ship `tenaxo.py` and `SHA256SUMS`.
 - `llms.txt` and a documentation map (`docs/MAP.md`), generated and checked in CI.
-@@DEPREC_CH@@
+- `deprecated("use new(); removed in 0.13")` as the first statement of a function: every call warns (`W001`, with file:line:col), the program and its C stay the same; `--deny-warnings` turns warnings into exit 1 (for CI).
 Changed
 - `std/kv`: files carry an integrity seal (FNV-1a 64); a changed or truncated file is an `Err` instead of loading silently. Old files still load.
 - `serve`/`serve_state`: SIGINT/SIGTERM now drain for up to 5 s (half-sent responses finish, no new connections); a second signal exits at once.

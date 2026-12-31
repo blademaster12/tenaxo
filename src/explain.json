@@ -569,6 +569,21 @@
   },
   "good": "fn f(x: Int) -> Int {\n    requires(x > 0)\n    return x\n}\n\nfn main() {\n    print(f(1))\n}\n"
  },
+ "K038": {
+  "bad": "fn vieja(x: Int) -> Int {\n    deprecated(\"se quita en \\(x)\")\n    return x\n}\n\nfn main() {\n    print(vieja(1))\n}\n",
+  "check": true,
+  "en": {
+   "fix": "Put one fixed quoted text, for example deprecated(\"use new(); removed in 0.13\"), only once at the start of the body.",
+   "meaning": "The deprecated(...) statement marks a function as obsolete and its argument must be a single quoted text, without interpolation. It also fails if the function has more than one deprecated().",
+   "title": "deprecated() needs a literal text"
+  },
+  "es": {
+   "fix": "Pon un solo texto fijo entre comillas, por ejemplo deprecated(\"usa nueva(); se quita en 0.13\"), y déjalo una sola vez al principio del cuerpo.",
+   "meaning": "La sentencia deprecated(...) marca una función como obsoleta y su argumento tiene que ser un único texto entre comillas, sin interpolación. También falla si la función tiene más de un deprecated().",
+   "title": "deprecated() necesita un texto literal"
+  },
+  "good": "fn vieja(x: Int) -> Int {\n    deprecated(\"usa nueva(); se quita en 0.13\")\n    return x\n}\n\nfn main() {\n    print(vieja(1))\n}\n"
+ },
  "K040": {
   "bad": "pure fn f() -> Int {\n    print(\"hola\")\n    return 1\n}\nfn main() {\n    print(f())\n}\n",
   "check": true,

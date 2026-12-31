@@ -8097,6 +8097,165 @@ def v11_selfupdate():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def v11_deprecated():
+    """(v0.11) deprecated("texto") en el cuerpo de una fn: cada llamada avisa (W001) en stderr, el programa sigue
+    igual (el C es idéntico) y con --deny-warnings el código de salida es 1 (sin ejecutar ni escribir nada)."""
+    tmp = tempfile.mkdtemp(prefix="v11dep")
+    dep = os.path.join(tmp, "dep.tnax")
+    # la fn obsoleta y dos sitios de llamada (línea 7 y línea 9)
+    open(dep, "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa nueva(); se quita en 0.13")\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() {\n'
+        '    let a = vieja(1)\n'
+        '    print(a)\n'
+        '    print(vieja(2))\n'
+        '}\n')
+    r = run(["check", dep])
+    err = r.stderr.decode()
+    check("v11/deprecated/aviso", r.returncode == 0 and "W001" in err, repr(err[:300]))
+    check("v11/deprecated/linea-y-columna", f"{dep}:7:13: aviso W001" in err, repr(err[:300]))
+    check("v11/deprecated/texto", "'vieja' está obsoleta: usa nueva(); se quita en 0.13" in err, repr(err[:300]))
+    check("v11/deprecated/varios-sitios", err.count("aviso W001") == 2 and f"{dep}:9:11: aviso W001" in err, repr(err[:300]))
+    # --deny-warnings: sale con 1 y no ejecuta nada
+    r = run(["run", "--deny-warnings", dep])
+    check("v11/deprecated/deny-run", r.returncode == 1 and r.stdout == b"" and "W001" in r.stderr.decode(), repr(r.stdout[:200]))
+    r = run(["check", "--deny-warnings", dep])
+    check("v11/deprecated/deny-check", r.returncode == 1 and "W001" in r.stderr.decode(), repr(r.stderr[:200]))
+    # sin la opción: el programa se ejecuta igual (su salida no cambia) y sale con 0
+    r = run(["run", dep])
+    check("v11/deprecated/run-ok", r.returncode == 0 and r.stdout == b"2\n3\n", repr(r.stdout[:200]))
+    # la misma fn sin la sentencia deprecated: el programa se comporta igual
+    open(os.path.join(tmp, "plain.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() {\n'
+        '    let a = vieja(1)\n'
+        '    print(a)\n'
+        '    print(vieja(2))\n'
+        '}\n')
+    r2 = run(["run", os.path.join(tmp, "plain.tnax")])
+    check("v11/deprecated/salida-igual", r2.returncode == 0 and r2.stdout == r.stdout, repr(r2.stdout[:200]))
+    # el C generado es idéntico: la sentencia deprecated("...") no genera nada
+    # (el archivo sin la sentencia lleva un comentario en su lugar: las líneas del código no cambian y el C tampoco)
+    open(os.path.join(tmp, "c.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa nueva(); se quita en 0.13")\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() {\n'
+        '    let a = vieja(1)\n'
+        '    print(a)\n'
+        '    print(vieja(2))\n'
+        '}\n')
+    open(os.path.join(tmp, "c2.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    // (sin aviso de deprecación)\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() {\n'
+        '    let a = vieja(1)\n'
+        '    print(a)\n'
+        '    print(vieja(2))\n'
+        '}\n')
+    c1 = run(["c", os.path.join(tmp, "c.tnax")]).stdout
+    c2 = run(["c", os.path.join(tmp, "c2.tnax")]).stdout
+    check("v11/deprecated/c-identico", c1 == c2 and len(c1) > 0, f"{len(c1)} vs {len(c2)}")
+    # --json: el campo warnings aparece solo si hay avisos
+    j = json.loads(run(["check", dep, "--json"]).stdout.decode().strip().splitlines()[-1])
+    check("v11/deprecated/json-warnings", j.get("ok") is True and len(j.get("warnings", [])) == 2
+          and j["warnings"][0]["code"] == "W001" and j["warnings"][0]["line"] == 7 and j["warnings"][0]["col"] == 13
+          and j["warnings"][0]["file"] == dep and j["warnings"][0]["message"], repr(j)[:400])
+    j = json.loads(run(["check", os.path.join(tmp, "plain.tnax"), "--json"]).stdout.decode().strip().splitlines()[-1])
+    check("v11/deprecated/json-sin-warnings", j.get("ok") is True and "warnings" not in j, repr(j)[:200])
+    # desde otro módulo (con import): el aviso sale en el sitio de la llamada, con el alias del módulo
+    os.makedirs(os.path.join(tmp, "proy"), exist_ok=True)
+    open(os.path.join(tmp, "proy", "lib.tnax"), "w").write(
+        'pub fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa nueva(); se quita en 0.13")\n'
+        '    return x + 1\n'
+        '}\n')
+    open(os.path.join(tmp, "proy", "main.tnax"), "w").write(
+        'import "lib.tnax"\n'
+        '\n'
+        'fn main() {\n'
+        '    print(lib.vieja(1))\n'
+        '}\n')
+    r = run(["check", os.path.join(tmp, "proy", "main.tnax"), "--root", os.path.join(tmp, "proy")])
+    err = r.stderr.decode()
+    check("v11/deprecated/modulo", r.returncode == 0 and err.count("aviso W001") == 1
+          and "'lib.vieja' está obsoleta" in err and "main.tnax:4:15: aviso W001" in err, repr(err[:300]))
+    # como valor (a map/filter): también avisa
+    open(os.path.join(tmp, "valor.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa nueva(); se quita en 0.13")\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() {\n'
+        '    print(map([1, 2], vieja))\n'
+        '}\n')
+    r = run(["check", os.path.join(tmp, "valor.tnax")])
+    check("v11/deprecated/como-valor", r.returncode == 0 and r.stderr.decode().count("aviso W001") == 1
+          and "'vieja' está obsoleta" in r.stderr.decode(), repr(r.stderr[:300]))
+    # K038: el texto tiene que ser un literal sin interpolación
+    open(os.path.join(tmp, "k38.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa " + text(x))\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() { print(vieja(1)) }\n')
+    r = run(["check", os.path.join(tmp, "k38.tnax")])
+    check("v11/deprecated/k038", r.returncode == 1 and b"K038" in r.stderr, repr(r.stderr[:300]))
+    # K038: dos deprecated() en el mismo cuerpo
+    open(os.path.join(tmp, "k38b.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    deprecated("a")\n'
+        '    deprecated("b")\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() { print(vieja(1)) }\n')
+    r = run(["check", os.path.join(tmp, "k38b.tnax")])
+    check("v11/deprecated/k038-dos", r.returncode == 1 and b"K038" in r.stderr, repr(r.stderr[:300]))
+    # doc: la fn obsoleta lo dice bajo la firma
+    open(os.path.join(tmp, "doc.tnax"), "w").write(
+        '// Una fn vieja.\n'
+        'pub fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa nueva(); se quita en 0.13")\n'
+        '    return x + 1\n'
+        '}\n')
+    md = run(["doc", os.path.join(tmp, "doc.tnax")]).stdout.decode()
+    check("v11/deprecated/doc", "**Obsoleta:** usa nueva(); se quita en 0.13" in md and 'deprecated("usa nueva(); se quita en 0.13")' in md, repr(md[:400]))
+    # fmt: la sentencia se conserva
+    r = run(["fmt", os.path.join(tmp, "doc.tnax")])
+    check("v11/deprecated/fmt", r.returncode == 0 and 'deprecated("usa nueva(); se quita en 0.13")' in r.stdout.decode(), repr(r.stdout[:300]))
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_deprec_text():
+    """(v0.11) El texto de deprecated("...") sale tal cual en inglés: no se traduce aunque coincida con un mensaje."""
+    tmp = tempfile.mkdtemp(prefix="v11dt")
+    f = os.path.join(tmp, "c.tnax")
+    open(f, "w").write('fn v(x: Int) -> Int {\n    deprecated("el archivo o una carpeta de la ruta no existe")\n    return x\n}\n'
+                       'fn main() {\n    print(v(1))\n}\n')
+    r = run(["check", f, "--lang=en"])
+    check("v11/deprec-text/en", b"warning W001: 'v' is deprecated: el archivo o una carpeta de la ruta no existe" in r.stderr, r.stderr[:300])
+    r = run(["check", f, "--json", "--lang=en"])
+    j = json.loads(r.stdout or b"{}")
+    check("v11/deprec-text/json", [w.get("message") for w in j.get("warnings", [])] ==
+          ["'v' is deprecated: el archivo o una carpeta de la ruta no existe"], r.stdout[:300])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -8211,6 +8370,8 @@ SUITE = [
     ("v11_timings", v11_timings),
     ("v11_ccissues", v11_ccissues),
     ("v11_selfupdate", v11_selfupdate),
+    ("v11_deprecated", v11_deprecated),
+    ("v11_deprec_text", v11_deprec_text),
 ]
 
 

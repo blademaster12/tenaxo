@@ -495,6 +495,17 @@ class Liveness:
 CLASH_HINT = "funciones, structs, enums y variantes comparten nombres: cada uno se declara una sola vez en el archivo"
 
 
+def deprecation_of(f):
+    """(v0.11) Texto del aviso de deprecación de una fn: el de su sentencia deprecated("..."), si la tiene; si no, None.
+    La sentencia va entre las primeras del cuerpo (como requires/ensures), pero puede estar en cualquier orden amongstas."""
+    for s in f.get("body", ()):
+        if not (s.get("k") == "exprstmt" and s.get("expr", {}).get("contract_")):
+            break                      # los contratos van todos al principio del cuerpo: aquí ya no hay ninguno
+        if s["expr"]["contract_"] == "deprecated":
+            return s["expr"].get("depre_txt", "")
+    return None
+
+
 class Gen:
     """Comprobador de tipos + generador de C plano (forma A-normal).
     Cada subexpresión con trabajo se guarda en un temporal en su propia línea de C, en orden de
@@ -507,6 +518,7 @@ class Gen:
         items = [it for it in items if it["k"] != "test"]
         self.files = files              # (H7) rutas de los módulos por índice (solo si hay más de uno): errores en ejecución
         self.structs, self.fns, self.enums, self.variants = {}, {}, {}, {}
+        self.warnings = []             # (v0.11) avisos del compilador (W001: llamada a una fn obsoleta)
         self.types = {}
         self.mangle_memo = {}
         self.reach_memo, self.reach_order = {}, [0]
@@ -568,9 +580,16 @@ class Gen:
             else:
                 self.name_clash(it, tok, self.structs, self.enums)
                 if (it["name"] in self.fns or it["name"] in BUILTINS or it["name"] == "None"
+                        or it["name"] == "deprecated"        # (v0.11) reservado: es el aviso de deprecación
                         or (self.io and it["name"] in IO_FNS)):
                     raise TenaxoError("K011", f"la función '{it['name']}' ya existe o es interna", tok.line, tok.col)
                 self.fns[it["name"]] = it
+        # (v0.11) funciones con aviso de deprecación: su nombre interno -> (nombre escrito, texto del aviso)
+        self.deprecated = {}
+        for f in self.fns.values():
+            dt = deprecation_of(f)
+            if dt is not None:
+                self.deprecated[f["name"]] = (f.get("plain", f["name"]), dt)
         for e in self.enums.values():
             seen = set()
             for i, (vn, vts, vtok) in enumerate(e["variants"]):
@@ -860,6 +879,26 @@ class Gen:
 
     def err(self, code, msg, tok, hint=""):
         raise TenaxoError(code, msg, tok.line, tok.col, hint)
+
+    def warn(self, code, msg, tok):
+        """(v0.11) Un aviso: no detiene la compilación (el programa funciona igual), pero se escribe en stderr y
+        con --deny-warnings hace salir con 1. Un aviso por sitio de llamada (el mismo sitio no se repite: una fn
+        genérica se comprueba y se instancia varias veces, pero el aviso es uno)."""
+        w = {"code": code, "line": tok.line, "col": tok.col, "message": msg}
+        key = (w["code"], w["line"], w["col"], w["message"])
+        if any((x["code"], x["line"], x["col"], x["message"]) == key for x in self.warnings):
+            return
+        self.warnings.append(w)
+
+    def depre_warn(self, n, tok, qual=None):
+        """(v0.11) Aviso W001 por cada llamada (o uso como valor) de una fn marcada con deprecated("...").
+        El nombre que sale es el escrito por quien usa la fn: si viene de otro módulo, con su alias (`mod.f`)."""
+        d = self.deprecated.get(n)
+        if d is None:
+            return
+        plain, txt = d
+        name = f"{qual}.{plain}" if qual else plain
+        self.warn("W001", f"'{name}' está obsoleta: {txt}", tok)
 
     # ----- emisión
     def emit(self, s):
@@ -1277,7 +1316,7 @@ class Gen:
             if e["name"] in self.variants:
                 return self.construct(e["name"], None, tok, L)
             if e["name"] in self.fns:
-                return self.fn_value(e["name"], tok, want)
+                return self.fn_value(e["name"], tok, want, e.get("qual"))
             v = self.lookup(e["name"], tok)
             return v["c"], v["type"]
         if k == "map":
@@ -1689,8 +1728,10 @@ class Gen:
             self.queue.append((f, dict(sub), cname, tok))
         return self.instances[key], ftype
 
-    def fn_value(self, n, tok, want):
+    def fn_value(self, n, tok, want, qual=None):
         f = self.fns[n]
+        # (v0.11) usar una fn obsoleta como valor (p. ej. a map/filter) también avisa
+        self.depre_warn(n, tok, qual)
         if f["tvars"]:
             if not (isinstance(want, tuple) and want[0] == "Fn" and len(want[1]) == len(f["params"])):
                 self.err("K071", f"'{n}' es genérica: aquí no se sabe con qué tipos usarla", tok,
@@ -2033,11 +2074,13 @@ class Gen:
             c, t = (self.read_ex if n == "get" else self.ex)(args[0])
             return self.list_builtin(n, c, t, args, tok, L, arity)
         f = self.fns.get(n)
-        if not f and n in ("requires", "ensures"):
+        if not f and n in ("requires", "ensures", "deprecated"):
             self.err("K037", f"{n}() solo va al principio del cuerpo de una fn con nombre (antes de cualquier otra instrucción; no en lambdas ni en tests)", tok,
-                     "pon los requires(...) y ensures(...) en las primeras líneas de la función")
+                     "pon los requires(...), ensures(...) y deprecated(...) en las primeras líneas de la función")
         if not f:
             self.err("K043", f"la función '{n}' no existe", tok, dym_hint(n, self.near_fns(tok) + self.near_vars(tok)))
+        # (v0.11) llamada a una fn obsoleta: un aviso (W001) por sitio de llamada; el programa sigue igual
+        self.depre_warn(n, tok, e.get("qual"))
         return self.call_fn(f, n, args, tok, L, tail)
 
     def contract_msg(self, e):
@@ -2051,8 +2094,11 @@ class Gen:
 
     def contract(self, e, L):
         """(v0.9) requires(cond): se comprueba al entrar en la función; si es falso, error de ejecución (código 70) con el texto
-        del contrato. ensures(cond) no genera nada aquí: lo comprueba cada `return` (Gen.ensure_return)."""
+        del contrato. ensures(cond) no genera nada aquí: lo comprueba cada `return` (Gen.ensure_return).
+        (v0.11) deprecated("texto") no genera NADA: es solo el aviso de que la fn está obsoleta (el C es idéntico)."""
         n, args, tok = e["contract_"], e["args"], e["tok"]
+        if n == "deprecated":
+            return "", None
         if len(args) != 1:
             self.err("K037", f"{n}() recibe 1 valor (una condición Bool) y recibió {len(args)}", tok)
         if n == "ensures":

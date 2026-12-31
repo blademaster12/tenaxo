@@ -37,6 +37,7 @@ Usage:
 Options: --sanitize (ASan+UBSan, for testing), --mem-limit=MB (16..1024, default 1024; only run, build and test),
           --debug (with run, build and test: show gcc's output if the generated C fails, and gcc warnings that are not errors), --json (all subcommands),
           --fast (run, build and test: compile without optimizing, faster while developing),
+          --deny-warnings (run, build, check and test: if there are compiler warnings, they are printed and the exit code is 1),
           --wasm (build: WebAssembly WASI with clang, e.g. node tools/run-wasm.mjs or wasmtime; `use io` works, http does not),
           --timings (check, c, run, build and test: measures the time of each phase and writes it at the end to stderr: "timings: lex 1.2 ms · ..."),
           --lang=en|es (language of the messages; default: TENAXO_LANG, else the locale: Spanish for es_*, English otherwise)
