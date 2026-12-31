@@ -127,7 +127,7 @@ def py_desescapa(s, linea, que):
     while i < n:
         if s[i] == BS:
             if i + 1 >= n:
-                return None, "KV: barra invertida suelta al final de la %s (línea %d)" % (que, linea)
+                return None, "KV: barra invertida suelta al final %s (línea %d)" % ("del valor" if que == "el valor" else "de " + que, linea)
             d = s[i + 1]
             if d == BS:
                 out.append(BS)

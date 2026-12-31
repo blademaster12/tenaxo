@@ -183,6 +183,14 @@ pure fn largo_utf8(b: Int) -> Int {
     return 1
 }
 
+// «de la clave» / «del valor» para los mensajes de error
+pure fn de_que(que: Text) -> Text {
+    if que == "el valor" {
+        return "del valor"
+    }
+    return "de " + que
+}
+
 // desescapa(s, linea, que): desescapa la clave (que = "la clave") o el valor (que = "el valor") de una
 // línea. `\\` es `\`, `\t` tab, `\n` salto de línea y `\r` CR; cualquier otro escape o una barra
 // final suelta es un error con el número de línea.
@@ -200,7 +208,7 @@ pure fn desescapa(s: Text, linea: Int, que: Text) -> Trozo {
             if i + 1 >= n {
                 return Trozo {
                     valor: "",
-                    error: falla("barra invertida suelta al final de la \(que)", linea),
+                    error: falla("barra invertida suelta al final " + de_que(que), linea),
                 }
             }
             let d = at(s, i + 1)
