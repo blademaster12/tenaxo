@@ -7704,14 +7704,6 @@ def v11_doctor():
     ids = ("cc/gcc", "cc/clang", "wasm/clang", "cache/dir", "tmp/ram", "tmp/space", "locale", "python")
     tmp = tempfile.mkdtemp(prefix="v11doctor")
     r = run(["doctor", "--json"])
-def v11_timings():
-    """(v0.11) --timings: mide el tiempo de cada fase (lex, parse, modules, check+codegen, cc/cache, install, run, tests, total).
-    La línea `tiempos:` va a stderr al final; con --json el objeto final lleva "timings". Sin la opción no cambia nada."""
-    tmp = tempfile.mkdtemp(prefix="v11t")
-    f = os.path.join(tmp, "p.tnax")
-    open(f, "w").write('fn main() {\n    print("hola")\n}\n')
-    # (1) check --timings --json: las fases y el total, y la suma de las fases no pasa del total
-    r = run(["check", f, "--timings", "--json"])
     try:
         j = json.loads(r.stdout.decode().strip().splitlines()[-1])
     except Exception:
@@ -7760,6 +7752,21 @@ def v11_timings():
     out = r.stdout.decode()
     check("v11/doctor/en", r.returncode == 0 and "the language of the messages is en" in out
           and "idioma de los mensajes" not in out, out[:400])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_timings():
+    """(v0.11) --timings: mide el tiempo de cada fase (lex, parse, modules, check+codegen, cc/cache, install, run, tests, total).
+    La línea `tiempos:` va a stderr al final; con --json el objeto final lleva "timings". Sin la opción no cambia nada."""
+    tmp = tempfile.mkdtemp(prefix="v11t")
+    f = os.path.join(tmp, "p.tnax")
+    open(f, "w").write('fn main() {\n    print("hola")\n}\n')
+    # (1) check --timings --json: las fases y el total, y la suma de las fases no pasa del total
+    r = run(["check", f, "--timings", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
     tm = j.get("timings") or {}
     fases = ("lex", "parse", "check+codegen", "total")
     check("v11/timings/check-json", r.returncode == 0 and all(k in tm for k in fases),
