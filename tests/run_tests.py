@@ -8253,6 +8253,22 @@ def v11_deprec_text():
     j = json.loads(r.stdout or b"{}")
     check("v11/deprec-text/json", [w.get("message") for w in j.get("warnings", [])] ==
           ["'v' is deprecated: el archivo o una carpeta de la ruta no existe"], r.stdout[:300])
+    # (árbitro v11-B M1/m1) `tenaxo doc`: un `//` dentro del texto no lo corta, los escapes se decodifican y el Markdown se escapa
+    g = os.path.join(tmp, "d.tnax")
+    open(g, "w").write('pub fn vieja(x: Int) -> Int {\n    deprecated("ver https://x.com/a, usa \\"nueva\\" *ya*")\n    return x\n}\n'
+                       'fn main() {\n    print(vieja(1))\n}\n')
+    r = run(["doc", g, "--lang=es"])
+    check("v11/deprec-text/doc", '**Obsoleta:** ver https://x.com/a, usa "nueva" \\*ya\\*' in r.stdout.decode(), r.stdout[-300:])
+    # (árbitro v11-B F1) en el mismo proceso, main() con --timings y luego sin él: la segunda no mide nada
+    code = ("import importlib.util, io, contextlib, sys\n"
+            "s = importlib.util.spec_from_file_location('tx', sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+            "for extra in (['--timings'], [], ['--timings']):\n"
+            "    o, e = io.StringIO(), io.StringIO()\n"
+            "    with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):\n"
+            "        m.main(['tenaxo', 'check', sys.argv[2], '--json'] + extra)\n"
+            "    print(int('timings' in o.getvalue()), e.getvalue().count('lex '))\n")
+    r = subprocess.run([sys.executable, "-c", code, TENAXO[-1], g], capture_output=True, timeout=120)
+    check("v11/deprec-text/timings-en-proceso", r.stdout.split() == [b"1", b"1", b"0", b"0", b"1", b"1"], r.stdout + r.stderr[-300:])
     shutil.rmtree(tmp, ignore_errors=True)
 
 

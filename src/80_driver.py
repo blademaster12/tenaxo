@@ -1020,10 +1020,14 @@ def doc_markdown(text, title):
             while "{" in ln and not ln.rstrip().endswith("}") and q < n and re.match(r"    (requires|ensures|deprecated)\(", lines[q]):
                 if lines[q].startswith("    deprecated("):
                     # (v0.11) el texto del aviso: lo que va entre comillas
-                    txt = lines[q].split("//", 1)[0].strip()[len("deprecated("):].rstrip().rstrip(")").strip()
-                    if txt.startswith('"') and txt.endswith('"') and len(txt) >= 2:
-                        txt = txt[1:-1]
-                    depre = txt
+                    # (árbitro v11-B M1) con el lexer: un `//` dentro del texto (una URL) no es un comentario y los
+                    # escapes (\" \\ \n…) se decodifican; en Markdown se escapan los caracteres con significado
+                    try:
+                        st = next((t for t in lex(lines[q].strip()) if t.kind == "str"), None)
+                        txt = decode_string(st).decode("utf-8", "replace") if st is not None else ""
+                    except TenaxoError:
+                        txt = ""
+                    depre = re.sub(r"([\\`*_\[\]<>|])", r"\\\1", " ".join(txt.split()))
                 sig.append(lines[q])
                 q += 1
         else:
@@ -1651,6 +1655,7 @@ def main(argv):
         if TIMINGS:         # sin ninguna fase medida (error de uso, opción no válida) no hay línea de tiempos
             with _Hold():       # una señal no corta la línea de tiempos a medias
                 print(timings_line(), file=sys.stderr)
+        timings_stop()      # (árbitro v11-B F1) otra llamada a main() en el mismo proceso sin --timings no mide nada
 
 
 def _main(argv):

@@ -8,6 +8,7 @@ import time
 TIMINGS_ON = False        # ¿está activo `--timings`?
 TIMINGS = {}              # fase -> milisegundos (acumulado)
 _T0 = [0.0]              # instante de arranque (perf_counter)
+_PATCHED = [False]       # ¿ya están puestos los cronómetros? (timings_patch)
 
 
 def timings_start():
@@ -16,6 +17,13 @@ def timings_start():
     TIMINGS_ON = True
     TIMINGS.clear()
     _T0[0] = time.perf_counter()
+
+
+def timings_stop():
+    """Apaga el registro (al salir de main()): sin --timings no se mide ni se escribe nada."""
+    global TIMINGS_ON
+    TIMINGS_ON = False
+    TIMINGS.clear()
 
 
 def timings_add(name, ms):
@@ -86,8 +94,9 @@ def timings_patch():
     `compile_src` abarca las otras tres fases, así que su tiempo se mide entero y se le resta lo ya medido:
     la fase `check+codegen` es lo que queda (comprobación de tipos y generación del C)."""
     global lex, Parser, read_confined, compile_src
-    if not TIMINGS_ON:
+    if not TIMINGS_ON or _PATCHED[0]:      # (árbitro v11-B F1) una sola vez por proceso: sin envolver dos veces
         return
+    _PATCHED[0] = True
     lex = _timed("lex", lex)
     Parser.program = _timed("parse", Parser.program)
     read_confined = _timed("modules", read_confined)

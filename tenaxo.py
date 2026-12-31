@@ -9370,6 +9370,7 @@ import time
 TIMINGS_ON = False        # ¿está activo `--timings`?
 TIMINGS = {}              # fase -> milisegundos (acumulado)
 _T0 = [0.0]              # instante de arranque (perf_counter)
+_PATCHED = [False]       # ¿ya están puestos los cronómetros? (timings_patch)
 
 
 def timings_start():
@@ -9378,6 +9379,13 @@ def timings_start():
     TIMINGS_ON = True
     TIMINGS.clear()
     _T0[0] = time.perf_counter()
+
+
+def timings_stop():
+    """Apaga el registro (al salir de main()): sin --timings no se mide ni se escribe nada."""
+    global TIMINGS_ON
+    TIMINGS_ON = False
+    TIMINGS.clear()
 
 
 def timings_add(name, ms):
@@ -9448,8 +9456,9 @@ def timings_patch():
     `compile_src` abarca las otras tres fases, así que su tiempo se mide entero y se le resta lo ya medido:
     la fase `check+codegen` es lo que queda (comprobación de tipos y generación del C)."""
     global lex, Parser, read_confined, compile_src
-    if not TIMINGS_ON:
+    if not TIMINGS_ON or _PATCHED[0]:      # (árbitro v11-B F1) una sola vez por proceso: sin envolver dos veces
         return
+    _PATCHED[0] = True
     lex = _timed("lex", lex)
     Parser.program = _timed("parse", Parser.program)
     read_confined = _timed("modules", read_confined)
@@ -10810,10 +10819,14 @@ def doc_markdown(text, title):
             while "{" in ln and not ln.rstrip().endswith("}") and q < n and re.match(r"    (requires|ensures|deprecated)\(", lines[q]):
                 if lines[q].startswith("    deprecated("):
                     # (v0.11) el texto del aviso: lo que va entre comillas
-                    txt = lines[q].split("//", 1)[0].strip()[len("deprecated("):].rstrip().rstrip(")").strip()
-                    if txt.startswith('"') and txt.endswith('"') and len(txt) >= 2:
-                        txt = txt[1:-1]
-                    depre = txt
+                    # (árbitro v11-B M1) con el lexer: un `//` dentro del texto (una URL) no es un comentario y los
+                    # escapes (\" \\ \n…) se decodifican; en Markdown se escapan los caracteres con significado
+                    try:
+                        st = next((t for t in lex(lines[q].strip()) if t.kind == "str"), None)
+                        txt = decode_string(st).decode("utf-8", "replace") if st is not None else ""
+                    except TenaxoError:
+                        txt = ""
+                    depre = re.sub(r"([\\`*_\[\]<>|])", r"\\\1", " ".join(txt.split()))
                 sig.append(lines[q])
                 q += 1
         else:
@@ -11441,6 +11454,7 @@ def main(argv):
         if TIMINGS:         # sin ninguna fase medida (error de uso, opción no válida) no hay línea de tiempos
             with _Hold():       # una señal no corta la línea de tiempos a medias
                 print(timings_line(), file=sys.stderr)
+        timings_stop()      # (árbitro v11-B F1) otra llamada a main() en el mismo proceso sin --timings no mide nada
 
 
 def _main(argv):
