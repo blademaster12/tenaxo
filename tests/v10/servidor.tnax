@@ -1,0 +1,48 @@
+use io
+
+fn manejar(ctx: Ctx, req: HttpRequest) -> HttpResponse {
+    if req.path == "/" {
+        return HttpResponse {
+            status: 200,
+            content_type: "text/html; charset=utf-8",
+            headers: {},
+            body: "<h1>Hola desde Tenaxo</h1>",
+        }
+    }
+    if req.path == "/eco" {
+        let ua = get(req.headers, "user-agent")
+        var u = "?"
+        match ua {
+            Some(x) => {
+                u = x
+            }
+            None => {}
+        }
+        return HttpResponse {
+            status: 200,
+            content_type: "text/plain",
+            headers: {"x-tenaxo": "si"},
+            body: req.method + " " + req.query + " " + req.body + " " + u,
+        }
+    }
+    return HttpResponse { status: 404, content_type: "text/plain", headers: {}, body: "no encontrado" }
+}
+
+fn main(ctx: Ctx) -> Int {
+    match serve(ctx, 18093, manejar) {
+        Ok(n) => {
+            match write_line(ctx, "atendidas: " + text(n)) {
+                Ok(_) => {}
+                Err(_) => {}
+            }
+            return 0
+        }
+        Err(e) => {
+            match write_line(ctx, e) {
+                Ok(_) => {}
+                Err(_) => {}
+            }
+            return 1
+        }
+    }
+}

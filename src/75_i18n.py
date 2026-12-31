@@ -21,7 +21,7 @@ HELP_EN = """Tenaxo v""" + VERSION + """ - compiler from Tenaxo to C (hardened n
 
 Usage:
   tenaxo.py run   file.tnax [--allow CAP]... [-- ARG...]   compile and run (CAP: read, write, stderr, args, clock,
-                                       net, net:HOST, read:DIR, write:DIR; ARG... are the program arguments, visible only with --allow args)
+                                       net, net:HOST, read:DIR, write:DIR, serve:PORT; ARG... are the program arguments, visible only with --allow args)
   tenaxo.py build file.tnax [-o x]       compile to a native binary
   tenaxo.py check file.tnax [--json]     only check (for humans or AIs)
   tenaxo.py c     file.tnax              show the generated C

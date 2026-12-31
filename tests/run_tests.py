@@ -7021,6 +7021,277 @@ def v09_contratos():
     check("v09/contratos/sin-cambios", r.returncode == 0 and b"contrato" not in r.stdout and b"contract" not in r.stdout)
 
 
+def v10_serve():
+    """v0.10: serve(ctx, puerto, manejador): responde, valida peticiones malformadas con su código (400/413/431/501/505), una
+    conexión lenta no bloquea a las demás, SIGINT para el servidor (Ok con las peticiones atendidas), sin --allow serve es K090,
+    con --sanitize no hay fugas, y --wasm lo rechaza."""
+    import socket, signal as _sig
+    f = os.path.join(ROOT, "tests", "v10", "servidor.tnax")
+    tmp = tempfile.mkdtemp(prefix="tenaxo-srv-")
+    for extra in ([], ["--sanitize"]):
+        exe = os.path.join(tmp, "srv" + "".join(extra).replace("-", ""))
+        r = run(["build", *extra, f, "-o", exe], timeout=300)
+        check(f"v10/serve/build{''.join(extra)}", r.returncode == 0, repr(r.stderr[-300:]))
+        if r.returncode:
+            continue
+        p = subprocess.Popen([exe, "--allow", "serve:18093", "--allow", "write"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             preexec_fn=lambda: _sig.signal(_sig.SIGINT, _sig.SIG_DFL))
+        up = False
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", 18093), timeout=0.2).close()
+                up = True
+                break
+            except OSError:
+                time.sleep(0.05)
+
+        def raw(b):
+            s = socket.create_connection(("127.0.0.1", 18093), timeout=5)
+            s.sendall(b)
+            out = b""
+            try:
+                while True:
+                    d = s.recv(65536)
+                    if not d:
+                        break
+                    out += d
+            except OSError:
+                pass
+            s.close()
+            return out
+        try:
+            check(f"v10/serve/arranca{''.join(extra)}", up)
+            o = raw(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            check(f"v10/serve/html{''.join(extra)}", o.startswith(b"HTTP/1.1 200 OK\r\n") and o.endswith(b"\r\n\r\n<h1>Hola desde Tenaxo</h1>")
+                  and b"Content-Length: 26\r\n" in o, repr(o[:300]))
+            o = raw(b"POST /eco?a=1 HTTP/1.1\r\nUser-Agent: t\r\nuser-agent: u\r\nContent-Length: 3\r\n\r\nx=y")
+            check(f"v10/serve/eco{''.join(extra)}", o.endswith(b"POST a=1 x=y t, u") and b"x-tenaxo: si\r\n" in o, repr(o[-200:]))
+            o = raw(b"HEAD / HTTP/1.1\r\n\r\n")
+            check(f"v10/serve/head{''.join(extra)}", o.startswith(b"HTTP/1.1 200") and o.endswith(b"\r\n\r\n") and b"Content-Length: 26" in o, repr(o))
+            for name, req, code in (("lf", b"GET / HTTP/1.1\n\n", b"400"), ("te", b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", b"501"),
+                                    ("big", b"POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n", b"413"),
+                                    ("hdr", b"GET / HTTP/1.1\r\nX: " + b"a" * 20000 + b"\r\n\r\n", b"431"), ("v2", b"GET / HTTP/2.0\r\n\r\n", b"505"),
+                                    ("utf8", b"POST / HTTP/1.1\r\nContent-Length: 1\r\n\r\n\xff", b"400"), ("pipe", b"GET / HTTP/1.1\r\n\r\nGET / HTTP/1.1\r\n\r\n", b"400")):
+                o = raw(req)
+                check(f"v10/serve/{name}{''.join(extra)}", o.startswith(b"HTTP/1.1 " + code), repr(o[:80]))
+            slow = [socket.create_connection(("127.0.0.1", 18093)) for _ in range(20)]
+            for s_ in slow:
+                s_.sendall(b"GET / HTTP/1.1\r\n")
+            t0 = time.monotonic()
+            o = raw(b"GET / HTTP/1.1\r\n\r\n")
+            check(f"v10/serve/lentas{''.join(extra)}", o.startswith(b"HTTP/1.1 200") and time.monotonic() - t0 < 2, f"{time.monotonic() - t0:.2f}s")
+            for s_ in slow:
+                s_.close()
+        finally:
+            p.send_signal(_sig.SIGINT)
+            try:
+                out, err = p.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out, err = p.communicate()
+        check(f"v10/serve/para{''.join(extra)}", p.returncode == 0 and out.startswith(b"atendidas: "), repr((p.returncode, out, err[-400:])))
+    r = subprocess.run([os.path.join(tmp, "srv"), "--allow", "write"], capture_output=True, timeout=30)
+    check("v10/serve/sin-capacidad", r.returncode == 1 and b"K090" in r.stdout, repr((r.returncode, r.stdout)))
+    r = subprocess.run([os.path.join(tmp, "srv"), "--allow", "serve:18094", "--allow", "write"], capture_output=True, timeout=30)
+    check("v10/serve/otro-puerto", r.returncode == 1 and b"K090" in r.stdout, repr((r.returncode, r.stdout)))
+    r = run(["build", "--wasm", f, "-o", os.path.join(tmp, "x.wasm")])
+    check("v10/serve/wasm", r.returncode == 2 and b"serve" in r.stderr, repr(r.stderr[-200:]))
+
+
+def v10_notas():
+    """v0.10: ejemplos/notas (aplicación web con std/http, std/url, std/html, std/json y archivos): añadir por formulario (303),
+    listar en HTML escapado, JSON, una nota, 404/405/400; con --sanitize (sin fugas al parar)."""
+    import socket, signal as _sig, urllib.request, urllib.error
+    d = os.path.join(ROOT, "ejemplos", "notas")
+    tmp = tempfile.mkdtemp(prefix="tenaxo-notas-")
+    datos = os.path.join(tmp, "datos")
+    os.makedirs(datos)
+    exe = os.path.join(tmp, "notas")
+    r = run(["build", "--sanitize", os.path.join(d, "main.tnax"), "-o", exe], timeout=600)
+    check("v10/notas/build", r.returncode == 0, repr(r.stderr[-300:]))
+    if r.returncode:
+        return
+    p = subprocess.Popen([exe, "--allow", "serve:8080", "--allow", "write", "--allow", "read:" + datos, "--allow", "write:" + datos],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=lambda: _sig.signal(_sig.SIGINT, _sig.SIG_DFL))
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", 8080), timeout=0.2).close()
+            break
+        except OSError:
+            time.sleep(0.05)
+
+    class NoRedir(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    op = urllib.request.build_opener(NoRedir)
+
+    def req(path, data=None, method=None):
+        try:
+            rr = op.open(urllib.request.Request("http://127.0.0.1:8080" + path, data=data, method=method), timeout=10)
+            return rr.status, rr.read().decode(), dict(rr.headers)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode(), dict(e.headers)
+    try:
+        st, _, h = req("/notas", b"texto=Hola+%C3%B1and%C3%BA+%3Cb%3E")
+        check("v10/notas/anadir", st == 303 and h.get("location") == "/", repr((st, h)))
+        req("/notas", b"texto=segunda")
+        st, b, _ = req("/")
+        check("v10/notas/html", st == 200 and "Hola ñandú &lt;b&gt;</a>" in b and "<b>" not in b.split("<ul>")[1], b[-300:])
+        st, b, h = req("/api/notas")
+        check("v10/notas/json", st == 200 and json.loads(b) == [{"id": 1, "texto": "Hola ñandú <b>"}, {"id": 2, "texto": "segunda"}]
+              and h.get("Content-Type") == "application/json", b)
+        st, b, _ = req("/notas/2")
+        check("v10/notas/una", st == 200 and "<p>segunda</p>" in b, b)
+        check("v10/notas/errores", (req("/notas/9")[0], req("/", method="DELETE")[0], req("/notas", b"texto=")[0], req("/notas/x")[0]) == (404, 405, 400, 404))
+        # (árbitro r1) una nota con saltos de línea o controles codificados partiría el archivo (una nota por línea); métodos y ids
+        check("v10/notas/controles", [req("/notas", b)[0] for b in (b"texto=a%0Ab", b"texto=a%0Db", b"texto=a%0Bb", b"texto=a%C2%85b", b"texto=a%E2%80%A8b")] == [400] * 5)
+        check("v10/notas/metodos", (req("/api/notas", method="DELETE")[0], req("/notas/1", method="PUT")[0], req("/notas/01")[0]) == (405, 405, 404))
+    finally:
+        p.send_signal(_sig.SIGINT)
+        try:
+            out, err = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, err = p.communicate()
+    check("v10/notas/para", p.returncode == 0 and b"peticiones atendidas" in out and b"ERROR" not in err, repr((p.returncode, out, err[-300:])))
+    check("v10/notas/archivo", open(os.path.join(datos, "notas.txt"), encoding="utf-8").read() == "Hola ñandú <b>\nsegunda\n")
+
+
+def v10_serve_state():
+    """v0.10: serve_state(ctx, puerto, inicial, manejador): el Map[Text, Text] de estado pasa de una petición a la siguiente
+    (contador 101, 102, 103 desde {"visitas": "100"}); con --sanitize, sin fugas al parar."""
+    import socket, signal as _sig
+    f = os.path.join(ROOT, "tests", "v10", "estado.tnax")
+    tmp = tempfile.mkdtemp(prefix="tenaxo-st-")
+    for extra in ([], ["--sanitize"]):
+        exe = os.path.join(tmp, "st" + "".join(extra).replace("-", ""))
+        r = run(["build", *extra, f, "-o", exe], timeout=300)
+        check(f"v10/serve_state/build{''.join(extra)}", r.returncode == 0, repr(r.stderr[-300:]))
+        if r.returncode:
+            continue
+        p = subprocess.Popen([exe, "--allow", "serve:18095", "--allow", "write"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             preexec_fn=lambda: _sig.signal(_sig.SIGINT, _sig.SIG_DFL))
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", 18095), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        got = []
+        try:
+            for i in range(1, 4):
+                s = socket.create_connection(("127.0.0.1", 18095), timeout=5)
+                s.sendall(b"GET /p%d HTTP/1.1\r\n\r\n" % i)
+                o = b""
+                while True:
+                    d = s.recv(4096)
+                    if not d:
+                        break
+                    o += d
+                s.close()
+                got.append(o.split(b"\r\n\r\n", 1)[-1])
+        finally:
+            p.send_signal(_sig.SIGINT)
+            try:
+                out, err = p.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out, err = p.communicate()
+        # la primera conexión es la de comprobar que escucha (sin petición): no cuenta
+        check(f"v10/serve_state/contador{''.join(extra)}", got == [b"visita 101 /p1", b"visita 102 /p2", b"visita 103 /p3"], repr(got))
+        check(f"v10/serve_state/para{''.join(extra)}", p.returncode == 0 and out == b"atendidas 3\n", repr((p.returncode, out, err[-300:])))
+
+
+def v10_tienda():
+    """v0.10: ejemplos/tienda (serve_state + std/kv + std/template + cookies): catálogo escapado, carrito por sesión con total exacto,
+    pedido, JSON, y el estado sobrevive a un reinicio (datos/tienda.kv); con --sanitize."""
+    import re, socket, signal as _sig, urllib.request, urllib.error, http.cookiejar
+    d = os.path.join(ROOT, "ejemplos", "tienda")
+    tmp = tempfile.mkdtemp(prefix="tenaxo-tienda-")
+    datos = os.path.join(tmp, "datos")
+    os.makedirs(datos)
+    exe = os.path.join(tmp, "tienda")
+    r = run(["build", "--sanitize", os.path.join(d, "main.tnax"), "-o", exe], timeout=600)
+    check("v10/tienda/build", r.returncode == 0, repr(r.stderr[-300:]))
+    if r.returncode:
+        return
+    jar = http.cookiejar.CookieJar()
+
+    class NoRedir(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    op = urllib.request.build_opener(NoRedir, urllib.request.HTTPCookieProcessor(jar))
+
+    def req(path, data=None):
+        try:
+            rr = op.open(urllib.request.Request("http://127.0.0.1:8081" + path, data=data), timeout=10)
+            return rr.status, rr.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def start():
+        p = subprocess.Popen([exe, "--allow", "serve:8081", "--allow", "write", "--allow", "read:" + datos, "--allow", "write:" + datos],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=lambda: _sig.signal(_sig.SIGINT, _sig.SIG_DFL))
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", 8081), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        return p
+
+    def stop(p):
+        p.send_signal(_sig.SIGINT)
+        try:
+            out, err = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, err = p.communicate()
+        return p.returncode, out, err
+    p = start()
+    try:
+        st, b = req("/")
+        check("v10/tienda/catalogo", st == 200 and "Té verde &lt;matcha&gt;" in b and "Taza &quot;Tenaxo&quot;" in b, b[-300:])
+        check("v10/tienda/anadir", req("/carrito", b"producto=cafe")[0] == 303 and req("/carrito", b"producto=te")[0] == 303)
+        check("v10/tienda/total", "Total: 19.40" in req("/carrito")[1])
+        sid = next((c.value for c in jar if c.name == "sid"), "")
+        check("v10/tienda/sid-aleatorio", re.fullmatch(r"[0-9a-f]{32}", sid) is not None, repr(sid))
+        check("v10/tienda/errores", (req("/carrito", b"producto=zzz")[0], req("/nada")[0]) == (400, 404))
+    finally:
+        rc, out, err = stop(p)
+    check("v10/tienda/para", rc == 0 and b"peticiones atendidas" in out and b"ERROR" not in err, repr((rc, out, err[-300:])))
+    p = start()
+    try:
+        check("v10/tienda/persiste", "Total: 19.40" in req("/carrito")[1])
+        check("v10/tienda/pedido", "Pedido 1 recibido" in req("/pedido", b"")[1])
+        st, b = req("/api/pedidos")
+        check("v10/tienda/json", st == 200 and json.loads(b) == {"pedidos": 1, "ultimo": "cafe,te"}, b)
+        check("v10/tienda/vacio", "vacío" in req("/carrito")[1] and req("/pedido", b"")[0] == 400)
+    finally:
+        rc, out, err = stop(p)
+    check("v10/tienda/para2", rc == 0 and b"ERROR" not in err, repr((rc, err[-300:])))
+
+
+def v10_random_token():
+    """v0.10: random_token(ctx): 32 cifras hexadecimales, distintas en cada llamada, sin capacidad; sin use io es K043."""
+    tmp = tempfile.mkdtemp(prefix="tenaxo-rt-")
+    f = os.path.join(tmp, "rt.tnax")
+    with open(f, "w") as fh:
+        fh.write("use io\n\nfn main(ctx: Ctx) {\n    for i in 0..2000 {\n        match random_token(ctx) {\n            Ok(t) => {\n"
+                 "                match write_line(ctx, t) {\n                    Ok(_) => {\n                    }\n                    Err(_) => {\n                    }\n"
+                 "                }\n            }\n            Err(_) => {\n            }\n        }\n    }\n}\n")
+    r = run(["run", f, "--allow", "write"], timeout=300)
+    toks = r.stdout.decode().split()
+    import re as _re
+    check("v10/random_token/formato", r.returncode == 0 and len(toks) == 2000 and all(_re.fullmatch(r"[0-9a-f]{32}", t) for t in toks), repr(r.stderr[-200:]))
+    check("v10/random_token/distintos", len(set(toks)) == 2000)
+    g = os.path.join(tmp, "sin.tnax")
+    with open(g, "w") as fh:
+        fh.write("fn main() {\n    print(random_token(1))\n}\n")
+    r = run(["check", g, "--json"])
+    check("v10/random_token/sin-use-io", r.returncode == 1 and b"K043" in r.stdout, repr(r.stdout[-200:]))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -7123,6 +7394,11 @@ SUITE = [
     ("v08_par_map_ret", v08_par_map_ret),
     ("v08_doc", v08_doc),
     ("v09_contratos", v09_contratos),
+    ("v10_serve", v10_serve),
+    ("v10_notas", v10_notas),
+    ("v10_serve_state", v10_serve_state),
+    ("v10_tienda", v10_tienda),
+    ("v10_random_token", v10_random_token),
 ]
 
 

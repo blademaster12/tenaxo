@@ -1,0 +1,462 @@
+// Pruebas de std/template.tnax: plantillas HTML seguras ({{x}} escapado, {{{x}}} tal cual).
+//   cd /root/kilo-work/army10-w3b && ./tenaxo.py test tests/v05/std/template_test.tnax --root .
+// El escape coincide con std/html.tnax (& < > " ' → &amp; &lt; &gt; &quot; &#39;);
+// el fuzz diferencial está en template_oracle.py.
+import "std/template.tnax"
+
+// ---- render: lo básico
+
+test fn render_vacio() {
+    let v: Map[Text, Text] = {}
+    match template.render("", v) {
+        Ok(r) => {
+            assert_eq(r, "")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_sin_llaves() {
+    let v: Map[Text, Text] = {"x": "no se usa"}
+    match template.render("hola mundo, sin llaves", v) {
+        Ok(r) => {
+            assert_eq(r, "hola mundo, sin llaves")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_sustituye_escapado() {
+    let v: Map[Text, Text] = {"nombre": "Ana & <b>'x'</b>"}
+    match template.render("<p>{{nombre}}</p>", v) {
+        Ok(r) => {
+            assert_eq(r, "<p>Ana &amp; &lt;b&gt;&#39;x&#39;&lt;/b&gt;</p>")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_triple_sin_escapar() {
+    let v: Map[Text, Text] = {"html": "<b>hola</b> & más"}
+    match template.render("<div>{{{html}}}</div>", v) {
+        Ok(r) => {
+            assert_eq(r, "<div><b>hola</b> & más</div>")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_doble_y_triple_juntos() {
+    let v: Map[Text, Text] = {"a": "<x>", "b": "<y>"}
+    match template.render("{{a}}|{{{b}}}", v) {
+        Ok(r) => {
+            assert_eq(r, "&lt;x&gt;|<y>")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_valor_vacio() {
+    let v: Map[Text, Text] = {"x": ""}
+    match template.render("[{{x}}][{{{x}}}]", v) {
+        Ok(r) => {
+            assert_eq(r, "[][]")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_espacios_dentro_de_las_llaves() {
+    let v: Map[Text, Text] = {"x": "v", "nom": "n"}
+    match template.render("{{ x }}{{   nom  }}{{x}}\t{{ x }}", v) {
+        Ok(r) => {
+            assert_eq(r, "vnv\tv")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_espacios_en_triple() {
+    let v: Map[Text, Text] = {"x": "<b>"}
+    match template.render("{{{ x }}}", v) {
+        Ok(r) => {
+            assert_eq(r, "<b>")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_nombres_con_punto_y_guion_bajo() {
+    let v: Map[Text, Text] = {"a.b_c": "1", "_": "2", "A9.z": "3"}
+    match template.render("{{a.b_c}}{{_}}{{A9.z}}", v) {
+        Ok(r) => {
+            assert_eq(r, "123")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+// ---- bordes de las llaves
+
+test fn render_llave_suelta_se_copia() {
+    let v: Map[Text, Text] = {"x": "v"}
+    match template.render("{ solo } {x} fin {", v) {
+        Ok(r) => {
+            assert_eq(r, "{ solo } {x} fin {")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_dos_llaves_sueltas_se_copian() {
+    let v: Map[Text, Text] = {"x": "v"}
+    match template.render("a }} b }} c } d", v) {
+        Ok(r) => {
+            assert_eq(r, "a }} b }} c } d")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_llave_suelta_abre_despues() {
+    let v: Map[Text, Text] = {"x": "v"}
+    match template.render("{{{x}}}", v) {
+        Ok(r) => {
+            assert_eq(r, "v")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+    match template.render("{ {{x}}", v) {
+        Ok(r) => {
+            assert_eq(r, "{ v")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_llave_sin_cerrar_dice_el_byte() {
+    let v: Map[Text, Text] = {"x": "v"}
+    match template.render("abc {{x", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: llave sin cerrar en el byte 4")
+        }
+    }
+    match template.render("{{", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: llave sin cerrar en el byte 0")
+        }
+    }
+}
+
+test fn render_triple_mal_cerrado() {
+    let v: Map[Text, Text] = {"x": "v"}
+    match template.render("a {{{x}} b", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: llave sin cerrar en el byte 2")
+        }
+    }
+}
+
+test fn render_cierre_con_llaves_dentro() {
+    let v: Map[Text, Text] = {"x": "v"}
+    // el primer `}}` cierra; `{{x}}}` deja un `}` suelto
+    match template.render("{{x}}}", v) {
+        Ok(r) => {
+            assert_eq(r, "v}")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+    // nombre con `{` dentro: no es válido
+    match template.render("{{x{y}}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: nombre no válido en el byte 2")
+        }
+    }
+}
+
+test fn render_nombre_vacio_o_solo_espacios() {
+    let v: Map[Text, Text] = {"x": "v"}
+    match template.render("{{}}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: nombre no válido en el byte 2")
+        }
+    }
+    match template.render("a{{   }}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: nombre no válido en el byte 3")
+        }
+    }
+}
+
+test fn render_nombre_invalido() {
+    let v: Map[Text, Text] = {"x": "v", "ñ": "n"}
+    match template.render("{{ 1x }}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: nombre no válido en el byte 2")
+        }
+    }
+    match template.render("{{a b}}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: nombre no válido en el byte 2")
+        }
+    }
+    // ñ es multibyte: el byte del nombre es donde empieza, no dónde acaba
+    match template.render("ñ{{ñ}}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: nombre no válido en el byte 4")
+        }
+    }
+    match template.render("{{a-b}}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: nombre no válido en el byte 2")
+        }
+    }
+}
+
+test fn render_falta_la_variable() {
+    let v: Map[Text, Text] = {"x": "v"}
+    match template.render("hola {{y}}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: falta la variable 'y'")
+        }
+    }
+    match template.render("{{{y}}}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: falta la variable 'y'")
+        }
+    }
+}
+
+test fn render_falta_se_queja_aunque_el_valor_no_se_use() {
+    // el nombre de una variable que falta se valida antes de mirar vars
+    let v: Map[Text, Text] = {}
+    match template.render("{{ x }}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: falta la variable 'x'")
+        }
+    }
+}
+
+test fn render_el_valor_no_se_reprocesa() {
+    let v: Map[Text, Text] = {"x": "{{y}}", "y": "MAL"}
+    match template.render("{{x}}", v) {
+        Ok(r) => {
+            assert_eq(r, "{{y}}")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+    match template.render("{{{x}}}", v) {
+        Ok(r) => {
+            assert_eq(r, "{{y}}")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_valor_escapado_no_se_reprocesa() {
+    let v: Map[Text, Text] = {"x": "<b>{{y}}</b>", "y": "z"}
+    match template.render("{{x}}", v) {
+        Ok(r) => {
+            assert_eq(r, "&lt;b&gt;{{y}}&lt;/b&gt;")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_xss_en_valores() {
+    let v: Map[Text, Text] = {"q": "\"><script>alert('x')</script>", "u": "javascript:alert(1)&a=b"}
+    match template.render("<input value=\"{{q}}\"><a href=\"{{u}}\">x</a>", v) {
+        Ok(r) => {
+            assert_eq(
+                r,
+                "<input value=\"&quot;&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;\"><a href=\"javascript:alert(1)&amp;a=b\">x</a>",
+            )
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_los_cinco_en_triple_no_se_escapan() {
+    let v: Map[Text, Text] = {"x": "& < > \" '"}
+    match template.render("{{{x}}}", v) {
+        Ok(r) => {
+            assert_eq(r, "& < > \" '")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+// ---- multibyte
+
+test fn render_multibyte_en_el_texto() {
+    let v: Map[Text, Text] = {"x": "cañón €𝄞"}
+    match template.render("ñ€ {{x}} 𝄞", v) {
+        Ok(r) => {
+            assert_eq(r, "ñ€ cañón €𝄞 𝄞")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_multibyte_antes_de_un_error() {
+    let v: Map[Text, Text] = {"x": "v"}
+    // "ñ" son 2 bytes y "€" 3: el byte 6 es el primer `{` de "{{y}}"
+    match template.render("ñ€{{y}}", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: falta la variable 'y'")
+        }
+    }
+    match template.render("ñ€{{y", v) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: llave sin cerrar en el byte 5")
+        }
+    }
+}
+
+// ---- render_list
+
+test fn render_list_vacia() {
+    let items: List[Map[Text, Text]] = []
+    match template.render_list("<li>{{x}}</li>", items) {
+        Ok(r) => {
+            assert_eq(r, "")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_list_concatena() {
+    let items: List[Map[Text, Text]] = [{"x": "a<b"}, {"x": "c&d"}, {"x": ""}]
+    match template.render_list("<li>{{x}}</li>", items) {
+        Ok(r) => {
+            assert_eq(r, "<li>a&lt;b</li><li>c&amp;d</li><li></li>")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_list_propaga_el_primer_error() {
+    let items: List[Map[Text, Text]] = [{"x": "a"}, {"x": "b"}, {"y": "c"}]
+    match template.render_list("{{x}}", items) {
+        Ok(r) => {
+            assert_eq(r, "no debería abrir")
+        }
+        Err(e) => {
+            assert_eq(e, "template: falta la variable 'x'")
+        }
+    }
+}
+
+test fn render_list_un_elemento() {
+    let items: List[Map[Text, Text]] = [{"x": "solo"}]
+    match template.render_list("{ {{x}} }", items) {
+        Ok(r) => {
+            assert_eq(r, "{ solo }")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}
+
+test fn render_list_es_render_de_cada_uno() {
+    let tpl = "{{a}}:{{{b}}};"
+    let items: List[Map[Text, Text]] = [{"a": "<1>", "b": "<2>"}, {"a": "&", "b": "&"}]
+    match template.render_list(tpl, items) {
+        Ok(r) => {
+            assert_eq(r, "&lt;1&gt;:<2>;&amp;:&;")
+        }
+        Err(e) => {
+            assert_eq(e, "no debería fallar")
+        }
+    }
+}

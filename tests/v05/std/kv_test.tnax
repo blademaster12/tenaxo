@@ -1,0 +1,442 @@
+// Pruebas de std/kv.tnax: almacén clave-valor persistente en un archivo de texto.
+//   cd /root/kilo-work/army10-w4 && ./tenaxo.py test tests/v05/std/kv_test.tnax --root . --sandbox
+// Las funciones puras (encode/decode) se prueban sin E/S; load/save van con `--sandbox`, que da a
+// cada test su carpeta vacía (use io). El fuzz diferencial contra una implementación Python está
+// en kv_oracle.py.
+use io
+import "std/kv.tnax"
+
+// ---- encode
+
+test fn encode_mapa_vacio() {
+    assert_eq(kv.encode({}), "#tenaxo-kv 1\n")
+}
+
+test fn encode_una_entrada() {
+    assert_eq(kv.encode({"a": "1"}), "#tenaxo-kv 1\na\t1\n")
+}
+
+test fn encode_ordena_por_clave() {
+    let m = {"zeta": "1", "alfa": "2", "Mu": "3", "mu": "4", "A": "5"}
+    assert_eq(kv.encode(m), "#tenaxo-kv 1\nA\t5\nMu\t3\nalfa\t2\nmu\t4\nzeta\t1\n")
+}
+
+test fn encode_escapa_barra_tab_salto_cr() {
+    assert_eq(kv.encode({"k\\": "v"}), "#tenaxo-kv 1\nk\\\\\tv\n")
+    assert_eq(kv.encode({"k": "a\tb"}), "#tenaxo-kv 1\nk\ta\\tb\n")
+    assert_eq(kv.encode({"k": "a\nb"}), "#tenaxo-kv 1\nk\ta\\nb\n")
+    assert_eq(kv.encode({"k": "a\rb"}), "#tenaxo-kv 1\nk\ta\\rb\n")
+}
+
+test fn encode_escapa_en_clave() {
+    assert_eq(kv.encode({"a\tb": "1"}), "#tenaxo-kv 1\na\\tb\t1\n")
+    assert_eq(kv.encode({"a\nb": "1"}), "#tenaxo-kv 1\na\\nb\t1\n")
+    assert_eq(kv.encode({"a\rb": "1"}), "#tenaxo-kv 1\na\\rb\t1\n")
+    assert_eq(kv.encode({"a\\b": "1"}), "#tenaxo-kv 1\na\\\\b\t1\n")
+}
+
+test fn encode_clave_vacia_y_valor_vacio() {
+    assert_eq(kv.encode({"": ""}), "#tenaxo-kv 1\n\t\n")
+    assert_eq(kv.encode({"": "v"}), "#tenaxo-kv 1\n\tv\n")
+    assert_eq(kv.encode({"k": ""}), "#tenaxo-kv 1\nk\t\n")
+}
+
+test fn encode_unicode_sin_tocar() {
+    assert_eq(kv.encode({"ñ": "€ 𝄞"}), "#tenaxo-kv 1\nñ\t€ 𝄞\n")
+}
+
+// ---- decode: la forma básica
+
+test fn decode_cabecera_sola() {
+    match kv.decode("#tenaxo-kv 1\n") {
+        Ok(m) => {
+            assert_eq(len(keys(m)), 0)
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn decode_una_entrada() {
+    match kv.decode("#tenaxo-kv 1\na\t1\n") {
+        Ok(m) => {
+            assert_eq(text(m), "'{\"a\": \"1\"}'")
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn decode_varias_entradas() {
+    match kv.decode("#tenaxo-kv 1\nb\t2\na\t1\n") {
+        Ok(m) => {
+            assert_eq(text(m), "'{\"b\": \"2\", \"a\": \"1\"}'")
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn decode_escapes() {
+    match kv.decode("#tenaxo-kv 1\nk\\\\x\ta\\tb\\nc\\rd\n") {
+        Ok(m) => {
+            match get(m, "k\\x") {
+                Some(v) => {
+                    assert_eq(v, "a\tb\nc\rd")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn decode_tabulador_solo_separa_clave_y_valor() {
+    // el valor puede tener escapes de tab: se convierte en un tab real dentro del valor
+    match kv.decode("#tenaxo-kv 1\nk\ta\\tb\n") {
+        Ok(m) => {
+            match get(m, "k") {
+                Some(v) => {
+                    assert_eq(v, "a\tb")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn decode_clave_vacia_y_valor_vacio() {
+    match kv.decode("#tenaxo-kv 1\n\t\n") {
+        Ok(m) => {
+            assert_eq(text(m), "'{\"\": \"\"}'")
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+    match kv.decode("#tenaxo-kv 1\n\tv\n") {
+        Ok(m) => {
+            assert_eq(text(m), "'{\"\": \"v\"}'")
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+    match kv.decode("#tenaxo-kv 1\nk\t\n") {
+        Ok(m) => {
+            assert_eq(text(m), "'{\"k\": \"\"}'")
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn decode_unicode() {
+    match kv.decode("#tenaxo-kv 1\nñ\t€ 𝄞\n") {
+        Ok(m) => {
+            assert_eq(text(m), "'{\"ñ\": \"€ 𝄞\"}'")
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn decode_lineas_vacias_al_final_se_aceptan() {
+    match kv.decode("#tenaxo-kv 1\n") {
+        Ok(m) => {
+            assert_eq(len(keys(m)), 0)
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+    match kv.decode("#tenaxo-kv 1\na\t1\n\n") {
+        Ok(m) => {
+            assert_eq(text(m), "'{\"a\": \"1\"}'")
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+    match kv.decode("#tenaxo-kv 1\na\t1\n\n\n") {
+        Ok(m) => {
+            assert_eq(text(m), "'{\"a\": \"1\"}'")
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+// ---- decode: errores
+
+test fn decode_err_sin_cabecera_texto_vacio() {
+    match kv.decode("") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: falta la cabecera '#tenaxo-kv 1' (línea 1)")
+        }
+    }
+}
+
+test fn decode_err_cabecera_mala() {
+    match kv.decode("#tenaxo-kv 2\na\t1\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: falta la cabecera '#tenaxo-kv 1' (línea 1)")
+        }
+    }
+    match kv.decode("#tenaxo-kv 1") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: falta la cabecera '#tenaxo-kv 1' (línea 1)")
+        }
+    }
+    match kv.decode("\n#tenaxo-kv 1\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: falta la cabecera '#tenaxo-kv 1' (línea 1)")
+        }
+    }
+}
+
+test fn decode_err_linea_sin_tabulador() {
+    match kv.decode("#tenaxo-kv 1\na b\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: la línea no tiene tabulador (clave<TAB>valor) (línea 2)")
+        }
+    }
+}
+
+test fn decode_err_linea_con_dos_tabuladores() {
+    match kv.decode("#tenaxo-kv 1\na\t1\t2\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: la línea tiene más de un tabulador (línea 2)")
+        }
+    }
+}
+
+test fn decode_err_escape_desconocido() {
+    match kv.decode("#tenaxo-kv 1\na\t\\x\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: escape desconocido '\\x' en el valor (línea 2)")
+        }
+    }
+    match kv.decode("#tenaxo-kv 1\na\\q\t1\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: escape desconocido '\\q' en la clave (línea 2)")
+        }
+    }
+}
+
+test fn decode_err_barra_final_suelta() {
+    match kv.decode("#tenaxo-kv 1\na\t\\") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: barra invertida suelta al final del valor (línea 2)")
+        }
+    }
+    match kv.decode("#tenaxo-kv 1\na\tx\\\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: barra invertida suelta al final del valor (línea 2)")
+        }
+    }
+}
+
+test fn decode_err_clave_repetida() {
+    match kv.decode("#tenaxo-kv 1\na\t1\na\t2\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: clave repetida 'a' (línea 3)")
+        }
+    }
+}
+
+test fn decode_err_numero_de_linea() {
+    // el error dice la línea que cuenta desde 1 (cabecera = línea 1)
+    match kv.decode("#tenaxo-kv 1\na\t1\nb\t2\nc\t3\nd\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: la línea no tiene tabulador (clave<TAB>valor) (línea 5)")
+        }
+    }
+}
+
+test fn decode_err_linea_vacia_en_medio() {
+    match kv.decode("#tenaxo-kv 1\na\t1\n\nb\t2\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "KV: línea vacía en medio del archivo (línea 3)")
+        }
+    }
+}
+
+// ---- ida y vuelta
+
+test fn encode_decode_ida_y_vuelta() {
+    let m = {"a": "1", "b\tc": "x\ny", "": "z\\w", "ñ": "€"}
+    match kv.decode(kv.encode(m)) {
+        Ok(d) => {
+            assert_eq(len(keys(d)), len(keys(m)))
+            assert_eq(text(sort(keys(d))), text(sort(keys(m))))
+            match get(d, "b\tc") {
+                Some(v) => {
+                    assert_eq(v, "x\ny")
+                }
+                None => {
+                    assert(false)
+                }
+            }
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+// ---- load/save (necesitan --sandbox: una carpeta vacía por test)
+
+test fn load_archivo_inexistente_es_mapa_vacio(ctx: Ctx) {
+    match kv.load(ctx, "no-existe.kv") {
+        Ok(m) => {
+            assert_eq(len(keys(m)), 0)
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn save_y_load(ctx: Ctx) {
+    let m0 = {"a": "1", "b": "dos\nlíneas"}
+    match kv.save(ctx, "estado.kv", m0) {
+        Ok(n) => {
+            assert_eq(n, 32)
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+    match kv.load(ctx, "estado.kv") {
+        Ok(m) => {
+            assert_eq(text(m), text(m0))
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn save_escribe_el_encode(ctx: Ctx) {
+    match kv.save(ctx, "estado.kv", {"b": "2", "a": "1"}) {
+        Ok(_) => {
+            match read_file(ctx, "estado.kv") {
+                Ok(t) => {
+                    assert_eq(t, "#tenaxo-kv 1\na\t1\nb\t2\n")
+                }
+                Err(e) => {
+                    assert_eq(e, "?")
+                }
+            }
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn save_vacio_y_load(ctx: Ctx) {
+    match kv.save(ctx, "vacio.kv", {}) {
+        Ok(n) => {
+            assert_eq(n, 13)
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+    match kv.load(ctx, "vacio.kv") {
+        Ok(m) => {
+            assert_eq(len(keys(m)), 0)
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn load_archivo_corrupto_devuelve_el_error(ctx: Ctx) {
+    match write_file(ctx, "malo.kv", "no es cabecera\n") {
+        Ok(_) => {
+            match kv.load(ctx, "malo.kv") {
+                Ok(m) => {
+                    assert_eq("ok", "no")
+                }
+                Err(e) => {
+                    assert_eq(e, "KV: falta la cabecera '#tenaxo-kv 1' (línea 1)")
+                }
+            }
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn load_no_confunde_otros_errores_con_inexistente(ctx: Ctx) {
+    // una ruta con '..' da K091 "ruta no permitida": NO es un archivo inexistente, se devuelve el Err
+    match kv.load(ctx, "../fuera.kv") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(starts_with(e, "K091"), true)
+        }
+    }
+}
+
+fn main(ctx: Ctx) {}

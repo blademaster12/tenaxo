@@ -1696,9 +1696,9 @@ def main(argv):
         return 2
     for a in allows:
         if not (a in ("read", "write", "stderr", "args", "clock", "net") or re.fullmatch(r"(read|write):[^\0]+", a)
-                or re.fullmatch(r"net:[A-Za-z0-9.-]{1,253}", a)):
+                or re.fullmatch(r"net:[A-Za-z0-9.-]{1,253}", a) or re.fullmatch(r"serve:(0\.0\.0\.0:)?[0-9]{1,5}", a)):
             print(f"tenaxo: capacidad no válida '{safe_path(a)[:200]}' (use: read, write, stderr, args, clock, net, net:HOST, read:DIR, "
-                  "write:DIR)", file=sys.stderr)
+                  "write:DIR, serve:PUERTO, serve:0.0.0.0:PUERTO)", file=sys.stderr)
             return 2
     for d in ("read:", "write:"):
         if sum(a.startswith(d) for a in allows) > 1:
@@ -1793,6 +1793,9 @@ def main(argv):
     try:
         if "--wasm" in flags and "\n#define K_USES_HTTP 1\n" in csrc:
             print("tenaxo: http_get/http_post no existen en WebAssembly (solo en el binario nativo)", file=sys.stderr)
+            return 2
+        if "--wasm" in flags and "\n#define K_USES_SERVE 1\n" in csrc:
+            print("tenaxo: serve no existe en WebAssembly (solo en el binario nativo)", file=sys.stderr)
             return 2
         return build_and_go(cmd, path, csrc, out, flags, allows, prog_args, int(mem[0][-4:]) if mem else None, as_json)
     except EnvProblem as e:

@@ -1,0 +1,396 @@
+// std/kv.tnax: almacén clave-valor persistente en un archivo de texto, para Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/kv.tnax) e impórtalo con `import "lib/kv.tnax"`.
+//   use io
+//   import "lib/kv.tnax" as kv
+//
+//   // El estado de serve_state vive en un Map[Text, Text]; kv lo guarda en disco en cada cambio:
+//   fn manejar(ctx: Ctx, req: HttpRequest, st: Map[Text, Text]) -> HttpState {
+//       let r = HttpResponse { status: 200, content_type: "text/plain", headers: {}, body: "ok" }
+//       let nuevo = put(st, "visitas", "1")
+//       match kv.save(ctx, "estado.kv", nuevo) {
+//           Ok(_) => { }
+//           Err(e) => { }        // sin capacidad de escritura o disco lleno: se responde igual
+//       }
+//       return HttpState { response: r, state: nuevo }
+//   }
+//
+//   fn main(ctx: Ctx) -> Int {
+//       var inicial: Map[Text, Text] = {}
+//       match kv.load(ctx, "estado.kv") {
+//           Ok(m) => { inicial = m }
+//           Err(e) => { }        // archivo corrupto: se empieza vacío
+//       }
+//       match serve_state(ctx, 8080, inicial, manejar) {
+//           Ok(n) => { return 0 }
+//           Err(e) => { return 1 }
+//       }
+//   }
+//
+//   // Y en un programa normal: kv.load(ctx, "estado.kv") al arrancar y kv.save(ctx, "estado.kv", m)
+//   // cada vez que el Map cambia; kv.encode/kv.decode son puras y se pueden usar sin E/S.
+//
+// Decisiones:
+// - Formato (texto, UTF-8): la primera línea es la cabecera `#tenaxo-kv 1` y después va una entrada
+//   por línea, `clave<TAB>valor` terminada en `\n`. Las claves se escriben ordenadas con
+//   `sort(keys(m))` (orden por bytes / punto de código, el de los textos), así que `encode` es
+//   determinista: el mismo Map da siempre el mismo texto. Un Map vacío es solo la cabecera.
+// - En clave y valor se escapan cuatro cosas: `\` → `\\`, tabulador → `\t`, salto de línea → `\n` y
+//   retorno de carro → `\r`. Todo lo demás (incluidos otros caracteres de control y cualquier
+//   Unicode) se escribe tal cual, en UTF-8. El tabulador que separa clave y valor es el único tab
+//   crudo de una línea.
+// - `decode` invierte exactamente `encode`: `decode(encode(m))` es `Ok(m)` para cualquier Map.
+//   Se aceptan líneas vacías al final del texto (un archivo que termina en varios `\n`), pero una
+//   línea vacía en medio, o una entrada sin `\n` al final, no se aceptan: toda línea de entrada
+//   necesita su tabulador.
+// - Errores de `decode` (con el número de línea, contando desde 1):
+//     * falta la cabecera (texto vacío, o la primera línea no es exactamente `#tenaxo-kv 1`) → línea 1;
+//     * una línea sin exactamente un tabulador (ninguno, o dos o más) → esa línea;
+//     * un escape desconocido (`\x`, `\q`, …) o una barra invertida suelta al final de la clave o
+//       del valor → esa línea;
+//     * una clave repetida → la línea de la segunda aparición.
+//   El texto de error es `KV: <motivo> (línea N)`.
+// - `load(ctx, ruta)`: `read_file` + `decode`. Si el archivo NO existe, devuelve `Ok({})` (no es un
+//   error: es un almacén todavía vacío). Se reconoce por el texto de `read_file`, que está traducido
+//   (`K092: the file or a folder in the path does not exist` en inglés, `K092: el archivo o una
+//   carpeta de la ruta no existe` en español): se busca la subcadena `does not exist` o
+//   `no existe` (y el código `K092`). Cualquier otro Err de `read_file` (permiso denegado, carpeta,
+//   no UTF-8 válido, …) y cualquier Err de `decode` se devuelven tal cual.
+// - `save(ctx, ruta, m)`: `write_file(ctx, ruta, encode(m))` y devuelve los bytes escritos.
+//   `write_file` ya escribe de forma atómica (temporal + rename), así que un corte a mitad deja el
+//   archivo anterior intacto. Si la ruta pasa por una carpeta que no existe, `save` NO la crea.
+// - `load` y `save` usan `Ctx`, `read_file` y `write_file`: solo se pueden llamar desde un programa
+//   con `use io`. El módulo en sí no lleva `use io`; un módulo importado por un programa con
+//   `use io` ve esas funciones y `pub fn` que reciben un `Ctx` funcionan igual (ver kv_test.tnax).
+// - `encode`/`decode` son `pub pure fn`: no hacen E/S ni necesitan capacidades, se pueden usar en
+//   `pure fn` y en lambdas.
+// - Coste lineal en el tamaño del texto: bucles planos, sin recursión; un archivo enorme no desborda
+//   la pila.
+
+// ---- escape
+
+// escapa(s): el texto con `\` → `\\`, tab → `\t`, salto de línea → `\n` y CR → `\r`.
+// Se copia por trozos (s[start..i]) para no cortar nunca un carácter UTF-8 multibyte.
+pure fn escapa(s: Text) -> Text {
+    var partes: List[Text] = []
+    var start = 0
+    let n = len(s)
+    for i in 0..n {
+        let c = at(s, i)
+        if c == 92 or c == 9 or c == 10 or c == 13 {
+            if start < i {
+                partes = push(partes, s[start..i])
+            }
+            if c == 92 {
+                partes = push(partes, "\\\\")
+            } else if c == 9 {
+                partes = push(partes, "\\t")
+            } else if c == 10 {
+                partes = push(partes, "\\n")
+            } else {
+                partes = push(partes, "\\r")
+            }
+            start = i + 1
+        }
+    }
+    if start < n {
+        partes = push(partes, s[start..n])
+    }
+    return join(partes, "")
+}
+
+// at(s, i): el byte de s en i, o -1 si está fuera.
+pure fn at(s: Text, i: Int) -> Int {
+    match byte_at(s, i) {
+        Some(b) => {
+            return b
+        }
+        None => {
+            return -1
+        }
+    }
+}
+
+// from_cp(cp): el carácter UTF-8 del punto de código cp; "" si no es un punto de código válido
+// (from_code nunca falla con un byte 0..255, así que el "" es inalcanzable aquí).
+pure fn from_cp(cp: Int) -> Text {
+    match from_code(cp) {
+        Some(t) => {
+            return t
+        }
+        None => {
+            return ""
+        }
+    }
+}
+
+// ---- encode
+
+// encode(m): el texto que representa el Map m en el formato de kv.
+// - Primera línea: `#tenaxo-kv 1\n`.
+// - Una entrada por clave, ordenada con `sort(keys(m))`: `clave<TAB>valor\n`, con los escapes
+//   de clave y valor. Un Map vacío es solo la cabecera. Determinista.
+pub pure fn encode(m: Map[Text, Text]) -> Text {
+    let ks = sort(keys(m))
+    var partes: List[Text] = ["#tenaxo-kv 1\n"]
+    for i in 0..len(ks) {
+        let k = ks[i]
+        var v = ""
+        match get(m, k) {
+            Some(x) => {
+                v = x
+            }
+            None => {
+                v = ""
+            }
+        }
+        partes = push(partes, escapa(k))
+        partes = push(partes, "\t")
+        partes = push(partes, escapa(v))
+        partes = push(partes, "\n")
+    }
+    return join(partes, "")
+}
+
+// ---- decode
+
+// un error de formato, con el número de línea (desde 1)
+pure fn falla(msg: Text, linea: Int) -> Text {
+    return "KV: \(msg) (línea \(linea))"
+}
+
+// El resultado de desescapar un trozo: el texto, o el error.
+struct Trozo {
+    // el texto ya desescapado; "" si hay error
+    valor: Text
+    // el error de formato; "" si no lo hay
+    error: Text
+}
+
+// largo_utf8(b): cuántos bytes ocupa el carácter UTF-8 que empieza con el byte b (1..4).
+pure fn largo_utf8(b: Int) -> Int {
+    if b < 128 {
+        return 1
+    }
+    if b >= 240 {
+        return 4
+    }
+    if b >= 224 {
+        return 3
+    }
+    if b >= 192 {
+        return 2
+    }
+    return 1
+}
+
+// «de la clave» / «del valor» para los mensajes de error
+pure fn de_que(que: Text) -> Text {
+    if que == "el valor" {
+        return "del valor"
+    }
+    return "de " + que
+}
+
+// desescapa(s, linea, que): desescapa la clave (que = "la clave") o el valor (que = "el valor") de una
+// línea. `\\` es `\`, `\t` tab, `\n` salto de línea y `\r` CR; cualquier otro escape o una barra
+// final suelta es un error con el número de línea.
+pure fn desescapa(s: Text, linea: Int, que: Text) -> Trozo {
+    var partes: List[Text] = []
+    var start = 0
+    let n = len(s)
+    var i = 0
+    while i < n {
+        if at(s, i) == 92 {
+            // hay una barra: el trozo anterior se copia tal cual
+            if start < i {
+                partes = push(partes, s[start..i])
+            }
+            if i + 1 >= n {
+                return Trozo {
+                    valor: "",
+                    error: falla("barra invertida suelta al final " + de_que(que), linea),
+                }
+            }
+            let d = at(s, i + 1)
+            if d == 92 {
+                partes = push(partes, "\\")
+            } else if d == 116 {
+                partes = push(partes, "\t")
+            } else if d == 110 {
+                partes = push(partes, "\n")
+            } else if d == 114 {
+                partes = push(partes, "\r")
+            } else {
+                // el escape desconocido puede ser un carácter UTF-8 de varios bytes: se copia entero
+                var fin = i + 2
+                if d >= 128 {
+                    fin = i + 1 + largo_utf8(d)
+                    if fin > n {
+                        fin = n
+                    }
+                }
+                return Trozo {
+                    valor: "",
+                    error: falla("escape desconocido '\\\(s[i + 1..fin])' en \(que)", linea),
+                }
+            }
+            i = i + 2
+            start = i
+        } else {
+            i = i + 1
+        }
+    }
+    if start < n {
+        partes = push(partes, s[start..n])
+    }
+    return Trozo { valor: join(partes, ""), error: "" }
+}
+
+// decode(t): el Map que representa el texto t, o Err con el motivo y la línea.
+// - La primera línea debe ser exactamente `#tenaxo-kv 1`; si no, Err (línea 1).
+// - Cada línea de entrada es `clave<TAB>valor`: exactamente un tabulador (ni ninguno ni dos).
+// - Cada clave/valor se desescapa (`\\`, `\t`, `\n`, `\r`); otro escape o una barra final es Err.
+// - Una clave repetida es Err (la línea de la segunda aparición).
+// - Líneas vacías al final: se aceptan. Una línea vacía en medio o una última entrada sin `\n`: no.
+pub pure fn decode(t: Text) -> Result[Map[Text, Text]] {
+    let ns = len(t)
+    // la cabecera: `#tenaxo-kv 1` seguida de un salto de línea (se compara byte a byte:
+    // un recorte t[0..N] podría cortar un carácter UTF-8 por la mitad, K082)
+    let cab = "#tenaxo-kv 1\n"
+    if ns < len(cab) {
+        return Err(falla("falta la cabecera '#tenaxo-kv 1'", 1))
+    }
+    for i in 0..len(cab) {
+        if at(t, i) != at(cab, i) {
+            return Err(falla("falta la cabecera '#tenaxo-kv 1'", 1))
+        }
+    }
+    var m: Map[Text, Text] = {}
+    var pos = len(cab)
+    var linea = 2
+    while pos < ns {
+        // fin de la línea actual (el primer \n desde pos)
+        let nl = find(t[pos..ns], "\n")
+        var fin = ns
+        var siguiente = ns
+        var hay_nl = false
+        match nl {
+            Some(j) => {
+                fin = pos + j
+                siguiente = fin + 1
+                hay_nl = true
+            }
+            None => {
+                fin = ns
+                siguiente = ns
+                hay_nl = false
+            }
+        }
+        let fila = t[pos..fin]
+        if len(fila) == 0 {
+            if not hay_nl {
+                // texto vacío al final: no debería pasar (pos < ns), pero no es una entrada
+                return Err(falla("línea vacía sin tabulador", linea))
+            }
+            // líneas vacías al final: solo se aceptan si detrás no queda nada más que \n
+            var queda = siguiente
+            while queda < ns and at(t, queda) == 10 {
+                queda = queda + 1
+            }
+            if queda < ns {
+                return Err(falla("línea vacía en medio del archivo", linea))
+            }
+            return Ok(m)
+        }
+        // exactamente un tabulador
+        var tabpos = -1
+        match find(fila, "\t") {
+            Some(j) => {
+                tabpos = j
+            }
+            None => {
+                return Err(falla("la línea no tiene tabulador (clave<TAB>valor)", linea))
+            }
+        }
+        let resto = fila[tabpos + 1..len(fila)]
+        match find(resto, "\t") {
+            Some(_) => {
+                return Err(falla("la línea tiene más de un tabulador", linea))
+            }
+            None => {
+                // un solo tabulador: bien
+            }
+        }
+        let rk = desescapa(fila[0..tabpos], linea, "la clave")
+        if len(rk.error) > 0 {
+            return Err(rk.error)
+        }
+        let rv = desescapa(resto, linea, "el valor")
+        if len(rv.error) > 0 {
+            return Err(rv.error)
+        }
+        if has(m, rk.valor) {
+            return Err(falla("clave repetida '\(rk.valor)'", linea))
+        }
+        m = put(m, rk.valor, rv.valor)
+        pos = siguiente
+        linea = linea + 1
+        if not hay_nl {
+            // una última línea sin \n: no está terminada
+            return Err(falla("falta el salto de línea al final de la entrada", linea - 1))
+        }
+    }
+    return Ok(m)
+}
+
+// ---- E/S
+
+// load(ctx, ruta): lee el archivo ruta y lo decodifica con `decode`.
+// - Si el archivo no existe, devuelve Ok({}): un almacén todavía vacío.
+// - Cualquier otro error de read_file (permiso denegado, es una carpeta, no es UTF-8 válido, …) y
+//   los errores de formato de `decode` se devuelven igual.
+// - Usa read_file: el programa necesita `use io` y `--allow read` (o `--allow read:DIR`).
+pub fn load(ctx: Ctx, ruta: Text) -> Result[Map[Text, Text]] {
+    match read_file(ctx, ruta) {
+        Ok(t) => {
+            return decode(t)
+        }
+        Err(e) => {
+            if no_existe(e) {
+                var m: Map[Text, Text] = {}
+                return Ok(m)
+            }
+            return Err(e)
+        }
+    }
+}
+
+// no_existe(e): true si e es el Err de read_file para un archivo inexistente.
+// El texto de read_file está traducido: `K092: the file or a folder in the path does not exist`
+// (inglés) o `K092: el archivo o una carpeta de la ruta no existe` (español).
+pure fn no_existe(e: Text) -> Bool {
+    if not contiene(e, "K092") {
+        return false
+    }
+    return contiene(e, "does not exist") or contiene(e, "no existe")
+}
+
+// contiene(s, sub): true si sub aparece dentro de s.
+pure fn contiene(s: Text, sub: Text) -> Bool {
+    match find(s, sub) {
+        Some(_) => {
+            return true
+        }
+        None => {
+            return false
+        }
+    }
+}
+
+// save(ctx, ruta, m): escribe el Map m en el archivo ruta con `encode` y devuelve los bytes escritos.
+// `write_file` ya escribe de forma atómica (temporal y rename): un fallo a mitad no deja el archivo
+// a medias. No crea carpetas: la ruta tiene que existir. Usa write_file: el programa necesita
+// `use io` y `--allow write` (o `--allow write:DIR`).
+pub fn save(ctx: Ctx, ruta: Text, m: Map[Text, Text]) -> Result[Int] {
+    return write_file(ctx, ruta, encode(m))
+}

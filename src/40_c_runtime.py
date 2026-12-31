@@ -698,6 +698,11 @@ static int k_fd_r = -1, k_fd_w = -1;
 static const char *k_net_hosts[K_MAX_NET_HOSTS];
 static int k_net_nhosts = 0;
 static bool k_net_any = false;
+#ifdef K_USES_SERVE
+#define K_CAP_SERVE 256
+static int64_t k_srv_port = -1;    /* (v0.10) --allow serve:PUERTO (127.0.0.1) o serve:0.0.0.0:PUERTO (todas las interfaces) */
+static bool k_srv_all = false;
+#endif
 static char **k_prog_argv = NULL;      /* argumentos del programa (los que van después de `--`) */
 static int k_prog_argc = 0;
 /* Texto ajeno (un argumento, una ruta) dentro de un mensaje: sin caracteres de control, igual que vis() en tenaxo.py (C0, DEL, C1,
@@ -724,7 +729,7 @@ static void k_write_vis(const char *a) {
 __attribute__((noreturn)) static void k_usage(const char *m, const char *a) {
     k_write_all(2, "tenaxo: ", 8); k_write_all(2, m, strlen(m));
     if (a) { k_write_all(2, " '", 2); k_write_vis(a); k_write_all(2, "'", 1); }
-    static const char h[] = "\nuso: programa [--allow read|write|stderr|args|clock|net|net:HOST|read:DIR|write:DIR]... [-- argumentos...]\n";
+    static const char h[] = "\nuso: programa [--allow read|write|stderr|args|clock|net|net:HOST|read:DIR|write:DIR|serve:PUERTO]... [-- argumentos...]\n";
     k_write_all(2, h, sizeof h - 1);
     _exit(2);
 }
@@ -742,6 +747,19 @@ static int64_t k_parse_args(int argc, char **argv) {
         else if (strcmp(v, "args") == 0) caps |= K_CAP_ARGS;
         else if (strcmp(v, "clock") == 0) caps |= K_CAP_CLOCK;
         else if (strcmp(v, "net") == 0) { k_net_any = true; caps |= K_CAP_NET; }
+#ifdef K_USES_SERVE
+        else if (strncmp(v, "serve:", 6) == 0) {
+            const char *pp = v + 6;
+            bool all = strncmp(pp, "0.0.0.0:", 8) == 0;
+            if (all) pp += 8;
+            long long x = 0; size_t l = strlen(pp);
+            if (l == 0 || l > 5) k_usage("puerto no válido (1..65535) en", v);
+            for (size_t j = 0; j < l; j++) { if (pp[j] < '0' || pp[j] > '9') k_usage("puerto no válido (1..65535) en", v); x = x * 10 + (pp[j] - '0'); }
+            if (x < 1 || x > 65535) k_usage("puerto no válido (1..65535) en", v);
+            if (k_srv_port >= 0) k_usage("solo se admite un --allow serve:PUERTO:", v);
+            k_srv_port = x; k_srv_all = all; caps |= K_CAP_SERVE;
+        }
+#endif
         else if (strncmp(v, "net:", 4) == 0) {
             const char *h = v + 4;
             size_t hl = strlen(h);
@@ -1081,6 +1099,34 @@ static @RI@ k_io_now_ms(int64_t caps) {
     return (@RI@){ .ok = true, .v = (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000) };
 }
 """,
+"random_token": r"""
+/* (v0.10) random_token(ctx): 32 cifras hexadecimales (128 bits) del generador del sistema (getrandom / getentropy): para
+   identificadores de sesión, tokens CSRF... No necesita capacidad. Err K096 si el sistema no da aleatoriedad. */
+#ifdef __wasi__
+#include <unistd.h>
+#else
+#include <sys/random.h>
+#endif
+static @RT@ k_io_random_token(int64_t caps) {
+    (void)caps;
+    unsigned char r[16];
+#ifdef __wasi__
+    if (getentropy(r, sizeof r) != 0) return (@RT@){ .ok = false, .err = K_ERR_TEXT("K096: el sistema no da números aleatorios") };
+#else
+    size_t got = 0;
+    while (got < sizeof r) {
+        ssize_t g = getrandom(r + got, sizeof r - got, 0);
+        if (g < 0 && errno == EINTR) continue;
+        if (g <= 0) return (@RT@){ .ok = false, .err = K_ERR_TEXT("K096: el sistema no da números aleatorios") };
+        got += (size_t)g;
+    }
+#endif
+    static const char hx[] = "0123456789abcdef";
+    unsigned char o[32];
+    for (int i = 0; i < 16; i++) { o[2 * i] = (unsigned char)hx[r[i] >> 4]; o[2 * i + 1] = (unsigned char)hx[r[i] & 15]; }
+    return (@RT@){ .ok = true, .v = k_copy(o, 32) };
+}
+""",
 "read_file": r"""
 static @RT@ k_io_read_file(int64_t caps, ktext path) {
     if (!(caps & K_CAP_RDIR)) return (@RT@){ .ok = false, .err = K_ERR_TEXT("K090: capacidad denegada: el programa no recibió --allow read:DIR") };
@@ -1117,6 +1163,287 @@ static @RI@ k_io_write_file(int64_t caps, ktext path, ktext data) {
 }
 """,
 }
+
+PRELUDE_SERVE = r"""
+/* ---------- (v0.10) serve(ctx, puerto, manejador): servidor HTTP/1.1 ----------
+   Un solo hilo con poll(): hasta 256 conexiones a la vez, cada una con 10 s para enviar la petición y recibir la respuesta
+   (una conexión lenta no bloquea a las demás). Una petición por conexión (Connection: close). Límites: 16 KiB de línea de
+   petición + cabeceras, 64 cabeceras, 1 MiB de cuerpo (Content-Length; Transfer-Encoding se rechaza con 501). La ruta y las
+   cabeceras son ASCII imprimible / UTF-8 válido; el cuerpo, UTF-8 válido (si no, 400). El manejador se llama con cada
+   petición completa; su respuesta se valida (estado 200..599, sin CR/LF/NUL en las cabeceras ni en el tipo; las cabeceras que
+   pone Tenaxo no se pueden poner a mano): una respuesta no válida se sustituye por un 500. SIGINT/SIGTERM paran el servidor
+   tras la petición en curso: serve devuelve Ok(peticiones atendidas). */
+#include <sys/socket.h>
+#include <fcntl.h>
+#include <strings.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <poll.h>
+#include <time.h>
+#define K_SRV_MAXC 256
+#define K_SRV_HDR (16 << 10)
+#define K_SRV_BODY ((size_t)1 << 20)
+#define K_SRV_MAXH 64
+#define K_SRV_TMO 10000
+typedef struct { unsigned char *p; size_t n, cap; bool bad; } k_sb;
+typedef struct { int fd; int st; k_sb in; k_sb out; size_t off; int64_t dl; bool cont; } k_sconn;
+static volatile sig_atomic_t k_srv_stop = 0;
+static bool k_srv_head = false;
+static void k_srv_sig(int s) { (void)s; k_srv_stop = 1; }
+static int64_t k_srv_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+static void k_sb_put(k_sb *b, const void *d, size_t n) {
+    if (n == 0) return;
+    if (b->n + n > b->cap) {
+        size_t c = b->cap ? b->cap : 1024;
+        while (c < b->n + n) c *= 2;
+        unsigned char *q = realloc(b->p, c);
+        if (!q) k_panic(0, "memoria agotada");
+        b->p = q; b->cap = c;
+    }
+    memcpy(b->p + b->n, d, n); b->n += n;
+}
+static void k_sb_str(k_sb *b, const char *s) { k_sb_put(b, s, strlen(s)); }
+static void k_sb_free(k_sb *b) { free(b->p); b->p = NULL; b->n = b->cap = 0; b->bad = false; }
+static const char *k_srv_reason(int64_t s) {
+    switch (s) {
+    case 200: return "OK"; case 201: return "Created"; case 202: return "Accepted"; case 204: return "No Content";
+    case 301: return "Moved Permanently"; case 302: return "Found"; case 303: return "See Other"; case 304: return "Not Modified";
+    case 307: return "Temporary Redirect"; case 308: return "Permanent Redirect";
+    case 400: return "Bad Request"; case 401: return "Unauthorized"; case 403: return "Forbidden"; case 404: return "Not Found";
+    case 405: return "Method Not Allowed"; case 408: return "Request Timeout"; case 409: return "Conflict"; case 411: return "Length Required";
+    case 413: return "Content Too Large"; case 415: return "Unsupported Media Type"; case 422: return "Unprocessable Content";
+    case 429: return "Too Many Requests"; case 431: return "Request Header Fields Too Large";
+    case 500: return "Internal Server Error"; case 501: return "Not Implemented"; case 503: return "Service Unavailable";
+    case 505: return "HTTP Version Not Supported";
+    default: return "";
+    }
+}
+static bool k_srv_tchar(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c && strchr("!#$%&'*+-.^_`|~", c));
+}
+/* la respuesta se escribe en el búfer de salida: estado, cabeceras del manejador, y al final las de Tenaxo y el cuerpo */
+static void k_srv_simple(k_sb *o, int64_t st, const char *msg) {
+    char h[256];
+    size_t ml = strlen(msg);
+    int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %zu\r\n"
+                     "Connection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n", (int)st, k_srv_reason(st), ml);
+    o->n = 0; o->bad = false;
+    k_sb_put(o, h, (size_t)n);
+    if (!k_srv_head) k_sb_put(o, msg, ml);
+}
+static void k_srv_begin(k_sb *o, int64_t st) {
+    o->n = 0; o->bad = st < 200 || st > 599;
+    if (o->bad) return;
+    char h[64];
+    int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\n", (int)st, k_srv_reason(st));
+    k_sb_put(o, h, (size_t)n);
+}
+static bool k_srv_val_ok(ktext v) {
+    for (int64_t i = 0; i < v.n; i++) { unsigned char c = v.p[k_sz(i)]; if (c == '\r' || c == '\n' || c == 0 || c == 0x7f || (c < 0x20 && c != '\t')) return false; }
+    return true;
+}
+static void k_srv_header(k_sb *o, ktext k, ktext v) {
+    if (o->bad) return;
+    static const char *own[] = { "content-length", "content-type", "connection", "transfer-encoding", NULL };
+    if (k.n <= 0 || k.n > 256 || v.n > 8192 || !k_srv_val_ok(v)) { o->bad = true; return; }
+    for (int64_t i = 0; i < k.n; i++) if (!k_srv_tchar(k.p[k_sz(i)])) { o->bad = true; return; }
+    for (int j = 0; own[j]; j++)
+        if ((size_t)k.n == strlen(own[j]) && strncasecmp((const char *)k.p, own[j], (size_t)k.n) == 0) { o->bad = true; return; }
+    k_sb_put(o, k.p, k_sz(k.n)); k_sb_put(o, ": ", 2); k_sb_put(o, v.p, k_sz(v.n)); k_sb_put(o, "\r\n", 2);
+}
+static void k_srv_end(k_sb *o, ktext ctype, ktext body) {
+    if (!o->bad && (ctype.n > 256 || !k_srv_val_ok(ctype))) o->bad = true;
+    if (o->bad) { k_srv_simple(o, 500, "500 internal server error: invalid response\n"); return; }
+    char h[128];
+    if (ctype.n > 0) { k_sb_str(o, "Content-Type: "); k_sb_put(o, ctype.p, k_sz(ctype.n)); k_sb_str(o, "\r\n"); }
+    int n = snprintf(h, sizeof h, "Content-Length: %lld\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n", (long long)body.n);
+    k_sb_put(o, h, (size_t)n);
+    if (!k_srv_head) k_sb_put(o, body.p, k_sz(body.n));
+}
+typedef void (*k_srv_cb)(void *env, ktext method, ktext path, ktext query, ktext body, int64_t nh, ktext *hn, ktext *hv, k_sb *o);
+/* analiza la petición de c->in: 0 = faltan bytes; 1 = completa (se llama al manejador); otro = código de error HTTP */
+static int k_srv_parse(k_sconn *c, k_srv_cb cb, void *env, int64_t *served) {
+    unsigned char *p = c->in.p;
+    size_t n = c->in.n, he = 0;
+    for (size_t i = 0; i + 3 < n; i++) if (p[i] == '\r' && p[i + 1] == '\n' && p[i + 2] == '\r' && p[i + 3] == '\n') { he = i + 4; break; }
+    if (!he) {
+        for (size_t i = 0; i + 1 < n; i++) if (p[i] == '\n' && (i == 0 || p[i - 1] != '\r')) return 400;   /* LF sin CR: no es HTTP */
+        return n > K_SRV_HDR ? 431 : 0;
+    }
+    if (he > K_SRV_HDR) return 431;
+    /* línea de petición: MÉTODO SP DESTINO SP HTTP/1.x CRLF */
+    size_t i = 0, m0 = 0;
+    while (i < he && p[i] >= 'A' && p[i] <= 'Z') i++;
+    size_t ml = i - m0;
+    if (ml == 0 || ml > 16 || p[i] != ' ') return 400;
+    size_t t0 = ++i;
+    while (i < he && p[i] > 0x20 && p[i] < 0x7f) i++;
+    size_t tl = i - t0;
+    if (tl == 0 || tl > 8192 || p[t0] != '/' || p[i] != ' ') return 400;
+    i++;
+    if (he - i < 10 || memcmp(p + i, "HTTP/1.", 7) != 0 || (p[i + 7] != '0' && p[i + 7] != '1') || p[i + 8] != '\r' || p[i + 9] != '\n')
+        return memcmp(p + i, "HTTP/", 5) == 0 ? 505 : 400;
+    i += 10;
+    /* cabeceras */
+    size_t hn0[K_SRV_MAXH], hnl[K_SRV_MAXH], hv0[K_SRV_MAXH], hvl[K_SRV_MAXH];
+    int nh = 0;
+    long long clen = -1;
+    bool te = false, expect = false;
+    while (i < he - 2) {
+        size_t a = i;
+        while (i < he && k_srv_tchar(p[i])) i++;
+        if (i == a || p[i] != ':') return 400;          /* también una línea que empieza por espacio (obs-fold) */
+        size_t al = i - a;
+        i++;
+        while (p[i] == ' ' || p[i] == '\t') i++;
+        size_t v = i;
+        while (!(p[i] == '\r' && p[i + 1] == '\n')) {
+            unsigned char ch = p[i];
+            if (ch == '\n' || ch == '\r' || ch == 0 || ch == 0x7f || (ch < 0x20 && ch != '\t')) return 400;
+            i++;
+        }
+        size_t vl = i - v;
+        while (vl && (p[v + vl - 1] == ' ' || p[v + vl - 1] == '\t')) vl--;
+        i += 2;
+        if (!k_utf8_valid(p + v, (int64_t)vl)) return 400;
+        if (nh == K_SRV_MAXH) return 431;
+        for (size_t q = 0; q < al; q++) if (p[a + q] >= 'A' && p[a + q] <= 'Z') p[a + q] = (unsigned char)(p[a + q] + 32);
+        if (al == 14 && memcmp(p + a, "content-length", 14) == 0) {
+            if (vl == 0 || vl > 9) return vl > 9 ? 413 : 400;
+            long long x = 0;
+            for (size_t q = 0; q < vl; q++) { if (p[v + q] < '0' || p[v + q] > '9') return 400; x = x * 10 + (p[v + q] - '0'); }
+            if (clen >= 0 && clen != x) return 400;
+            clen = x;
+        }
+        if (al == 17 && memcmp(p + a, "transfer-encoding", 17) == 0) te = true;
+        if (al == 6 && memcmp(p + a, "expect", 6) == 0 && vl == 12 && strncasecmp((const char *)p + v, "100-continue", 12) == 0) expect = true;
+        hn0[nh] = a; hnl[nh] = al; hv0[nh] = v; hvl[nh] = vl; nh++;
+    }
+    if (te) return 501;
+    if (clen > (long long)K_SRV_BODY) return 413;
+    size_t bl = clen > 0 ? (size_t)clen : 0;
+    if (n < he + bl) {
+        if (expect && !c->cont) { c->cont = true; (void)send(c->fd, "HTTP/1.1 100 Continue\r\n\r\n", 25, MSG_NOSIGNAL); }
+        return 0;
+    }
+    if (n > he + bl) return 400;          /* bytes de más: no se admite una segunda petición en la conexión */
+    if (!k_utf8_valid(p + he, (int64_t)bl)) return 400;
+    /* valores de Tenaxo (+1 cada uno: el manejador recibe la petición) */
+    ktext hn[K_SRV_MAXH], hv[K_SRV_MAXH];
+    int64_t k = 0;
+    for (int j = 0; j < nh; j++) {
+        int64_t d = -1;
+        for (int64_t q = 0; q < k; q++)
+            if ((size_t)hn[q].n == hnl[j] && memcmp(hn[q].p, p + hn0[j], hnl[j]) == 0) { d = q; break; }
+        if (d < 0) { hn[k] = k_copy(p + hn0[j], (int64_t)hnl[j]); hv[k] = k_copy(p + hv0[j], (int64_t)hvl[j]); k++; continue; }
+        /* repetida: los valores se unen con ", " (RFC 9110 §5.3) */
+        size_t ol = (size_t)hv[d].n, tl2 = ol + 2 + hvl[j];
+        unsigned char *tmp = malloc(tl2);
+        if (!tmp) k_panic(0, "memoria agotada");
+        memcpy(tmp, hv[d].p, ol); memcpy(tmp + ol, ", ", 2); memcpy(tmp + ol + 2, p + hv0[j], hvl[j]);
+        ktext nv = k_copy(tmp, (int64_t)tl2);
+        free(tmp);
+        k_rel_Text(hv[d]); hv[d] = nv;
+    }
+    size_t qm = 0;
+    while (qm < tl && p[t0 + qm] != '?') qm++;
+    k_srv_head = ml == 4 && memcmp(p, "HEAD", 4) == 0;
+    ktext method = k_copy(p, (int64_t)ml), path = k_copy(p + t0, (int64_t)qm);
+    ktext query = qm < tl ? k_copy(p + t0 + qm + 1, (int64_t)(tl - qm - 1)) : K_EMPTY;
+    ktext body = k_copy(p + he, (int64_t)bl);
+    (*served)++;
+    cb(env, method, path, query, body, k, hn, hv, &c->out);
+    return 1;
+}
+static void k_srv_close(k_sconn *c) { close(c->fd); k_sb_free(&c->in); k_sb_free(&c->out); memset(c, 0, sizeof *c); }
+static @RI@ k_io_serve(int64_t caps, int64_t port, k_srv_cb cb, void *env) {
+    if (!(caps & K_CAP_SERVE)) return (@RI@){ .ok = false, .err = K_ERR_TEXT("K090: capacidad denegada: el programa no recibió --allow serve:PUERTO") };
+    if (port != k_srv_port) return (@RI@){ .ok = false, .err = K_ERR_TEXT("K090: capacidad denegada: el puerto no es el de --allow serve:PUERTO") };
+    int lfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (lfd < 0) return (@RI@){ .ok = false, .err = K_ERR_TEXT("K096: no se pudo crear el socket") };
+    int one = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in sa; memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET; sa.sin_port = htons((uint16_t)port);
+    sa.sin_addr.s_addr = htonl(k_srv_all ? INADDR_ANY : INADDR_LOOPBACK);
+    if (bind(lfd, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(lfd, 128) != 0) {
+        close(lfd);
+        return (@RI@){ .ok = false, .err = errno == EADDRINUSE ? K_ERR_TEXT("K096: el puerto ya está en uso")
+                                                               : K_ERR_TEXT("K096: no se pudo abrir el puerto") };
+    }
+    struct sigaction sa_new, sa_int, sa_term;
+    memset(&sa_new, 0, sizeof sa_new); sa_new.sa_handler = k_srv_sig; sigemptyset(&sa_new.sa_mask);
+    sigaction(SIGINT, &sa_new, &sa_int); sigaction(SIGTERM, &sa_new, &sa_term);
+    k_srv_stop = 0;
+    static k_sconn cs[K_SRV_MAXC];
+    memset(cs, 0, sizeof cs);
+    int64_t served = 0;
+    while (!k_srv_stop) {
+        struct pollfd pf[K_SRV_MAXC + 1]; int ix[K_SRV_MAXC + 1], np = 0, used = 0;
+        int64_t now = k_srv_now(), tmo = 500;
+        for (int j = 0; j < K_SRV_MAXC; j++) if (cs[j].st) {
+            used++;
+            pf[np] = (struct pollfd){ cs[j].fd, (short)(cs[j].st == 1 ? POLLIN : POLLOUT), 0 }; ix[np++] = j;
+            int64_t left = cs[j].dl - now;
+            if (left < tmo) tmo = left < 0 ? 0 : left;
+        }
+        if (used == K_SRV_MAXC) {
+            /* todas las ranuras ocupadas: si hay conexiones esperando, se cierra la que lleva más tiempo sin terminar de enviar
+               su petición (slowloris: las conexiones lentas no pueden dejar fuera a las nuevas durante 10 s) */
+            struct pollfd lp = { lfd, POLLIN, 0 };
+            if (poll(&lp, 1, 0) > 0 && (lp.revents & POLLIN)) {
+                int old = -1;
+                for (int j = 0; j < K_SRV_MAXC; j++) if (cs[j].st == 1 && (old < 0 || cs[j].dl < cs[old].dl)) old = j;
+                if (old >= 0) { k_srv_close(&cs[old]); used--; for (int q = 0; q < np; q++) if (ix[q] == old) { pf[q].fd = -1; } }
+            }
+        }
+        if (used < K_SRV_MAXC) { pf[np] = (struct pollfd){ lfd, POLLIN, 0 }; ix[np++] = -1; }
+        int r = poll(pf, (nfds_t)np, (int)tmo);
+        if (r < 0) { if (errno == EINTR) continue; break; }
+        now = k_srv_now();
+        for (int q = 0; q < np; q++) {
+            if (ix[q] == -1) {
+                if (!(pf[q].revents & POLLIN)) continue;
+                for (int j = 0; j < K_SRV_MAXC; j++) if (!cs[j].st) {
+                    int fd = accept(lfd, NULL, NULL);
+                    if (fd < 0) break;
+                    fcntl(fd, F_SETFD, FD_CLOEXEC); fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+                    cs[j].fd = fd; cs[j].st = 1; cs[j].dl = now + K_SRV_TMO;
+                }
+                continue;
+            }
+            k_sconn *c = &cs[ix[q]];
+            if (c->st == 1 && (pf[q].revents & (POLLIN | POLLHUP | POLLERR))) {
+                unsigned char tmp[16384];
+                ssize_t g = recv(c->fd, tmp, sizeof tmp, 0);
+                if (g < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+                if (g <= 0) { k_srv_close(c); continue; }
+                if (c->in.n + (size_t)g > K_SRV_HDR + K_SRV_BODY + 1) { k_srv_head = false; k_srv_simple(&c->out, 413, "413 content too large\n"); c->st = 2; continue; }
+                k_sb_put(&c->in, tmp, (size_t)g);
+                int e = k_srv_parse(c, cb, env, &served);
+                if (e == 0) continue;
+                if (e != 1) { char m[64]; k_srv_head = false; snprintf(m, sizeof m, "%d %s\n", e, k_srv_reason(e)); k_srv_simple(&c->out, e, m); }
+                c->st = 2; c->off = 0;
+            } else if (c->st == 2 && (pf[q].revents & (POLLOUT | POLLHUP | POLLERR))) {
+                ssize_t w = send(c->fd, c->out.p + c->off, c->out.n - c->off, MSG_NOSIGNAL);
+                if (w < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+                if (w <= 0) { k_srv_close(c); continue; }
+                c->off += (size_t)w;
+                if (c->off >= c->out.n) k_srv_close(c);
+            }
+        }
+        for (int j = 0; j < K_SRV_MAXC; j++) if (cs[j].st && now >= cs[j].dl) {
+            if (cs[j].st == 1 && cs[j].in.n > 0) { k_srv_head = false; k_srv_simple(&cs[j].out, 408, "408 request timeout\n");
+                (void)send(cs[j].fd, cs[j].out.p, cs[j].out.n, MSG_NOSIGNAL); }
+            k_srv_close(&cs[j]);
+        }
+    }
+    for (int j = 0; j < K_SRV_MAXC; j++) if (cs[j].st) k_srv_close(&cs[j]);
+    close(lfd);
+    sigaction(SIGINT, &sa_int, NULL); sigaction(SIGTERM, &sa_term, NULL);
+    return (@RI@){ .ok = true, .v = served };
+}
+"""
 
 PRELUDE_HTTP = r"""
 /* ---------- v0.4: http_get(ctx, url) y http_post(ctx, url, cuerpo, tipo) con libcurl ----------

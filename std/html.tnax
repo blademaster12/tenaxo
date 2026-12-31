@@ -1,0 +1,78 @@
+// std/html.tnax: escape y construcción de HTML mínimo para Tenaxo, escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/html.tnax) e impórtalo con `import "lib/html.tnax"`.
+//   print(html.escape("a < b & c"))
+//   print(html.tag("p", "hola"))
+//   print(html.page("Título", html.tag("p", "hola")))
+// Decisiones:
+// - Son TODAS funciones puras (`pub pure fn`): no hacen E/S, no necesitan capacidades y se pueden usar
+//   dentro de `pure fn` y de lambdas.
+// - `escape(s)` escapa los cinco caracteres que cambian de significado en HTML: & < > " '
+//   como &amp; &lt; &gt; &quot; &#39; (el apóstrofo escribe la referencia numérica &#39;, no
+//   &#x27;, que es lo que produce `html.escape(..., quote=True)` de Python; el resto coincide).
+//   Solo se escapan esos cinco: los demás caracteres (incluido el texto Unicode) se copian tal cual,
+//   byte a byte, con recortes por CARÁCTER: un texto UTF-8 válido se recorre con `char_len`/`s[i..i+k]`
+//   (recortar un byte de un carácter de varios bytes es K082), y un byte que no forma un carácter
+//   válido se copia como un carácter de un byte.
+// - `tag(name, body)` construye `<name>` + escape(body) + `</name>`: el nombre va TAL CUAL (no se
+//   escapa ni se valida; es una etiqueta del programa, no texto del usuario) y el cuerpo se escapa.
+// - `page(title, body_html)` es un documento HTML5 mínimo: `<!doctype html><html><head>`
+//   `<meta charset="utf-8"><title>` + escape(title) + `</title></head><body>` + body_html +
+//   `</body></html>`. El título se escapa; body_html se inserta TAL CUAL (ya es HTML: se pasa, por
+//   ejemplo, `tag("p", "hola")`).
+// - Coste lineal en el tamaño de la entrada.
+
+// ---- escape
+
+// escape(s): escapa & < > " ' como &amp; &lt; &gt; &quot; &#39;.
+// El resto de caracteres se copia tal cual, byte a byte (respetando el largo de cada carácter UTF-8).
+pub pure fn escape(s: Text) -> Text {
+    var parts: List[Text] = []
+    let n = len(s)
+    var i = 0
+    while i < n {
+        let k = char_width(s, i)
+        let c = s[i..i + k]
+        if c == "&" {
+            parts = push(parts, "&amp;")
+        } else if c == "<" {
+            parts = push(parts, "&lt;")
+        } else if c == ">" {
+            parts = push(parts, "&gt;")
+        } else if c == "\"" {
+            parts = push(parts, "&quot;")
+        } else if c == "'" {
+            parts = push(parts, "&#39;")
+        } else {
+            parts = push(parts, c)
+        }
+        i = i + k
+    }
+    return join(parts, "")
+}
+
+// char_width(s, i): el ancho en bytes del carácter que empieza en i (1 si los bytes no forman
+// un carácter UTF-8 válido, como en la biblioteca interna de texto).
+pure fn char_width(s: Text, i: Int) -> Int {
+    match char_len(s, i) {
+        Some(k) => {
+            return k
+        }
+        None => {
+            return 1
+        }
+    }
+}
+
+// ---- tag / page
+
+// tag(name, body): etiqueta con cuerpo: "<name>" + escape(body) + "</name>".
+// `name` se inserta tal cual (es una etiqueta del programa); `body` se escapa.
+pub pure fn tag(name: Text, body: Text) -> Text {
+    return "<" + name + ">" + escape(body) + "</" + name + ">"
+}
+
+// page(title, body_html): documento HTML5 mínimo con el título escapado y body_html tal cual.
+pub pure fn page(title: Text, body_html: Text) -> Text {
+    let head = "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + escape(title) + "</title></head><body>"
+    return head + body_html + "</body></html>"
+}

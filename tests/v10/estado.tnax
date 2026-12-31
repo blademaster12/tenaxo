@@ -1,0 +1,40 @@
+use io
+
+fn manejar(ctx: Ctx, req: HttpRequest, st: Map[Text, Text]) -> HttpState {
+    var n = 0
+    match get(st, "visitas") {
+        Some(v) => {
+            match parse_int(v) {
+                Some(x) => {
+                    n = x
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+    n = n + 1
+    let r = HttpResponse {
+        status: 200,
+        content_type: "text/plain",
+        headers: {},
+        body: "visita " + text(n) + " " + req.path,
+    }
+    return HttpState { response: r, state: put(st, "visitas", text(n)) }
+}
+
+fn main(ctx: Ctx) -> Int {
+    let inicial = {"visitas": "100"}
+    match serve_state(ctx, 18095, inicial, manejar) {
+        Ok(n) => {
+            match write_line(ctx, "atendidas " + text(n)) {
+                Ok(_) => {}
+                Err(_) => {}
+            }
+            return 0
+        }
+        Err(e) => {
+            return 1
+        }
+    }
+}

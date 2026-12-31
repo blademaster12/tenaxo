@@ -351,15 +351,15 @@ def link_program(src, path, root=None, key=None):
                             continue
                         raise TenaxoError("K085", "`main` solo existe en el módulo principal", tok.line, tok.col,
                                         f"'{m.key}' es un módulo: quita su main o llámalo de otra forma")
-                    if nm in BUILTINS or nm == "None" or (io0 and (nm in IO_FNS or nm == "Ctx")):
+                    if nm in BUILTINS or nm == "None" or (io0 and (nm in IO_FNS or nm in IO_TYPES)):
                         raise TenaxoError("K011", f"la función '{nm}' ya existe o es interna", tok.line, tok.col)
                     dup(nm, tok, "la función")
                 else:
-                    if (nm in PRIMS | GENERICS | GENERICS2 or nm in RESERVED or nm == "Fn" or (io0 and nm == "Ctx")):
+                    if (nm in PRIMS | GENERICS | GENERICS2 or nm in RESERVED or nm == "Fn" or (io0 and nm in IO_TYPES)):
                         raise TenaxoError("K011", f"el tipo '{nm}' ya existe o está reservado", tok.line, tok.col)
                     dup(nm, tok, "el tipo")
                     for vn, vt in d["variants"]:
-                        if vn in PRIMS | GENERICS | GENERICS2 or vn in RESERVED or (io0 and vn == "Ctx"):
+                        if vn in PRIMS | GENERICS | GENERICS2 or vn in RESERVED or (io0 and vn in IO_TYPES):
                             raise TenaxoError("K011", f"la variante '{vn}' ya existe como nombre", vt.line, vt.col,
                                             "cada variante tiene un nombre único en todo el programa")
                         dup(vn, vt, "la variante")
