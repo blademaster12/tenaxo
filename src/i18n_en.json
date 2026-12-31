@@ -947,6 +947,11 @@
   "tenaxo: no hay ningún código '{0}'; ¿querías decir {1}?": "tenaxo: there is no code '{0}'; did you mean {1}?",
   "tenaxo: opción desconocida '{0}' (explain solo admite --json y --lang)": "tenaxo: unknown option '{0}' (explain only accepts --json and --lang)",
   "tenaxo: uso: tenaxo explain KNNN [--json]": "tenaxo: usage: tenaxo explain KNNN [--json]",
-  "tenaxo: `doctor` no admite --allow ni `--`": "tenaxo: `doctor` does not accept --allow or `--`"
+  "tenaxo: `doctor` no admite --allow ni `--`": "tenaxo: `doctor` does not accept --allow or `--`",
+  "aviso: {0} {1}: {2} (arreglado en {0} {3})": "warning: {0} {1}: {2} (fixed in {0} {3})",
+  "aviso: {0} {1}: {2}": "warning: {0} {1}: {2}",
+  "este proyecto solo admite gcc 11 o posterior": "this project only supports gcc 11 or later",
+  "en arm64 la recursión mutua (con structs cedidos a la llamada) no es llamada de cola: con 10^6 niveles la pila desborda; usa clang o gcc 15 o posterior": "on arm64 the mutual recursion (with structs handed over to the call) is not a tail call: with 10^6 levels the stack overflows; use clang or gcc 15 or later",
+  "la recursión mutua con structs cedidos a la llamada no es llamada de cola (la decide el optimizador): con 10^6 niveles la pila desborda; usa clang": "the mutual recursion with structs handed over to the call is not a tail call (the optimizer decides): with 10^6 levels the stack overflows; use clang"
  }
 }
