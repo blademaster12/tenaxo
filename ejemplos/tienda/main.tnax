@@ -65,7 +65,8 @@ pure fn sesion(req: HttpRequest, st: Map[Text, Text]) -> Text {
         let c = trim(parte)
         if starts_with(c, "sid=") {
             let sid = c[4..len(c)]
-            if has(st, "sesion:" + sid) {
+            // solo sids de random_token (32 cifras hex): los de un tienda.kv antiguo con contador no valen
+            if len(sid) == 32 and has(st, "sesion:" + sid) {
                 return sid
             }
         }

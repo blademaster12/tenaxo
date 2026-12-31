@@ -7272,6 +7272,26 @@ def v10_tienda():
     check("v10/tienda/para2", rc == 0 and b"ERROR" not in err, repr((rc, err[-300:])))
 
 
+def v10_random_token():
+    """v0.10: random_token(ctx): 32 cifras hexadecimales, distintas en cada llamada, sin capacidad; sin use io es K043."""
+    tmp = tempfile.mkdtemp(prefix="tenaxo-rt-")
+    f = os.path.join(tmp, "rt.tnax")
+    with open(f, "w") as fh:
+        fh.write("use io\n\nfn main(ctx: Ctx) {\n    for i in 0..2000 {\n        match random_token(ctx) {\n            Ok(t) => {\n"
+                 "                match write_line(ctx, t) {\n                    Ok(_) => {\n                    }\n                    Err(_) => {\n                    }\n"
+                 "                }\n            }\n            Err(_) => {\n            }\n        }\n    }\n}\n")
+    r = run(["run", f, "--allow", "write"], timeout=300)
+    toks = r.stdout.decode().split()
+    import re as _re
+    check("v10/random_token/formato", r.returncode == 0 and len(toks) == 2000 and all(_re.fullmatch(r"[0-9a-f]{32}", t) for t in toks), repr(r.stderr[-200:]))
+    check("v10/random_token/distintos", len(set(toks)) == 2000)
+    g = os.path.join(tmp, "sin.tnax")
+    with open(g, "w") as fh:
+        fh.write("fn main() {\n    print(random_token(1))\n}\n")
+    r = run(["check", g, "--json"])
+    check("v10/random_token/sin-use-io", r.returncode == 1 and b"K043" in r.stdout, repr(r.stdout[-200:]))
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 SUITE = [
@@ -7378,6 +7398,7 @@ SUITE = [
     ("v10_notas", v10_notas),
     ("v10_serve_state", v10_serve_state),
     ("v10_tienda", v10_tienda),
+    ("v10_random_token", v10_random_token),
 ]
 
 
