@@ -10,11 +10,22 @@ Only the Python standard library plus the system ``git`` program is used.
 
 Commands (all of them run in the current folder = project root):
 
-  add URL [--ref REF] [--as NAME]   clone a git repo and copy its *.tnax files into deps/NAME
+  add URL [--ref REF] [--version RANGE] [--as NAME]
+                               clone a git repo and copy its *.tnax files into deps/NAME
   install                            re-create deps/NAME for every package in tenaxo.lock
+  update NAME [--version RANGE]      re-resolve a package inside its version range
   verify                             check deps/NAME against tenaxo.lock (sha256 + no extra files)
   remove NAME                        delete deps/NAME and its lock entry
   std NAME                           copy a standard-library module into deps/std/NAME.tnax
+
+Version ranges (with --version): the tags of the repository whose name is a
+semver version (MAJOR.MINOR.PATCH, with an optional "v" in front) are the
+candidates; the highest one that satisfies the range is taken and its commit
+is what gets locked.  The ranges are `*`, `1.2.3`, `=1.2.3`, `>1.2.3`,
+`>=1.2.3`, `<1.2.3`, `<=1.2.3`, `^1.2.3` (compatible with), `~1.2.3` (patch
+changes only) and several comparators separated by spaces, which must all be
+satisfied (">=1.0.0 <2.0.0").  The resolved version and the range are written
+to tenaxo.lock, so `update` can re-resolve the package later.
 
 Rules enforced for every path component (same as the Tenaxo compiler):
   * component matches [A-Za-z0-9_][A-Za-z0-9_.-]*
@@ -37,6 +48,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tnpkg_versions import (  # noqa: E402
+    InvalidRange,
+    InvalidVersion,
+    parse_range,
+    parse_version,
+)
 
 PROG = "tnpkg"
 
@@ -368,6 +387,64 @@ def clone_and_checkout(url: str, commit: str, dest: str) -> None:
     run_git(["checkout", commit], cwd=dest, timeout=GIT_TIMEOUT)
 
 
+# --- version ranges -----------------------------------------------------------
+
+
+def list_version_tags(repo_dir: str):
+    """The version tags of a clone: a list of (tag, Version) sorted by version.
+
+    A tag is a version when its name is `MAJOR.MINOR.PATCH` with an optional
+    `v` in front and optional pre-release/build suffixes (semver.org).  Tags
+    that are not versions are ignored, and two tags with the same version
+    (for example `1.2.3` and `v1.2.3`) keep the first one in the listing.
+    """
+    out = run_git(["tag", "--list"], cwd=repo_dir, timeout=GIT_TIMEOUT)
+    seen = {}
+    for line in out.stdout.decode("utf-8", "replace").splitlines():
+        tag = line.strip()
+        if not tag:
+            continue
+        name = tag[1:] if tag.startswith("v") else tag
+        try:
+            version = parse_version(name)
+        except InvalidVersion:
+            continue
+        if version.text not in seen:
+            seen[version.text] = (tag, version)
+    return sorted(seen.values(), key=lambda tv: tv[1].key())
+
+
+def resolve_version(url: str, range_text: str, tmpdir: str):
+    """Resolve a version range to the tag and commit of the highest match.
+
+    Returns (tag, commit, version).  The repository is cloned into `tmpdir`
+    (the caller removes it).  Raises TnpkgError when the range is invalid or
+    when no tag of the repository satisfies it.
+    """
+    try:
+        rng = parse_range(range_text)
+    except InvalidRange as exc:
+        detail = str(exc)
+        msg = f"invalid version range {range_text!r}"
+        if detail and detail != "invalid version range":
+            msg += f": {detail}"
+        raise fail(msg) from exc
+    clone_repo(url, None, tmpdir, shallow=False)
+    tags = list_version_tags(tmpdir)
+    best = None
+    for tag, version in tags:
+        if rng.matches(version) and (best is None or version.key() > best[1].key()):
+            best = (tag, version)
+    if best is None:
+        available = ", ".join(sorted({v.text for _, v in tags})) or "none"
+        raise fail(
+            f"no version of {url} satisfies {range_text!r} (tags: {available})"
+        )
+    tag, version = best
+    commit = git_text(["rev-parse", f"{tag}^{{commit}}"], cwd=tmpdir)
+    return tag, commit, version
+
+
 # --- commands -----------------------------------------------------------------
 
 
@@ -378,20 +455,29 @@ def cmd_add(args) -> int:
     name = args.as_ or default_name_from_url(url)
     if not is_valid_component(name):
         raise fail(f"invalid package name {name!r}")
+    if args.version and args.ref:
+        raise fail("--version and --ref cannot be used together")
     deps_root = os.path.join(root, DEPS_DIR)
     dest = os.path.join(deps_root, name)
     if os.path.exists(dest) and not args.force:
         raise fail(f"deps/{name} already exists (use --force to overwrite)")
     tmpdir = tempfile.mkdtemp(prefix="tnpkg-clone-")
     try:
-        clone_repo(url, args.ref, tmpdir, shallow=True)
-        commit = git_text(["rev-parse", "HEAD"], cwd=tmpdir)
+        tag = None
+        version = None
+        if args.version:
+            # Resolve the range to the highest matching tag and check it out.
+            tag, commit, version = resolve_version(url, args.version, tmpdir)
+            run_git(["checkout", tag], cwd=tmpdir, timeout=GIT_TIMEOUT)
+        else:
+            clone_repo(url, args.ref, tmpdir, shallow=True)
+            commit = git_text(["rev-parse", "HEAD"], cwd=tmpdir)
         # Validate every file BEFORE copying anything into deps/.
         for rel, full in collect_tnax_files(tmpdir):
             check_source_file(full, f"{name}/{rel}")
         hashes = copy_package_files(tmpdir, name, deps_root)
     finally:
-        shutil.rmtree(tmpdir, "ignore_errors")
+        shutil.rmtree(tmpdir, ignore_errors=True)
     if os.path.islink(dest):
         raise fail(f"deps/{name} is a symbolic link")
     pkg = {
@@ -400,11 +486,53 @@ def cmd_add(args) -> int:
         "commit": commit,
         "files": {f"{name}/{rel}": h for rel, h in sorted(hashes.items())},
     }
+    if args.version:
+        pkg["version"] = version.text
+        pkg["range"] = args.version
     data = read_lock(root)
     data.setdefault("packages", {})
     data["packages"][name] = pkg
     write_lock(root, data)
-    print(f"added {name} {commit[:12]} -> {DEPS_DIR}/{name}")
+    what = f" {version.text} ({tag})" if version else ""
+    print(f"added {name}{what} {commit[:12]} -> {DEPS_DIR}/{name}")
+    return 0
+
+
+def cmd_update(args) -> int:
+    """Re-resolve a package inside a version range and rewrite deps/ and the lock."""
+    root = os.getcwd()
+    data = read_lock(root)
+    packages = data.get("packages", {})
+    name = args.name
+    pkg = packages.get(name)
+    if pkg is None:
+        raise fail(f"package {name!r} is not in {LOCK_NAME}")
+    if pkg.get("url") == "std":
+        raise fail(f"{name!r} is a standard-library module; it has no versions")
+    url = pkg.get("url")
+    if not url:
+        raise fail(f"{LOCK_NAME}: package {name!r} has no 'url'")
+    check_url(url)
+    range_text = args.version or pkg.get("range")
+    if not range_text:
+        raise fail(f"{name!r} was added without a version range; use --version RANGE")
+    deps_root = os.path.join(root, DEPS_DIR)
+    tmpdir = tempfile.mkdtemp(prefix="tnpkg-clone-")
+    try:
+        tag, commit, version = resolve_version(url, range_text, tmpdir)
+        run_git(["checkout", tag], cwd=tmpdir, timeout=GIT_TIMEOUT)
+        for rel, full in collect_tnax_files(tmpdir):
+            check_source_file(full, f"{name}/{rel}")
+        hashes = copy_package_files(tmpdir, name, deps_root)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    pkg["commit"] = commit
+    pkg["version"] = version.text
+    pkg["range"] = range_text
+    pkg["files"] = {f"{name}/{rel}": h for rel, h in sorted(hashes.items())}
+    data["packages"][name] = pkg
+    write_lock(root, data)
+    print(f"updated {name} {version.text} ({tag}) {commit[:12]}")
     return 0
 
 
@@ -641,9 +769,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_add = sub.add_parser("add", help="clone a git repo and copy its .tnax files into deps/NAME")
     p_add.add_argument("url")
     p_add.add_argument("--ref", default=None)
+    p_add.add_argument("--version", default=None,
+                       help="version range to resolve (^1.2, ~1.2.3, >=1.0.0 <2.0.0, 1.2.3, *)")
     p_add.add_argument("--as", dest="as_", default=None)
     p_add.add_argument("--force", action="store_true")
     p_add.set_defaults(func=cmd_add)
+
+    p_update = sub.add_parser("update", help="re-resolve a package inside its version range")
+    p_update.add_argument("name")
+    p_update.add_argument("--version", default=None,
+                          help="new version range (the locked one is kept when omitted)")
+    p_update.set_defaults(func=cmd_update)
 
     p_install = sub.add_parser("install", help="re-create deps/NAME for every package in tenaxo.lock")
     p_install.set_defaults(func=cmd_install)
