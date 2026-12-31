@@ -7313,6 +7313,171 @@ def v11_schema():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def v11_selfupdate():
+    """(v0.11) `tenaxo self-update`: instala versiones publicadas (carpeta releases/ + enlace current), deja el lanzador
+    en ~/.local/bin/tenaxo, puede volver atrás (--rollback) y avisa si el lanzador no es suyo. Servidor local con file://."""
+    import hashlib
+    tmp = tempfile.mkdtemp(prefix="v11su")
+    start_time = time.time()          # para comprobar que el HOME real no se toca
+    home = os.path.join(tmp, "home")                 # HOME temporal (el lanzador va aquí)
+    tnx = os.path.join(tmp, "tenaxo-home")           # TENAXO_HOME temporal
+    srv = os.path.join(tmp, "srv")                   # el "servidor" de releases (file://)
+    for d in (home, tnx, srv):
+        os.makedirs(d)
+    env = {**os.environ, "HOME": home, "TENAXO_HOME": tnx,
+           "TENAXO_RELEASES_URL": "file://" + srv, "TENAXO_LATEST_URL": "file://" + os.path.join(srv, "latest.json"),
+           "TENAXO_LANG": "es"}
+
+    def release(tag, source=None, sum_hex=None):
+        """Crea srv/<tag>/{tenaxo.py,SHA256SUMS} (file://)."""
+        d = os.path.join(srv, tag)
+        os.makedirs(d, exist_ok=True)
+        data = source if source is not None else open(os.path.join(ROOT, "tenaxo.py"), "rb").read()
+        with open(os.path.join(d, "tenaxo.py"), "wb") as fh:
+            fh.write(data)
+        h = sum_hex if sum_hex is not None else hashlib.sha256(data).hexdigest()
+        with open(os.path.join(d, "SHA256SUMS"), "w") as fh:
+            fh.write(f"{h}  tenaxo.py\n")
+        return d
+
+    def su(args, extra_env=None):
+        e = dict(env)
+        if extra_env:
+            e.update(extra_env)
+        return subprocess.run(TENAXO + ["self-update"] + args, capture_output=True, env=e, timeout=120)
+
+    # el servidor: v0.11.0 y v0.11.1 (cada una con una copia del tenaxo.py del worktree y su SHA256SUMS) y latest.json
+    release("v0.11.0")
+    release("v0.11.1")
+    with open(os.path.join(srv, "latest.json"), "w") as fh:
+        fh.write(json.dumps({"tag_name": "v0.11.1", "name": "v0.11.1"}))
+
+    # (1) instala v0.11.0: current apunta a releases/v0.11.0 y el lanzador funciona
+    r = su(["--version", "v0.11.0"])
+    check("v11/selfupdate/instalar", r.returncode == 0, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    cur = os.path.join(tnx, "current")
+    check("v11/selfupdate/current", os.path.islink(cur) and os.readlink(cur) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(cur)) if os.path.islink(cur) else "no es un enlace")
+    check("v11/selfupdate/tenaxo-py", os.path.isfile(os.path.join(tnx, "releases", "v0.11.0", "tenaxo.py")))
+    launcher = os.path.join(home, ".local", "bin", "tenaxo")
+    check("v11/selfupdate/lanzador", os.path.isfile(launcher) and os.access(launcher, os.X_OK))
+    lr = subprocess.run([launcher, "--help"], capture_output=True, timeout=60)
+    check("v11/selfupdate/lanzador-funciona", lr.returncode == 2 and b"Tenaxo" in lr.stdout,
+          f"código {lr.returncode}, stdout {lr.stdout[:120]!r}")
+    # el lanzador apunta a la ruta absoluta de current
+    check("v11/selfupdate/lanzador-ruta", os.path.join(tnx, "current", "tenaxo.py") in open(launcher).read())
+
+    # (2) actualiza a la última: current = v0.11.1 y previous = v0.11.0
+    r = su([])
+    check("v11/selfupdate/actualizar", r.returncode == 0, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/current-nueva", os.readlink(cur) == os.path.join("releases", "v0.11.1"),
+          repr(os.readlink(cur)))
+    prev = os.path.join(tnx, "previous")
+    check("v11/selfupdate/previous", os.path.isfile(prev) and open(prev).read().strip() == "v0.11.0",
+          open(prev).read()[:40] if os.path.isfile(prev) else "no existe")
+
+    # (3) --rollback vuelve a v0.11.0
+    r = su(["--rollback"])
+    check("v11/selfupdate/rollback", r.returncode == 0, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/rollback-current", os.readlink(cur) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(cur)))
+    # y --rollback no se combina con --version (error de uso)
+    r = su(["--rollback", "--version", "v0.11.1"])
+    check("v11/selfupdate/rollback-uso", r.returncode == 2, f"código {r.returncode}")
+    check("v11/selfupdate/rollback-uso-current", os.readlink(cur) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(cur)))
+    # --version pegado con '=' también vale; --allow y `--` no se admiten
+    r = su(["--version=v0.11.1"])
+    check("v11/selfupdate/version-igual", r.returncode == 0 and os.readlink(cur) == os.path.join("releases", "v0.11.1"),
+          f"código {r.returncode}, {os.readlink(cur)!r}")
+    r = su(["--allow", "read"])
+    check("v11/selfupdate/allow-rechazado", r.returncode == 2, f"código {r.returncode}")
+    su(["--rollback"])   # vuelve a v0.11.0 para las comprobaciones siguientes
+
+    # (4) SHA256SUMS incorrecto: no se instala nada y current no cambia
+    bad_sum = hashlib.sha256(b"otra cosa").hexdigest()
+    release("v0.11.2", sum_hex=bad_sum)
+    r = su(["--version", "v0.11.2"])
+    check("v11/selfupdate/sha-malo", r.returncode == 1, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/sha-malo-current", os.readlink(cur) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(cur)))
+    check("v11/selfupdate/sha-malo-no-instala", not os.path.exists(os.path.join(tnx, "releases", "v0.11.2")))
+
+    # (5) tenaxo.py roto (no pasa la prueba de humo): no se instala nada y current no cambia
+    release("v0.11.3", source=b"esto no es python\n")
+    r = su(["--version", "v0.11.3"])
+    check("v11/selfupdate/roto", r.returncode == 1, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/roto-current", os.readlink(cur) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(cur)))
+    check("v11/selfupdate/roto-no-instala", not os.path.exists(os.path.join(tnx, "releases", "v0.11.3")))
+
+    # (6) --list y --json: salida válida
+    r = su(["--list"])
+    check("v11/selfupdate/list", r.returncode == 0 and b"v0.11.0" in r.stdout and b"v0.11.1" in r.stdout,
+          f"código {r.returncode}, stdout {r.stdout[:200]!r}")
+    r = su(["--list", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    check("v11/selfupdate/list-json", r.returncode == 0 and j.get("schemaVersion") == 1 and j.get("current") == "v0.11.0"
+          and "v0.11.1" in j.get("versions", []), f"código {r.returncode}, stdout {r.stdout[:300]!r}")
+    r = su(["--version", "v0.11.1", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    check("v11/selfupdate/install-json", r.returncode == 0 and j.get("schemaVersion") == 1 and j.get("version") == "v0.11.1",
+          f"código {r.returncode}, stdout {r.stdout[:300]!r}")
+    # un error de uso con --json también sale en JSON
+    r = su(["--no-existe", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    check("v11/selfupdate/uso-json", r.returncode == 2 and j.get("schemaVersion") == 1 and j.get("ok") is False,
+          f"código {r.returncode}, stdout {r.stdout[:300]!r}")
+
+    # (7) nada escrito fuera de TENAXO_HOME y HOME temporales
+    stray = []
+    for base in (tmp,):
+        for d, dirs, files in os.walk(base):
+            rel = os.path.relpath(d, tmp)
+            if rel.split(os.sep)[0] in ("home", "tenaxo-home", "srv"):
+                continue
+            for f in files:
+                stray.append(os.path.join(rel, f))
+    check("v11/selfupdate/nada-fuera", not stray, repr(stray[:10]))
+    # el HOME temporal solo tiene .local/bin/tenaxo
+    hfiles = []
+    for d, dirs, files in os.walk(home):
+        for f in files:
+            hfiles.append(os.path.relpath(os.path.join(d, f), home))
+    check("v11/selfupdate/home-minimo", sorted(hfiles) == [os.path.join(".local", "bin", "tenaxo")], repr(sorted(hfiles)))
+    # con TENAXO_HOME y HOME puestos, el HOME real del usuario no se toca
+    real_launcher = os.path.join(os.path.expanduser("~"), ".local", "bin", "tenaxo")
+    if real_launcher != launcher and os.path.exists(real_launcher):
+        check("v11/selfupdate/no-toca-el-real", os.stat(real_launcher).st_mtime < start_time,
+              f"el lanzador real cambió: {real_launcher}")
+    else:
+        check("v11/selfupdate/no-toca-el-real", True)
+
+    # (8) un lanzador ajeno no se pisa: se avisa y se deja como estaba
+    other = os.path.join(home, ".local", "bin")
+    os.makedirs(other, exist_ok=True)
+    alien = os.path.join(other, "tenaxo")
+    with open(alien, "w") as fh:
+        fh.write("#!/bin/sh\necho hola\n")
+    os.chmod(alien, 0o755)
+    before = open(alien).read()
+    r = su(["--version", "v0.11.1"])
+    check("v11/selfupdate/ajeno-no-pisado", open(alien).read() == before and r.returncode == 0,
+          f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/ajeno-aviso", "self-update" in r.stderr.decode(), repr(r.stderr[:200]))
+
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -7419,6 +7584,7 @@ SUITE = [
     ("v10_tienda", v10_tienda),
     ("v10_random_token", v10_random_token),
     ("v11_schema", v11_schema),
+    ("v11_selfupdate", v11_selfupdate),
 ]
 
 
