@@ -955,6 +955,20 @@
   "la recursión mutua con structs cedidos a la llamada no es llamada de cola (la decide el optimizador): con 10^6 niveles la pila desborda; usa clang": "the mutual recursion with structs handed over to the call is not a tail call (the optimizer decides): with 10^6 levels the stack overflows; use clang",
   "actualiza a {0} {1} o posterior": "upgrade to {0} {1} or later",
   "usa otra versión del compilador": "use another compiler version",
-  "{0} {1}: sin problemas conocidos": "{0} {1}: no known issues"
+  "{0} {1}: sin problemas conocidos": "{0} {1}: no known issues",
+  "actual": "current",
+  "anterior": "previous",
+  "tenaxo: --rollback y --list no se pueden combinar": "tenaxo: --rollback and --list cannot be combined",
+  "tenaxo: --version necesita un valor (--version=vX.Y.Z)": "tenaxo: --version needs a value (--version=vX.Y.Z)",
+  "tenaxo: --version no se puede combinar con --rollback ni con --list": "tenaxo: --version cannot be combined with --rollback or --list",
+  "tenaxo: `self-update` no admite --allow, --root ni `--`": "tenaxo: `self-update` does not accept --allow, --root or `--`",
+  "tenaxo: aviso: el lanzador no lo creó self-update: no se toca": "tenaxo: warning: the launcher was not created by self-update: it is left alone",
+  "tenaxo: aviso: no se puede escribir el lanzador": "tenaxo: warning: the launcher cannot be written",
+  "tenaxo: la versión '{0}' no vale (formato vX.Y.Z, p. ej. v0.11.0)": "tenaxo: the version '{0}' is not valid (format vX.Y.Z, e.g. v0.11.0)",
+  "tenaxo: la versión anterior {0} ya no está instalada (no se puede volver atrás)": "tenaxo: the previous version {0} is no longer installed (cannot go back)",
+  "tenaxo: no hay ninguna versión anterior guardada (no se puede volver atrás)": "tenaxo: there is no previous version stored (cannot go back)",
+  "tenaxo: no hay ninguna versión instalada": "tenaxo: no version is installed",
+  "tenaxo: opción desconocida '{0}' (self-update solo admite --version, --rollback, --list y --json)": "tenaxo: unknown option '{0}' (self-update only accepts --version, --rollback, --list and --json)",
+  "versión activa: {0}": "active version: {0}"
  }
 }

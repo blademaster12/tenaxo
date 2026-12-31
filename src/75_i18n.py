@@ -31,6 +31,8 @@ Usage:
   tenaxo.py explain KNNN [--json]       what an error code means, a wrong and a right example, and how to fix it
   tenaxo.py doctor [--json]     check the machine: what is missing to compile and how to fix it (compiles nothing)
   tenaxo.py new   NAME   create the folder NAME with a minimal project (main.tnax, lib.tnax, tests.tnax, README.md, .gitignore)
+  tenaxo.py self-update [--version vX.Y.Z] [--rollback] [--list] [--json]   install the latest published version (or the given one) in
+                                       $TENAXO_HOME (or ~/.local/share/tenaxo) and point current at it; --rollback goes back to the previous one
   tenaxo.py check|test DIR/lib/m.tnax --root DIR   the file is a module of project DIR: its `import`s are looked up from DIR
 Options: --sanitize (ASan+UBSan, for testing), --mem-limit=MB (16..1024, default 1024; only run, build and test),
           --debug (with run, build and test: show gcc's output if the generated C fails, and gcc warnings that are not errors), --json (all subcommands),

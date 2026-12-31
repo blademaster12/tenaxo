@@ -13,6 +13,8 @@ Uso:
   tenaxo.py explain KNNN [--json]       qué significa un código de error, un ejemplo mal y bien, y cómo arreglarlo
   tenaxo.py doctor [--json]   revisa el equipo: qué falta para compilar y cómo arreglarlo (no compila nada)
   tenaxo.py new   NOMBRE   crea la carpeta NOMBRE con un proyecto mínimo (main.tnax, lib.tnax, tests.tnax, README.md, .gitignore)
+  tenaxo.py self-update [--version vX.Y.Z] [--rollback] [--list] [--json]   instala la última versión publicada (o la indicada) en
+                                       $TENAXO_HOME (o ~/.local/share/tenaxo) y deja current apuntando a ella; --rollback vuelve a la anterior
   tenaxo.py check|test DIR/lib/m.tnax --root DIR   el archivo es un módulo del proyecto DIR: sus `import` se buscan desde DIR
 Opciones: --sanitize (ASan+UBSan, para pruebas), --mem-limit=MB (16..1024, por defecto 1024; solo run, build y test),
           --debug (con run, build y test: muestra la salida de gcc si falla el C generado y los avisos de gcc que no son error), --json (todos los subcomandos),

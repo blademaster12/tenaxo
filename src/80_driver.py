@@ -1613,6 +1613,16 @@ def _main(argv):
             return 2
         LANG = langs[0][7:]
         argv = [a for k, a in enumerate(argv) if not (k < cut and a.startswith("--lang"))]
+    # (v0.11) tenaxo self-update: instala versiones publicadas y puede volver atrás. No compila nada y no necesita
+    # argumentos: sus opciones (--version, --rollback, --list, --json) las lee él mismo (--version lleva su valor pegado
+    # o en el argumento siguiente).
+    if len(argv) > 1 and argv[1] == "self-update":
+        raw = argv[2:]
+        if "--" in raw or any(a == "--allow" or a.startswith("--allow=") or a == "--root" or a.startswith("--root=")
+                              for a in raw):
+            print(tr("tenaxo: `self-update` no admite --allow, --root ni `--`"), file=sys.stderr)
+            return 2
+        return run_selfupdate(raw)
     # --allow CAP / --allow=CAP (se repite): capacidades de E/S del programa (solo con `run`; ver SPEC §5b)
     rest, allows, roots, i, prog_args = [], [], [], 1, None
     while i < len(argv):
