@@ -1862,7 +1862,7 @@ class Gen:
         self.mangle_memo = {}
         self.reach_memo, self.reach_order = {}, [0]
         self.tmp = 0
-        self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = self.uses_threads = False
+        self.uses_io = self.uses_parse = self.uses_from_code = self.uses_ffi = self.uses_threads = self.uses_fnv = False
         self.lambda_caps = {}           # (v0.5) id(nodo lambda) -> lo que captura (par_map lo mira)
         self.upd = None                 # x = push(x, ...) en curso: [id del nodo x, variable C, ¿ya hecha?]; ver own_update
         self.live = Liveness()          # análisis de último uso (cesión de List/Map)
@@ -3340,8 +3340,7 @@ class Gen:
             c, t = self.ex(args[0])
             if t != "Text":
                 self.err("K042", f"fnv1a64(texto: Text), no fnv1a64({tstr(t)})", tok)
-            self.need(("Maybe", "Text"))      # el preludio de from_code (donde vive k_fnv1a64) usa Maybe[Text]
-            self.uses_from_code = True
+            self.uses_fnv = True
             return self.temp("Text", f"k_fnv1a64({c})", own=True), "Text"
         if n == "from_code":
             arity(1)
@@ -4910,7 +4909,7 @@ static {rm} {name}({lm} xs, {fm} f) {{
         for e in self.enums.values():
             self.need(("Enum", e["name"]))
         extra = (PRELUDE_IO if self.uses_io else "") + (PRELUDE_PARSE if self.uses_parse else "") + (
-            PRELUDE_FROM_CODE if self.uses_from_code else "") + (PRELUDE_FFI if self.uses_ffi else "") + (
+            PRELUDE_FROM_CODE if self.uses_from_code else "") + (PRELUDE_FNV if self.uses_fnv else "") + (PRELUDE_FFI if self.uses_ffi else "") + (
             PRELUDE_THREADS if self.uses_threads else "") + self.text_prelude()
         tdefs = self.type_defs()
         if self.test_fns:
@@ -7004,6 +7003,19 @@ static M_Text_E k_read_line(int line) {
 }
 """
 
+PRELUDE_FNV = r"""
+/* v0.11: fnv1a64(t) -> Text: la suma FNV-1a de 64 bits de los bytes de t, en 16 cifras hexadecimales en minúsculas
+   (offset 0xcbf29ce484222325, primo 0x100000001b3; aritmética sin signo módulo 2^64). Pura y total. */
+static ktext k_fnv1a64(ktext t) {
+    uint64_t h = UINT64_C(0xcbf29ce484222325);
+    for (int64_t i = 0; i < t.n; i++) { h ^= (uint64_t)(unsigned char)t.p[k_sz(i)]; h *= UINT64_C(0x100000001b3); }
+    static const char hx[] = "0123456789abcdef";
+    unsigned char b[16];
+    for (int i = 15; i >= 0; i--) { b[i] = (unsigned char)hx[h & 15]; h >>= 4; }
+    return k_copy(b, 16);
+}
+"""
+
 PRELUDE_FROM_CODE = r"""
 /* v0.4: from_code(cp) -> Maybe[Text]: el carácter UTF-8 del punto de código cp; None si cp no es un valor escalar Unicode
    (negativo, sustituto U+D800..U+DFFF o mayor que U+10FFFF). Pura y total. */
@@ -7017,16 +7029,6 @@ static M_Text_E k_from_code(int64_t cp) {
     else { b[0] = (unsigned char)(0xF0 | (cp >> 18)); b[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
            b[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); b[3] = (unsigned char)(0x80 | (cp & 0x3F)); n = 4; }
     return (M_Text_E){ .has = true, .v = k_copy(b, n) };
-}
-/* v0.11: fnv1a64(t) -> Text: la suma FNV-1a de 64 bits de los bytes de t, en 16 cifras hexadecimales en minúsculas
-   (offset 0xcbf29ce484222325, primo 0x100000001b3; aritmética sin signo módulo 2^64). Pura y total. */
-static ktext k_fnv1a64(ktext t) {
-    uint64_t h = UINT64_C(0xcbf29ce484222325);
-    for (int64_t i = 0; i < t.n; i++) { h ^= (uint64_t)(unsigned char)t.p[k_sz(i)]; h *= UINT64_C(0x100000001b3); }
-    static const char hx[] = "0123456789abcdef";
-    unsigned char b[16];
-    for (int i = 15; i >= 0; i--) { b[i] = (unsigned char)hx[h & 15]; h >>= 4; }
-    return k_copy(b, 16);
 }
 """
 
