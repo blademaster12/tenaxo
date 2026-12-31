@@ -7831,14 +7831,30 @@ def v11_ccissues():
             except Exception:
                 return r, []
         r, c13 = doctor("13.2.0")
-        check("v11/ccissues/gcc13-aviso-en-doctor", r.returncode == 0 and c13 and all(c["severity"] == "warning" for c in c13)
-              and any("(arreglado en gcc 16)" in c["message"] for c in c13) and all(c["fix"] for c in c13), f"{r.returncode} {c13!r}")
+        check("v11/ccissues/gcc13-x86-ok", r.returncode == 0 and [c["severity"] for c in c13] == (["warning"] if os.uname().machine in ("aarch64", "arm64") else ["ok"]), f"{r.returncode} {c13!r}")
         r, c10 = doctor("10.2.0")
-        check("v11/ccissues/gcc10-minimo", len(c10) == 1 and "gcc 11" in c10[0]["message"], f"{c10!r}")
+        check("v11/ccissues/gcc10-minimo", len(c10) == 1 and c10[0]["severity"] == "warning" and "gcc 11" in c10[0]["message"]
+              and c10[0]["fix"], f"{c10!r}")
+        r, c10en = doctor("10.2.0", "en")
+        check("v11/ccissues/en", c10en and "(fixed in gcc 11)" in c10en[0]["message"] and "upgrade" in c10en[0]["fix"], f"{c10en!r}")
         r, c16 = doctor("16.2.0")
         check("v11/ccissues/gcc16-ok", [c["severity"] for c in c16] == ["ok"], f"{c16!r}")
-        r, c13en = doctor("13.2.0", "en")
-        check("v11/ccissues/en", c13en and any("(fixed in gcc 16)" in c["message"] for c in c13en), f"{c13en!r}")
+        # (árbitro v11-C2 F6/F7) un gcc colgado o que no dice su versión: aviso (no un «ok» falso), sin colgar doctor ni dejar huérfanos
+        for nm, body, most in (("colgado", "sleep 1000\n", 15), ("basura", "echo basura sin version\n", 10)):
+            f = os.path.join(bindir, "gcc")
+            open(f, "w").write("#!/bin/sh\n" + body)
+            os.chmod(f, 0o755)
+            t0 = time.time()
+            r = subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, env=env, timeout=120)
+            dt = time.time() - t0
+            try:
+                cs = json.loads(r.stdout)["checks"]
+            except Exception:
+                cs = []
+            g = [c for c in cs if c["checkId"] == "cc/gcc"]
+            left = subprocess.run(["pgrep", "-f", "sleep 1000"], capture_output=True).stdout
+            check(f"v11/ccissues/gcc-{nm}", g and g[0]["severity"] == "warning" and dt < most and not left
+                  and not [c for c in cs if c["checkId"] == "cc/known-issues"], f"{dt:.1f}s {g!r} {left!r}")
         # al compilar: una sola llamada a gcc (la de build_c), sin -dumpfullversion, y la salida igual que siempre
         fake_gcc("10.2.0")
         open(log, "w").close()
@@ -8190,6 +8206,19 @@ def v11_deprec_text():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def v11_docsmap_setext():
+    """(árbitro v11-C1 7/8) tools/docs_map.py: títulos setext (`===`/`---` debajo) cuentan como H1/H2; una lista con `---`
+    debajo no; el resumen de llms.txt no es una línea que termina en «:»."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("docs_map_t", os.path.join(ROOT, "tools", "docs_map.py"))
+    dm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dm)
+    got = dm.titulos("Hola\n====\n\nTexto.\n\nSub\n---\n\n- a\n---\n# Uno #\n```\nNo\n===\n```\n")
+    check("v11/docsmap/setext", got == [(1, "Hola"), (2, "Sub"), (1, "Uno")], repr(got))
+    check("v11/docsmap/resumen-sin-dos-puntos", dm.primer_parrafo("# T\n\nUsing an agent? Paste this:\n\nTenaxo is small.\n")
+          == "Tenaxo is small.", dm.primer_parrafo("# T\n\nUsing an agent? Paste this:\n\nTenaxo is small.\n"))
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -8306,6 +8335,7 @@ SUITE = [
     ("v11_selfupdate", v11_selfupdate),
     ("v11_deprecated", v11_deprecated),
     ("v11_deprec_text", v11_deprec_text),
+    ("v11_docsmap_setext", v11_docsmap_setext),
 ]
 
 

@@ -17,28 +17,21 @@
 #
 # Fuentes (todo está escrito en el propio repositorio; no hay CVEs inventados):
 #   - docs/PLATFORMS.md:3 — «gcc 11 or later, or clang»: por debajo de gcc 11 no está soportado (y es la versión mínima).
-#   - SPEC.md:94 y docs/SPEC.en.md:94 — con gcc, la recursión mutua es llamada de cola solo si el optimizador la hace; «gcc 13 en
-#     arm64 no la hace»: ahí la recursión mutua de 10^6 niveles da «desbordamiento de pila»; «usa clang o gcc 15+».
-#   - CHANGELOG.md:75 — «it works with gcc 11-16 on x86-64, clang (musttail) and WebAssembly (#10). Still not on arm64 with gcc 13
-#     or 14» → en arm64 el problema llega hasta gcc 15 (exclusive) y lo arregla gcc 15.#   - .github/workflows/full.yml:24 — «Con gcc 13-15 la recursión mutua con structs cedidos no es llamada de cola (SPEC §5)» →
-#     con gcc 13, 14 y 15 el optimizador no hace la llamada de cola mutua con structs cedidos (lo arregla gcc 16).
-#   - src/40_c_runtime.py:66-71 — con clang la llamada lleva `musttail`; el `musttail` de gcc falla con ASan («su musttail falla
-#     con ASan»): la decide su optimizador.
-#   - src/30_checker_codegen.py:2454 — «es una llamada de cola real con gcc 11-16 y clang»: gcc 11 es la más vieja documentada.
+#   - SPEC.md:94 — con gcc la recursión mutua es llamada de cola si la hace el optimizador; «gcc 13 en arm64 no la hace»: ahí la
+#     recursión mutua de 10^6 niveles da «desbordamiento de pila»; «usa clang o gcc 15+».
+#   - CHANGELOG.md:90 (0.5.0) — «it works with gcc 11-16 on x86-64, clang (musttail) and WebAssembly (#10). Still not on arm64
+#     with gcc 13 or 14» → en x86-64 no hay límite de versión; en arm64 sí, hasta gcc 15 (exclusive).
+#   - (árbitro v11-C2 F1/F10) El comentario de .github/workflows/full.yml:24 («con gcc 13-15 la recursión mutua con structs
+#     cedidos no es llamada de cola») es de antes de #10 y contradice CHANGELOG.md:90: no se usa.
+#   - src/30_checker_codegen.py:2500 — «es una llamada de cola real con gcc 11-16 y clang»: gcc 11 es la más vieja documentada.
 CC_ISSUES = [
     {"cc": "gcc", "below": (11, 0, 0), "risk": "este proyecto solo admite gcc 11 o posterior",
      "fixedIn": (11, 0, 0),
      "src": "docs/PLATFORMS.md:3"},
     {"cc": "gcc", "below": (15, 0, 0), "arch": "arm64",
-     "risk": "en arm64 la recursión mutua (con structs cedidos a la llamada) no es llamada de cola: con 10^6 niveles la pila "
-             "desborda; usa clang o gcc 15 o posterior",
+     "risk": "en arm64 la recursión mutua profunda no es llamada de cola con este gcc: con 10^6 niveles la pila desborda",
      "fixedIn": (15, 0, 0),
-     "src": "SPEC.md:94 y CHANGELOG.md:75"},
-    {"cc": "gcc", "below": (16, 0, 0),
-     "risk": "la recursión mutua con structs cedidos a la llamada no es llamada de cola (la decide el optimizador): con 10^6 "
-             "niveles la pila desborda; usa clang",
-     "fixedIn": (16, 0, 0),
-     "src": ".github/workflows/full.yml:24 y CHANGELOG.md:75"},
+     "src": "SPEC.md:94 y CHANGELOG.md:90"},
 ]
 
 # (v0.11) Versión mínima (por debajo no se soporta) y recomendada (la más vieja que la CI prueba) de cada compilador.
@@ -142,31 +135,18 @@ def cc_issue_text(name, ver, iss):
     return CC_WARN_TMPL_NOFIX.format(name, vs, risk)     # sin tr(): una plantilla tan general taparía otras
 
 
-def cc_doctor_checks():
-    """Hallazgos para `tenaxo doctor` (el coordinator los engancha): lista de dicts con checkId, severity, message y fix.
-
-    Aquí solo los problemas conocidos de la VERSIÓN del compilador: no comprueba que gcc exista ni que el programa compile."""
-    out = []
-    try:
-        name = cc_name()
-        path = find_gcc()
-    except EnvProblem as e:
-        out.append({"checkId": "cc/known-issues", "severity": "error",
-                    "message": f"no se encuentra el compilador de C: {e}",
-                    "fix": "instala gcc o clang (p. ej. apt install gcc) y pon su carpeta en PATH"})
-        return out
-    ver = cc_version(path)
+def cc_doctor_checks(name, ver):
+    """Hallazgos `cc/known-issues` para `tenaxo doctor` con la versión que doctor ya preguntó (`ver` = tupla o None: si no se
+    supo, doctor ya lo dice en cc/gcc y aquí no se repite)."""
     if ver is None:
-        out.append({"checkId": "cc/known-issues", "severity": "warning",
-                    "message": f"no se ha podido saber la versión de {name}",
-                    "fix": f"comprueba la versión a mano: {name} --version"})
-        return out
+        return []
+    out = []
     for iss in cc_known_issues(name, ver):
         fixed = iss.get("fixedIn")
         out.append({"checkId": "cc/known-issues", "severity": "warning",
                     "message": cc_issue_text(name, ver, iss),
-                    "fix": (f"actualiza a {name} {_cc_ver_text(fixed, full=False)} o posterior" if fixed
-                            else "usa otra versión del compilador")})
+                    "fix": (f"actualiza a {name} {_cc_ver_text(fixed, full=False)} o posterior, o usa clang" if fixed
+                            else "usa otra versión del compilador o clang")})
     if not out:
         out.append({"checkId": "cc/known-issues", "severity": "ok",
                     "message": f"{name} {_cc_ver_text(ver)}: sin problemas conocidos", "fix": ""})

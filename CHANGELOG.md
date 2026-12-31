@@ -7,7 +7,7 @@ The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 New: tools (ideas taken from OpenClaw)
 - `tenaxo explain KNNN`: what every error code means, a wrong and a right example (checked by the tests) and how to fix it, in English and Spanish. Compile errors in `--json` point to it (`"explain"`).
 - `tenaxo doctor`: checks gcc, clang, WebAssembly, the binary cache, a temporary folder in RAM, free space, the locale and Python, and says how to fix each problem (`--json` too).
-- Known C compiler issues (`cc/known-issues` in `tenaxo doctor`): gcc older than 11, and the mutual-tail-call limits of gcc < 16 (arm64: < 15).
+- Known C compiler issues (`cc/known-issues` in `tenaxo doctor`): gcc older than 11, and gcc older than 15 on arm64 (deep mutual recursion is not a tail call there).
 - `--timings` for check, c, run, build and test: the time of each phase.
 - Every `--json` object has `"schemaVersion": 1`.
 - `tenaxo self-update`: versioned installs with a sha256 check, a smoke test, an atomic switch and `--rollback`. Releases now ship `tenaxo.py` and `SHA256SUMS`.

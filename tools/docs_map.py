@@ -57,16 +57,25 @@ def titulos(texto):
     """Títulos H1-H3 de un Markdown, ignorando los '#' dentro de bloques de código."""
     out = []
     dentro = False
+    previa = ""             # (árbitro v11-C1 7) la línea anterior: con `===`/`---` debajo es un título setext (H1/H2)
     for linea in texto.splitlines():
         s = linea.strip()
         if s.startswith("```") or s.startswith("~~~"):
             dentro = not dentro
+            previa = ""
             continue
         if dentro:
             continue
-        m = re.match(r"^(#{1,3})\s+(\S.*)$", linea)
+        m = re.match(r"^(#{1,3})\s+(\S.*?)\s*#*\s*$", linea)
         if m:
             out.append((len(m.group(1)), m.group(2).strip()))
+            previa = ""
+            continue
+        if previa and re.match(r"^(=+|-+)\s*$", linea) and not re.match(r"^\s{4,}|^\s*[-*+>|]\s", previa):
+            out.append((1 if linea.lstrip()[0] == "=" else 2, previa.strip()))
+            previa = ""
+            continue
+        previa = linea if s else ""
     return out
 
 
@@ -131,7 +140,7 @@ def primer_parrafo(texto):
     # el primer párrafo de prosa: si el primero es solo un remate en cursiva, se busca el siguiente
     for p in candidatos:
         t = " ".join(p).strip()
-        if not re.match(r"^(\*|_)[^*_]", t):
+        if not re.match(r"^(\*|_)[^*_]", t) and not t.endswith(":"):     # (árbitro v11-C1 8) «…? Paste this:» presenta otra cosa
             return t
     return " ".join(candidatos[0]).strip()
 

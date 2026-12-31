@@ -94,6 +94,7 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
 
 ## `skills/tenaxo/SKILL.md`
 
+  - description: Write, check, test and run Tenaxo (.tnax) programs: exact decimals, explicit errors, capabilities. Use when a task mentions Tenaxo or .tnax files.
 - Tenaxo for coding agents
   - 1. Set up (once)
   - 2. The loop

@@ -44,19 +44,57 @@ def _doctor_cache_path():
     return os.path.join(base, "tenaxo")
 
 
+import signal
+
+_DOCTOR_VER = {}      # ruta del compilador -> (texto, tupla o None, problema): se pregunta una sola vez por ruta
+DOCTOR_CC_TIMEOUT = 5      # (árbitro v11-C2 F6) segundos por pregunta: un compilador colgado no deja a doctor colgado
+
+
 def _doctor_cc_version(path):
-    """Versión de un compilador de C: `gcc -dumpfullversion` (o `-version` si no lo entiende). "" si no se puede saber."""
+    """(texto, (mayor, menor, parche) o None, problema) de un compilador de C: `-dumpfullversion` y, si no lo entiende,
+    `--version`, con 5 s cada uno. problema = "" si se supo la versión; "timeout" si no respondió; "unknown" si respondió
+    algo sin número de versión (árbitro v11-C2 F7: antes eso era un «ok» falso)."""
+    if path in _DOCTOR_VER:
+        return _DOCTOR_VER[path]
+    res = ("", None, "unknown")
     for args in (["-dumpfullversion"], ["--version"]):
         try:
-            r = subprocess.run([path, *args], capture_output=True, timeout=20, env=_c_env())
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        out = (r.stdout or b"").decode("utf-8", "replace").strip()
-        if r.returncode == 0 and out:
+            # grupo propio: si no contesta se mata el grupo entero (un `sh` que lanza `sleep` no deja huérfanos)
+            p = subprocess.Popen([path, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                 env=_c_env(), start_new_session=True)
+        except (OSError, ValueError):
+            break
+        try:
+            so, _ = p.communicate(timeout=DOCTOR_CC_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.communicate()
+            res = ("", None, "timeout")
+            break
+        out = (so or b"").decode("utf-8", "replace").strip()
+        if p.returncode == 0 and out:
             first = out.splitlines()[0].strip()
-            m = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", first)       # «Debian clang version 21.1.8 (15)» -> 21.1.8
-            return m.group(1) if m else first[:80]
-    return ""
+            m = re.search(r"(?<![\d.])(\d{1,4})\.(\d{1,4})(?:\.(\d{1,4}))?(?![\d.])", first)   # «clang version 21.1.8 (15)» -> 21.1.8
+            if m:
+                tup = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+                res = (m.group(0), tup, "")
+                break
+    _DOCTOR_VER[path] = res
+    return res
+
+
+def _doctor_ver_finding(name, path):
+    """El hallazgo de un compilador encontrado en `path`: ok con su versión, o aviso si no responde o no se entiende."""
+    txt, _, prob = _doctor_cc_version(path)
+    if prob == "timeout":
+        return ("warning", f"{name} no responde ({DOCTOR_CC_TIMEOUT} s sin contestar a --version)",
+                f"comprueba que {name} funciona: {name} --version")
+    if prob:
+        return ("warning", f"no se ha podido saber la versión de {name}", f"comprueba la versión a mano: {name} --version")
+    return ("ok", f"{name} {txt}", "")
 
 
 def _doctor_check_cc_gcc():
@@ -70,8 +108,7 @@ def _doctor_check_cc_gcc():
     except EnvProblem:
         return ("error", f"no se encuentra {name}: Tenaxo lo necesita para compilar",
                 f"instala {name} (apt install {name})")
-    ver = _doctor_cc_version(gcc)
-    return ("ok", f"{name} {ver}" if ver else f"{name} está instalado", "")
+    return _doctor_ver_finding(name, gcc)
 
 
 def _doctor_check_cc_clang():
@@ -81,8 +118,7 @@ def _doctor_check_cc_clang():
     if clang is None:
         return ("warning", "no se encuentra clang",
                 "solo hace falta para TENAXO_CC=clang: instálalo (apt install clang) o usa TENAXO_CC=gcc")
-    ver = _doctor_cc_version(clang)
-    return ("ok", f"clang {ver}" if ver else "clang está instalado", "")
+    return _doctor_ver_finding("clang", clang)
 
 
 def _doctor_check_wasm_clang():
@@ -92,8 +128,7 @@ def _doctor_check_wasm_clang():
     if clang is None:
         return ("warning", "no se encuentra clang",
                 "para `build --wasm` hace falta clang: instálalo (apt install clang lld wasi-libc libclang-rt-dev-wasm32)")
-    ver = _doctor_cc_version(clang)
-    return ("ok", f"clang {ver}" if ver else "clang está instalado", "")
+    return _doctor_ver_finding("clang", clang)
 
 
 def _doctor_check_cache():
@@ -176,9 +211,10 @@ def doctor_checks():
             sev, msg, fix = "error", f"no se pudo comprobar ({type(e).__name__})", "repórtalo: es un fallo de Tenaxo"
         out.append({"checkId": cid, "severity": sev, "message": tr(msg), "fix": tr(fix) if fix else ""})
         if cid == "cc/gcc" and sev == "ok":
-            # (v0.11) versiones del compilador con problemas conocidos (src/79_ccissues.py): solo si el compilador está
+            # (v0.11) versiones del compilador con problemas conocidos (src/79_ccissues.py): solo si el compilador está;
+            # con la versión que ya se preguntó (árbitro v11-C2 F6/F7: una sola detección, una sola pregunta)
             try:
-                for c in cc_doctor_checks():
+                for c in cc_doctor_checks(cc_name(), _doctor_cc_version(find_gcc())[1]):
                     if c["severity"] != "error":
                         out.append({**c, "message": tr(c["message"]), "fix": tr(c["fix"]) if c["fix"] else ""})
             except Exception as e:

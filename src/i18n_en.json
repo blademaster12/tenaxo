@@ -976,6 +976,15 @@
   "una fn solo puede tener un aviso de deprecación": "a fn can only have one deprecation warning",
   "pon los requires(...), ensures(...) y deprecated(...) en las primeras líneas de la función": "put the requires(...), ensures(...) and deprecated(...) in the first lines of the function",
   "tenaxo: la opción '{0}' no tiene efecto con `{1}` (solo `run`, `build`, `check` y `test`)": "tenaxo: the option '{0}' has no effect with `{1}` (only `run`, `build`, `check` and `test`)",
-  "{0} {1}: {2} (arreglado en {0} {3})": "{0} {1}: {2} (fixed in {0} {3})"
+  "{0} {1}: {2} (arreglado en {0} {3})": "{0} {1}: {2} (fixed in {0} {3})",
+  "en arm64 la recursión mutua profunda no es llamada de cola con este gcc: con 10^6 niveles la pila desborda": "on arm64 deep mutual recursion is not a tail call with this gcc: with 10^6 levels the stack overflows",
+  "actualiza a {0} {1} o posterior, o usa clang": "upgrade to {0} {1} or later, or use clang",
+  "usa otra versión del compilador o clang": "use another compiler version or clang",
+  "{0} no responde ({1} s sin contestar a --version)": "{0} does not respond ({1} s without answering --version)",
+  "comprueba que {0} funciona: {1} --version": "check that {0} works: {1} --version",
+  "no se ha podido saber la versión de {0}": "could not find out the version of {0}",
+  "comprueba la versión a mano: {0} --version": "check the version by hand: {0} --version",
+  "instala {0} (apt install {1})": "install {0} (apt install {1})",
+  "quita el enlace: la caché tiene que ser una carpeta real": "remove the link: the cache must be a real folder"
  }
 }
