@@ -3,8 +3,8 @@
 
     python3 tools/i18n/check.py          # exit 1 and list the Spanish texts without translation
 
-A message is a string passed to TenaxoError/err/report_fault (with its f-string holes as {0}, {1}...) or a string printed
-with print(..., file=sys.stderr). The C runtime literals (src/40_c_runtime.py, src/50_textlib.py) are checked too: the ones
+A message is a string passed to TenaxoError/err/report_fault/SUError/su_fail/su_usage_error (with its f-string holes as
+{0}, {1}...) or a string printed with print(..., file=sys.stderr). The C runtime literals (src/40_c_runtime.py, src/50_textlib.py) are checked too: the ones
 that are a Spanish message need a translation in the "c" table of src/i18n_en.json (tr_c swaps the whole literal).
 Translations live in src/i18n_en.json ("m": compiler messages, "c": C runtime literals): add the missing ones there.
 """
@@ -51,6 +51,12 @@ def messages():
                 cands = n.args[1:2] + n.args[4:5] + [k.value for k in n.keywords if k.arg == "hint"]
             elif name in ("err", "report_fault"):
                 cands = n.args[1:2] + n.args[3:4] + [k.value for k in n.keywords if k.arg == "hint"]
+            elif name == "SUError":
+                # (v0.11) los fallos de self-update: su mensaje se muestra con tr() y tiene que estar traducido
+                cands = n.args[0:1]
+            elif name in ("su_fail", "su_usage_error"):
+                # (v0.11) los mensajes de estado de self-update (también van con tr())
+                cands = n.args[0:1]
             elif name == "print" and n.args and any(k.arg == "file" for k in n.keywords):
                 a = n.args[0]
                 cands = [a.body, a.orelse] if isinstance(a, ast.IfExp) else [a]

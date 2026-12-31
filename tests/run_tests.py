@@ -8039,6 +8039,139 @@ def v11_selfupdate():
           f"código {r.returncode}, stderr {r.stderr[:300]!r}")
     check("v11/selfupdate/ajeno-aviso", "self-update" in r.stderr.decode(), repr(r.stderr[:200]))
 
+    # (9) (árbitro C2 F2) una versión ya instalada se vuelve a comprobar: si su sha256 no coincide con SHA256SUMS,
+    # se reinstala (no se activa el fichero manipulado)
+    tam = os.path.join(tmp, "tamper")
+    os.makedirs(os.path.join(tam, "home"))
+    os.makedirs(os.path.join(tam, "th"))
+    release_dir = os.path.join(tam, "srv")
+    os.makedirs(os.path.join(release_dir, "v0.11.0"))
+    good = open(os.path.join(ROOT, "tenaxo.py"), "rb").read()
+    with open(os.path.join(release_dir, "v0.11.0", "tenaxo.py"), "wb") as fh:
+        fh.write(good)
+    with open(os.path.join(release_dir, "v0.11.0", "SHA256SUMS"), "w") as fh:
+        fh.write(f"{hashlib.sha256(good).hexdigest()}  tenaxo.py\n")
+    tenv = {**env, "HOME": os.path.join(tam, "home"), "TENAXO_HOME": os.path.join(tam, "th"),
+            "TENAXO_RELEASES_URL": "file://" + release_dir,
+            "TENAXO_LATEST_URL": "file://" + os.path.join(release_dir, "latest.json")}
+
+    def su2(args, extra_env=None):
+        e = dict(tenv)
+        if extra_env:
+            e.update(extra_env)
+        return subprocess.run(TENAXO + ["self-update"] + args, capture_output=True, env=e, timeout=120)
+
+    r = su2(["--version", "v0.11.0"])
+    check("v11/selfupdate/reinstall-instalar", r.returncode == 0, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    inst = os.path.join(tam, "th", "releases", "v0.11.0", "tenaxo.py")
+    with open(inst, "w") as fh:
+        fh.write("TAMPERED EVIL PAYLOAD\n")
+    r = su2(["--version", "v0.11.0"])
+    check("v11/selfupdate/reinstall-tampero", r.returncode == 0, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/reinstall-sumado", open(inst, "rb").read() == good,
+          "el fichero manipulado sigue puesto")
+    check("v11/selfupdate/reinstall-current",
+          os.readlink(os.path.join(tam, "th", "current")) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(os.path.join(tam, "th", "current"))))
+
+    # (10) (árbitro C2 F3) una URL malformada es un error limpio (código 1), nunca un K900 (código 3)
+    for var, bad in (("TENAXO_RELEASES_URL", ""), ("TENAXO_LATEST_URL", ""), ("TENAXO_RELEASES_URL", "not a url"),
+                     ("TENAXO_RELEASES_URL", "://x")):
+        r = su2(["--version", "v0.11.0"], {var: bad})
+        check(f"v11/selfupdate/url-mala-{var}-{bad.replace(' ', '_') or 'vacia'}",
+              r.returncode == 1 and b"K900" not in r.stderr, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+
+    # (11) (árbitro C2 F8) HOME o TENAXO_HOME relativos: error limpio y nada escrito en el directorio actual
+    cwd = os.path.join(tmp, "cwd")
+    os.makedirs(cwd)
+    try:
+        os.chdir(cwd)
+        r = su2(["--version", "v0.11.0"], {"HOME": "relhome"})
+        check("v11/selfupdate/home-relativo", r.returncode == 1, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+        r = su2(["--version", "v0.11.0"], {"TENAXO_HOME": "relth"})
+        check("v11/selfupdate/tenaxo-home-relativo", r.returncode == 1,
+              f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+        check("v11/selfupdate/relativo-no-escribe", os.listdir(cwd) == [], repr(os.listdir(cwd)))
+    finally:
+        os.chdir(ROOT)
+
+    # (12) (árbitro C2 F9) como mucho 3 versiones guardadas, contando current y previous
+    many = os.path.join(tmp, "many")
+    os.makedirs(os.path.join(many, "home"))
+    os.makedirs(os.path.join(many, "th"))
+    msrv = os.path.join(many, "srv")
+    for v in ("v0.11.0", "v0.11.1", "v0.11.2", "v0.11.3", "v0.11.4", "v0.12.0"):
+        d = os.path.join(msrv, v)
+        os.makedirs(d)
+        with open(os.path.join(d, "tenaxo.py"), "wb") as fh:
+            fh.write(good)
+        with open(os.path.join(d, "SHA256SUMS"), "w") as fh:
+            fh.write(f"{hashlib.sha256(good).hexdigest()}  tenaxo.py\n")
+    menv = {**env, "HOME": os.path.join(many, "home"), "TENAXO_HOME": os.path.join(many, "th"),
+            "TENAXO_RELEASES_URL": "file://" + msrv,
+            "TENAXO_LATEST_URL": "file://" + os.path.join(msrv, "latest.json")}
+
+    def su3(args):
+        return subprocess.run(TENAXO + ["self-update"] + args, capture_output=True, env=menv, timeout=120)
+
+    for v in ("v0.11.0", "v0.11.1", "v0.11.2", "v0.11.3", "v0.11.4", "v0.12.0"):
+        su3(["--version", v])
+    kept = sorted(os.listdir(os.path.join(many, "th", "releases")))
+    check("v11/selfupdate/poda-tres", len(kept) <= 3, repr(kept))
+    su3(["--version", "v0.11.0"])          # se instala una vieja: current y previous cuentan dentro de las 3
+    kept = sorted(os.listdir(os.path.join(many, "th", "releases")))
+    check("v11/selfupdate/poda-tres-old", len(kept) <= 3, repr(kept))
+    check("v11/selfupdate/poda-current-vivo", os.path.isdir(os.path.join(many, "th", "releases", "v0.11.0")),
+          repr(kept))
+    check("v11/selfupdate/poda-previous-vivo",
+          os.path.isdir(os.path.join(many, "th", "releases", open(os.path.join(many, "th", "previous")).read().strip())),
+          repr(kept))
+
+    # (13) (árbitro C2 F11) TENAXO_HOME/releases como enlace simbólico: error y nada escrito fuera
+    esc = os.path.join(tmp, "esc")
+    os.makedirs(os.path.join(esc, "home"))
+    os.makedirs(os.path.join(esc, "th"))
+    outside = os.path.join(esc, "OUTSIDE")
+    os.makedirs(outside)
+    os.symlink(outside, os.path.join(esc, "th", "releases"))
+    eenv = {**env, "HOME": os.path.join(esc, "home"), "TENAXO_HOME": os.path.join(esc, "th"),
+            "TENAXO_RELEASES_URL": "file://" + release_dir,
+            "TENAXO_LATEST_URL": "file://" + os.path.join(release_dir, "latest.json")}
+    r = subprocess.run(TENAXO + ["self-update", "--version", "v0.11.0"], capture_output=True, env=eenv, timeout=120)
+    check("v11/selfupdate/releases-enlace", r.returncode == 1, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/releases-enlace-fuera", os.listdir(outside) == [], repr(os.listdir(outside)))
+    check("v11/selfupdate/releases-enlace-current",
+          not os.path.lexists(os.path.join(esc, "th", "current")), "current se creó")
+
+    # (14) (árbitro C2 F11) current o previous como enlace simbólico: error y no se toca nada
+    for name in ("current", "previous"):
+        link_home = os.path.join(tmp, "link-" + name)
+        os.makedirs(os.path.join(link_home, "th", "releases"))
+        os.makedirs(os.path.join(link_home, "home"))
+        target = os.path.join(link_home, "OUTSIDE")
+        os.makedirs(target)
+        os.symlink(target, os.path.join(link_home, "th", name))
+        l2env = {**env, "HOME": os.path.join(link_home, "home"), "TENAXO_HOME": os.path.join(link_home, "th"),
+                 "TENAXO_RELEASES_URL": "file://" + release_dir,
+                 "TENAXO_LATEST_URL": "file://" + os.path.join(release_dir, "latest.json")}
+        r = subprocess.run(TENAXO + ["self-update", "--version", "v0.11.0"], capture_output=True, env=l2env, timeout=120)
+        check(f"v11/selfupdate/{name}-enlace", r.returncode == 1, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+        check(f"v11/selfupdate/{name}-enlace-intacto",
+              os.path.islink(os.path.join(link_home, "th", name)) and os.listdir(target) == [],
+              "el enlace se cambió o se escribió fuera")
+
+    # (15) (árbitro C2 F11) ~/.local/bin como enlace simbólico: el lanzador no se escribe fuera de HOME
+    lb = os.path.join(tmp, "lb")
+    os.makedirs(os.path.join(lb, "home", ".local"))
+    os.makedirs(os.path.join(lb, "OUTSIDE"))
+    os.symlink(os.path.join(lb, "OUTSIDE"), os.path.join(lb, "home", ".local", "bin"))
+    lenv = {**env, "HOME": os.path.join(lb, "home"), "TENAXO_HOME": os.path.join(tam, "th"),
+            "TENAXO_RELEASES_URL": "file://" + release_dir,
+            "TENAXO_LATEST_URL": "file://" + os.path.join(release_dir, "latest.json")}
+    r = subprocess.run(TENAXO + ["self-update", "--version", "v0.11.0"], capture_output=True, env=lenv, timeout=120)
+    check("v11/selfupdate/lanzador-enlace-fuera", os.listdir(os.path.join(lb, "OUTSIDE")) == [],
+          repr(os.listdir(os.path.join(lb, "OUTSIDE"))))
+
     shutil.rmtree(tmp, ignore_errors=True)
 
 
