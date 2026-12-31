@@ -193,6 +193,7 @@ def su_install(home, tag, base=None):
         except SUError:
             pass    # la versión guardada no responde: se reinstala (el humo se hace en la copia nueva)
         else:
+            su_write_sum(final, want)
             return final
     # se instala en una carpeta temporal dentro de releases/ y luego se renombra: nunca hay un releases/<tag> a medias
     tmp = os.path.join(rel, f".tmp-{tag}-{os.getpid()}")
@@ -203,6 +204,7 @@ def su_install(home, tag, base=None):
             fh.write(data)
         os.chmod(os.path.join(tmp, "tenaxo.py"), 0o755)
         su_smoke(os.path.join(tmp, "tenaxo.py"))
+        su_write_sum(tmp, got)       # (árbitro v11-C2 r2 N1) la suma con la que se instaló: --rollback la vuelve a comprobar
         # (v0.11, árbitro C2 F2) si la versión estaba manipulada, la antigua se borra y se deja la buena en su sitio.
         # La antigua se renombra primero (se puede volver atrás si algo va mal) y luego se borra.
         if os.path.exists(final) and not os.path.islink(final):
@@ -266,6 +268,36 @@ def su_installed_ok(final, want):
     if not os.path.isfile(target) or os.path.islink(target):
         return False
     return su_file_sha256(target) == want
+
+
+SU_SUM_FILE = ".sha256"
+
+
+def su_write_sum(d, hexsum):
+    """(árbitro v11-C2 r2 N1) Guarda en releases/<v>/.sha256 la suma comprobada contra SHA256SUMS al instalar."""
+    f = os.path.join(d, SU_SUM_FILE)
+    try:
+        fd = os.open(f + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.write(fd, hexsum.encode("ascii") + b"\n")
+        finally:
+            os.close(fd)
+        os.replace(f + ".tmp", f)
+    except OSError as e:
+        raise SUError(f"no se pudo guardar la suma de la versión: {e.strerror or e}")
+
+
+def su_read_sum(d):
+    """La suma guardada al instalar, o None si no está o no es válida (no se siguen enlaces)."""
+    try:
+        fd = os.open(os.path.join(d, SU_SUM_FILE), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            txt = os.read(fd, 128).decode("ascii", "replace").strip()
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+    return txt if re.fullmatch(r"[0-9a-f]{64}", txt) else None
 
 
 def su_smoke(path):
@@ -483,9 +515,17 @@ def su_do_rollback(home, as_json):
     prev = su_previous(home)
     if not prev:
         return su_fail("tenaxo: no hay ninguna versión anterior guardada (no se puede volver atrás)", as_json)
-    if not os.path.isdir(os.path.join(home, "releases", prev)):
+    pdir = os.path.join(home, "releases", prev)
+    if not os.path.isdir(pdir) or os.path.islink(pdir):
         return su_fail(f"tenaxo: la versión anterior {prev} ya no está instalada (no se puede volver atrás)", as_json)
+    # (árbitro v11-C2 r2 N1) como al instalar: la versión a la que se vuelve tiene que seguir siendo la que se comprobó
+    # (sha256 guardado al instalarla) y pasar la prueba de humo; si no, no se activa
+    want = su_read_sum(pdir)
+    if want is None or su_file_sha256(os.path.join(pdir, "tenaxo.py")) != want:
+        return su_fail(f"tenaxo: la versión anterior {prev} no coincide con la que se instaló (sha256); vuelve a instalarla con "
+                       f"self-update --version {prev}", as_json)
     try:
+        su_smoke(os.path.join(pdir, "tenaxo.py"))
         su_switch(home, prev)
     except SUError as e:
         return su_fail(f"tenaxo: {e}", as_json)

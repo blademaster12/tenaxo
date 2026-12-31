@@ -8441,6 +8441,75 @@ def v11_drain_deadline():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def v11_selfupdate_rollback():
+    """(árbitro v11-C2 r2 N1) --rollback no activa una versión guardada que se ha modificado después de instalarla."""
+    import hashlib
+    tmp = tempfile.mkdtemp(prefix="v11sr")
+    try:
+        srv = os.path.join(tmp, "srv")
+        src = open(TENAXO[-1], "rb").read()
+        for tag in ("v0.11.0", "v0.11.1"):
+            d = os.path.join(srv, tag)
+            os.makedirs(d)
+            open(os.path.join(d, "tenaxo.py"), "wb").write(src)
+            open(os.path.join(d, "SHA256SUMS"), "w").write(hashlib.sha256(src).hexdigest() + "  tenaxo.py\n")
+        home, uhome = os.path.join(tmp, "th"), os.path.join(tmp, "home")
+        os.makedirs(uhome)
+        env = dict(os.environ, TENAXO_HOME=home, HOME=uhome, TENAXO_RELEASES_URL="file://" + srv,
+                   TENAXO_LATEST_URL="file://" + os.path.join(srv, "latest.json"))
+        su = lambda *a: subprocess.run([*TENAXO, "self-update", *a], capture_output=True, env=env, timeout=300)
+        r0, r1 = su("--version", "v0.11.0"), su("--version", "v0.11.1")
+        check("v11/selfupdate-rollback/instala", r0.returncode == 0 and r1.returncode == 0, r0.stderr[-200:] + r1.stderr[-200:])
+        # se modifica la versión anterior ya guardada
+        with open(os.path.join(home, "releases", "v0.11.0", "tenaxo.py"), "ab") as fh:
+            fh.write(b"\n# cambiado\n")
+        before = os.readlink(os.path.join(home, "current"))
+        r = su("--rollback")
+        check("v11/selfupdate-rollback/manipulada-no-se-activa", r.returncode == 1 and os.readlink(os.path.join(home, "current")) == before
+              and b"sha256" in r.stderr, r.stderr[-300:])
+        # reinstalarla la repara y entonces sí se puede volver
+        su("--version", "v0.11.0"); su("--version", "v0.11.1")
+        r = su("--rollback")
+        check("v11/selfupdate-rollback/intacta-si", r.returncode == 0 and os.readlink(os.path.join(home, "current")).endswith("v0.11.0"),
+              r.stderr[-300:])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_doctor_en():
+    """(árbitro v11-C2 r2 N3) `doctor --lang=en` en muchos escenarios: ningún mensaje ni arreglo sale en español."""
+    import re as _re
+    sp = _re.compile(r"[áéíóúñ¿¡]|\b(la|el|de|está|quita|instala|carpeta|caché|usa|comprueba|libres|enlace|permisos|no se)\b")
+    tmp = tempfile.mkdtemp(prefix="v11de")
+    try:
+        def fake(body):
+            d = tempfile.mkdtemp(dir=tmp)
+            f = os.path.join(d, "gcc")
+            open(f, "w").write("#!/bin/sh\n" + body)
+            os.chmod(f, 0o755)
+            return d
+        c777 = os.path.join(tmp, "c777")
+        os.makedirs(os.path.join(c777, "tenaxo"))
+        os.chmod(os.path.join(c777, "tenaxo"), 0o777)
+        cl = os.path.join(tmp, "clink")
+        os.makedirs(cl)
+        os.symlink(tmp, os.path.join(cl, "tenaxo"))
+        scen = {"normal": {}, "sin-gcc": {"PATH": os.path.join(tmp, "nada")},
+                "gcc-basura": {"PATH": fake("echo basura\n") + os.pathsep + "/usr/bin"},
+                "gcc10": {"PATH": fake('[ "$1" = "-dumpfullversion" ] && echo 10.2.0\n') + os.pathsep + "/usr/bin"},
+                "cache-777": {"XDG_CACHE_HOME": c777}, "cache-enlace": {"XDG_CACHE_HOME": cl}}
+        for name, extra in scen.items():
+            r = subprocess.run([*TENAXO, "doctor", "--json", "--lang=en"], capture_output=True, env=dict(os.environ, **extra), timeout=120)
+            try:
+                cs = json.loads(r.stdout)["checks"]
+            except Exception:
+                cs = None
+            bad = [(c["checkId"], x) for c in (cs or []) for x in (c["message"], c["fix"]) if x and sp.search(x)]
+            check(f"v11/doctor-en/{name}", cs is not None and not bad, f"{bad[:3]!r} {r.stdout[:200]!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -8559,6 +8628,8 @@ SUITE = [
     ("v11_deprec_text", v11_deprec_text),
     ("v11_docsmap_setext", v11_docsmap_setext),
     ("v11_drain_deadline", v11_drain_deadline),
+    ("v11_selfupdate_rollback", v11_selfupdate_rollback),
+    ("v11_doctor_en", v11_doctor_en),
 ]
 
 
