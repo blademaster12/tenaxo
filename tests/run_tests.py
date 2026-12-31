@@ -8337,6 +8337,13 @@ def v11_deprec_text():
                        'fn main() {\n    print(vieja(1))\n}\n')
     r = run(["doc", g, "--lang=es"])
     check("v11/deprec-text/doc", '**Obsoleta:** ver https://x.com/a, usa "nueva" \\*ya\\*' in r.stdout.decode(), r.stdout[-300:])
+    # (árbitro v11-B r2 M1/m1) deprecated(...) repartido en varias líneas (como lo deja fmt) y un comentario antes
+    h = os.path.join(tmp, "m.tnax")
+    open(h, "w").write('pub fn vieja(x: Int) -> Int {\n    // nota\n    deprecated(\n        "usa nueva",\n    )\n    return x\n}\n'
+                       'fn main() {\n    print(vieja(1))\n}\n')
+    r = run(["doc", h, "--lang=es"])
+    out = r.stdout.decode()
+    check("v11/deprec-text/doc-varias-lineas", "**Obsoleta:** usa nueva" in out and out.count("```") % 2 == 0, out[-300:])
     # (árbitro v11-B F1) en el mismo proceso, main() con --timings y luego sin él: la segunda no mide nada
     code = ("import importlib.util, io, contextlib, sys\n"
             "s = importlib.util.spec_from_file_location('tx', sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"

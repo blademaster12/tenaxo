@@ -10874,19 +10874,36 @@ def doc_markdown(text, title):
             # (v0.9) los contratos del principio del cuerpo van con la firma: son parte de lo que promete la función
             # (v0.11) también deprecated("texto"): la fn está obsoleta
             q = j + 1
-            while "{" in ln and not ln.rstrip().endswith("}") and q < n and re.match(r"    (requires|ensures|deprecated)\(", lines[q]):
+            def _parens_ok(t):
+                """¿Están equilibrados los paréntesis de la sentencia `t`? (con el lexer: los de textos y comentarios no cuentan)"""
+                try:
+                    ks = [x.val for x in lex(t) if x.kind == "op" and x.val in ("(", ")")]
+                except TenaxoError:
+                    return False
+                return ks.count("(") == ks.count(")")
+            while "{" in ln and not ln.rstrip().endswith("}") and q < n:
+                if lines[q].strip().startswith("//"):     # (árbitro v11-B r2 m1) un comentario entre `{` y los contratos
+                    q += 1
+                    continue
+                if not re.match(r"    (requires|ensures|deprecated)\(", lines[q]):
+                    break
+                # (árbitro v11-B r2 M1) fmt reparte una sentencia larga en varias líneas: se toma entera
+                stmt, k2 = [lines[q]], q
+                while not _parens_ok("\n".join(stmt)) and k2 + 1 < n and len(stmt) < 64:
+                    k2 += 1
+                    stmt.append(lines[k2])
                 if lines[q].startswith("    deprecated("):
                     # (v0.11) el texto del aviso: lo que va entre comillas
                     # (árbitro v11-B M1) con el lexer: un `//` dentro del texto (una URL) no es un comentario y los
                     # escapes (\" \\ \n…) se decodifican; en Markdown se escapan los caracteres con significado
                     try:
-                        st = next((t for t in lex(lines[q].strip()) if t.kind == "str"), None)
+                        st = next((t for t in lex("\n".join(x.strip() for x in stmt)) if t.kind == "str"), None)
                         txt = decode_string(st).decode("utf-8", "replace") if st is not None else ""
                     except TenaxoError:
                         txt = ""
                     depre = re.sub(r"([\\`*_\[\]<>|])", r"\\\1", " ".join(txt.split()))
-                sig.append(lines[q])
-                q += 1
+                sig.extend(stmt)
+                q = k2 + 1
         else:
             # (árbitro r2) hasta que cierran las llaves (sin contar las de los comentarios): `pub struct S {}` es una línea
             def _br(t):
