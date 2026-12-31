@@ -6,21 +6,22 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
 
 ## `README.md`
 
-- Tenaxo
   - Why Tenaxo
-  - Quick start
+  - Get started
+  - The toolbox
   - A quick tour
-    - Property tests and hermetic I/O tests
+  - Standard library
   - Good to know
   - Tests
-  - Roadmap
   - Contributing
   - License
 
 ## `README.es.md`
 
-- Tenaxo — guía en español
-  - Tutorial corto (v0.3 H8)
+  - Por qué Tenaxo
+  - Empezar
+  - Las órdenes
+  - Tutorial corto
     - 1. Hola mundo
     - 2. Módulos
     - 3. E/S con capacidades

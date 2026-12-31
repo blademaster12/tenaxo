@@ -37,6 +37,8 @@ def main():
     page = page.replace("/*EXAMPLES*/[]", data)
     open(os.path.join(OUT, "index.html"), "w", encoding="utf-8").write(page)
     shutil.copy(os.path.join(ROOT, "site", "wasi.js"), OUT)
+    for extra in ("favicon.svg", "og.png"):        # icono y la imagen para compartir el enlace (og:image)
+        shutil.copy(os.path.join(ROOT, "site", extra), OUT)
     # llms.txt va en la raíz de la web publicada: los agentes de IA lo leen desde https://blademaster12.github.io/tenaxo/llms.txt
     llms = os.path.join(ROOT, "site", "llms.txt")
     if os.path.isfile(llms):

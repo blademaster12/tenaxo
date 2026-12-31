@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="Tenaxo: a small language that compiles to C, with exact decimals, explicit errors and no ambient authority">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f1115"/>
+      <stop offset="1" stop-color="#171a21"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="300" rx="18" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="1199" height="299" rx="18" fill="none" stroke="#262b36"/>
+  <g font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif">
+    <text x="64" y="138" font-size="88" font-weight="700" fill="#e6e8ee" letter-spacing="-2">Ten<tspan fill="#f2b84b">axo</tspan></text>
+    <text x="68" y="182" font-size="22" font-style="italic" fill="#9aa3b2">From Latin tenax: holding fast.</text>
+    <text x="68" y="232" font-size="24" fill="#e6e8ee">Compiles to C. Exact decimals. Explicit errors.</text>
+    <text x="68" y="264" font-size="24" fill="#e6e8ee">No ambient authority.</text>
+  </g>
+  <g font-family="'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-size="19">
+    <rect x="690" y="52" width="450" height="196" rx="12" fill="#0b0d11" stroke="#262b36"/>
+    <circle cx="714" cy="74" r="6" fill="#ff6b6b"/>
+    <circle cx="734" cy="74" r="6" fill="#f2b84b"/>
+    <circle cx="754" cy="74" r="6" fill="#7bd88f"/>
+    <text x="714" y="118" fill="#c792ea">pure fn <tspan fill="#e6e8ee">apr(r: </tspan><tspan fill="#82aaff">Dec</tspan><tspan fill="#e6e8ee">) -&gt; </tspan><tspan fill="#82aaff">Dec</tspan><tspan fill="#e6e8ee"> {</tspan></text>
+    <text x="738" y="146" fill="#c792ea">return <tspan fill="#e6e8ee">r * </tspan><tspan fill="#f78c6c">3.0</tspan><tspan fill="#e6e8ee"> * </tspan><tspan fill="#f78c6c">365.0</tspan></text>
+    <text x="714" y="174" fill="#e6e8ee">}</text>
+    <text x="714" y="214" fill="#9aa3b2">print(<tspan fill="#f78c6c">0.1</tspan> + <tspan fill="#f78c6c">0.2</tspan> == <tspan fill="#f78c6c">0.3</tspan>)  <tspan fill="#7bd88f">// true</tspan></text>
+  </g>
+</svg>
