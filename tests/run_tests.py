@@ -7698,6 +7698,60 @@ def v11_docsmap():
         f.write("\n## Un título nuevo\n")
     r = subprocess.run([sys.executable, script, "--check", "--root", tmp], capture_output=True, text=True, timeout=60)
     check("v11/docsmap/check-detecta-cambio", r.returncode == 1 and "MAP.md" in r.stdout, r.stdout[-300:])
+def v11_doctor():
+    """(v0.11) `tenaxo doctor` revisa el equipo: JSON con schemaVersion 1 y los checkId de siempre; sin gcc en el PATH da
+    error (salida 1); una caché de binarios abierta a otros da error; --lang=en sale en inglés."""
+    ids = ("cc/gcc", "cc/clang", "wasm/clang", "cache/dir", "tmp/ram", "tmp/space", "locale", "python")
+    tmp = tempfile.mkdtemp(prefix="v11doctor")
+    r = run(["doctor", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    check("v11/doctor/json", r.returncode == 0 and j.get("schemaVersion") == 1 and isinstance(j.get("checks"), list)
+          and [c.get("checkId") for c in j.get("checks", [])] == list(ids)
+          and j.get("summary", {}).get("ok", -1) == sum(1 for c in j.get("checks", []) if c.get("severity") == "ok")
+          and j.get("summary", {}).get("warning", -1) == sum(1 for c in j.get("checks", []) if c.get("severity") == "warning")
+          and j.get("summary", {}).get("error", -1) == sum(1 for c in j.get("checks", []) if c.get("severity") == "error")
+          and j.get("ok") is True, (r.returncode, r.stdout[:300], r.stderr[:200]))
+    rh = run(["doctor"])
+    out_h = rh.stdout.decode().splitlines()
+    check("v11/doctor/humano", rh.returncode == 0 and len(out_h) == len(ids)
+          and all(l.startswith(("[ok]", "[aviso]", "[error] ")) for l in out_h)
+          and all(l.split(":")[0].split("] ")[-1] in ids for l in out_h), rh.stdout.decode()[:400])
+    # (1) sin gcc en el PATH: solo python3 (un enlace). El doctor sale con 1 y avisa de que falta.
+    solo = os.path.join(tmp, "solo")
+    os.makedirs(solo)
+    os.symlink(sys.executable, os.path.join(solo, "python3"))
+    env = dict(os.environ, PATH=solo)
+    env.pop("TENAXO_NO_CACHE", None)
+    r = subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, timeout=60, env=env)
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    gcc = next((c for c in j.get("checks", []) if c.get("checkId") == "cc/gcc"), {})
+    check("v11/doctor/sin-gcc", r.returncode == 1 and gcc.get("severity") == "error" and j.get("ok") is False
+          and "apt install" in (gcc.get("fix") or ""), (r.returncode, r.stdout[:300]))
+    # (2) la caché de binarios abierta a otros (0777): error con el arreglo
+    cache = os.path.join(tmp, "cache")
+    os.makedirs(os.path.join(cache, "tenaxo"))
+    os.chmod(os.path.join(cache, "tenaxo"), 0o777)
+    env = dict(os.environ, XDG_CACHE_HOME=cache)
+    env.pop("TENAXO_NO_CACHE", None)
+    r = subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, timeout=60, env=env)
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    cd_ = next((c for c in j.get("checks", []) if c.get("checkId") == "cache/dir"), {})
+    check("v11/doctor/cache-abierta", r.returncode == 1 and cd_.get("severity") == "error" and "chmod 700" in (cd_.get("fix") or ""),
+          (r.returncode, r.stdout[:300]))
+    # (3) --lang=en: los mensajes salen en inglés
+    r = run(["doctor", "--lang=en"])
+    out = r.stdout.decode()
+    check("v11/doctor/en", r.returncode == 0 and "the language of the messages is en" in out
+          and "idioma de los mensajes" not in out, out[:400])
     shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -7811,6 +7865,7 @@ SUITE = [
     ("v11_kv", v11_kv),
     ("v11_drain", v11_drain),
     ("v11_docsmap", v11_docsmap),
+    ("v11_doctor", v11_doctor),
 ]
 
 
