@@ -7294,6 +7294,25 @@ def v10_random_token():
 
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
+def v11_schema():
+    """(v0.11) Toda salida --json lleva "schemaVersion": 1 (SPEC §5f): check ok y con error, fmt, doc y fallo de lectura."""
+    tmp = tempfile.mkdtemp(prefix="v11s")
+    ok_f = os.path.join(tmp, "ok.tnax")
+    open(ok_f, "w").write('fn main() {\n    print("hola")\n}\n')
+    bad_f = os.path.join(tmp, "mal.tnax")
+    open(bad_f, "w").write("fn main() {\n    print(x)\n}\n")
+    for name, args in (("check-ok", ["check", ok_f, "--json"]), ("check-error", ["check", bad_f, "--json"]),
+                       ("fmt", ["fmt", ok_f, "--check", "--json"]), ("doc", ["doc", ok_f, "--json"]),
+                       ("no-existe", ["check", os.path.join(tmp, "no.tnax"), "--json"])):
+        r = run(args)
+        try:
+            j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+        except Exception:
+            j = {}
+        check(f"v11/schema/{name}", j.get("schemaVersion") == 1 and "ok" in j, r.stdout[:200])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -7399,6 +7418,7 @@ SUITE = [
     ("v10_serve_state", v10_serve_state),
     ("v10_tienda", v10_tienda),
     ("v10_random_token", v10_random_token),
+    ("v11_schema", v11_schema),
 ]
 
 

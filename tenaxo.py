@@ -9196,9 +9196,15 @@ def safe_path(p):
     return vis(raw_path(p))
 
 
+JSON_SCHEMA_VERSION = 1
+
 def print_json(obj):
     """Una línea JSON en stdout, en UTF-8. Los controles que JSON permite sin escapar (C1, bidi...) salen como \\uNNNN: mismo valor, sin
-    llegar a la terminal."""
+    llegar a la terminal.
+    (v0.11) Cada objeto lleva "schemaVersion": JSON_SCHEMA_VERSION al final (SPEC §5f): sube solo si cambia o desaparece un campo
+    que ya existía; añadir campos nuevos no lo cambia."""
+    if isinstance(obj, dict) and "schemaVersion" not in obj:
+        obj = {**obj, "schemaVersion": JSON_SCHEMA_VERSION}
     text = json.dumps(obj, ensure_ascii=False)
     print(_CTL_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", text))
 
@@ -9630,7 +9636,7 @@ def run_doc(path, flags, allows, prog_args):
             os.close(dfd)
     md = doc_markdown(text, os.path.basename(path))
     if as_json:
-        print(json.dumps({"ok": True, "file": safe_path(path), "markdown": md}, ensure_ascii=False))
+        print_json({"ok": True, "file": safe_path(path), "markdown": md})
     else:
         sys.stdout.write(md)
     return 0
