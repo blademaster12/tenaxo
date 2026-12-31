@@ -1,6 +1,6 @@
 {
  "K000": {
-  "bad": "fn main() {\n    print(1)\n}\n// (guarda este archivo en latin-1, no en UTF-8,\n// o con más de 4 MB: al leerlo sale K000)\n",
+  "bad": "// K000: this file must be saved in latin-1 (not UTF-8) or be bigger than 4 MB;\n// tenaxo rejects it before compiling. Here it is shown as UTF-8 so that it can be copied.\nfn main() {\n    print(2)\n}\n",
   "check": false,
   "en": {
    "fix": "Save the file as UTF-8 (without BOM and without bytes from another character set). If it is too large, split it into smaller modules.",
@@ -180,7 +180,7 @@
   "good": "test fn t() { }\ntest fn t2() { }\nfn main() { }\n"
  },
  "K012": {
-  "bad": "// falta fn main()\nfn otra() {\n    print(1)\n}\n",
+  "bad": "fn otra() {\n    print(1)\n}\n",
   "check": true,
   "en": {
    "fix": "Add `fn main() { ... }` to the main module. If the file is a library that only exports functions, check it with `tenaxo check --root DIR` instead of compiling it as a program.",
@@ -375,7 +375,7 @@
   "good": "fn main() {\n    let x = 1\n    print(x + x + x + x + x + x + x + x + x + x)\n}\n"
  },
  "K025": {
-  "bad": "fn main() {\n    let x = 1\n    print((((((((((x))))))))))\n}\n// (con un programa de tipos enormes y repetidos,\n// tenaxo check puede agotar su límite de CPU: K025)\n",
+  "bad": "fn main() {\n    let x = 1\n    print((((((((((x))))))))))\n}\n// (with a program of huge, repeated types,\n// tenaxo check may exhaust its CPU limit: K025)\n",
   "check": false,
   "en": {
    "fix": "Split the program into smaller functions and avoid types that duplicate themselves (deeply nested lists, generics that grow). Also try formatting with `tenaxo fmt`.",
@@ -420,7 +420,7 @@
   "good": "fn main() {\n    print(1)\n}\n"
  },
  "K028": {
-  "bad": "import \"modulo_a.tnax\"\n\nfn main() {\n    print(1)\n}\n// modulo_a.tnax importa a este archivo (o a modulo_b, que\n// importa a su vez a modulo_a): el import circular es K028\n",
+  "bad": "import \"modulo_a.tnax\"\n\nfn main() {\n    print(1)\n}\n// modulo_a.tnax imports this file (or modulo_b, which\n// in turn imports modulo_a): the circular import is K028\n",
   "check": false,
   "en": {
    "fix": "Move what they share to a third module that both import, and remove the import that closes the cycle.",
@@ -435,7 +435,7 @@
   "good": "fn main() {\n    print(1)\n}\n"
  },
  "K029": {
-  "bad": "import \"m01.tnax\"\n\nfn main() {\n    print(1)\n}\n// m01 importa m02, m02 importa m03 ... hasta m33:\n// 34 módulos en cadena y sale K029\n",
+  "bad": "import \"m01.tnax\"\n\nfn main() {\n    print(1)\n}\n// m01 imports m02, m02 imports m03 ... up to m33:\n// 34 modules in a chain and K029 comes out\n",
   "check": false,
   "en": {
    "fix": "Merge small modules or shorten the chain: if a module only imports the next one, combine them. If the whole program is huge, split it into several projects.",
@@ -540,7 +540,7 @@
   "good": "fn main() {\n    print(5 % 2)\n}\n"
  },
  "K036": {
-  "bad": "struct S0 { x: Int }\nstruct S1 { a: S0, b: S0 }\nstruct S2 { a: S1, b: S1 }\nstruct S3 { a: S2, b: S2 }\nstruct S4 { a: S3, b: S3 }\nstruct S5 { a: S4, b: S4 }\nstruct S6 { a: S5, b: S5 }\nstruct S7 { a: S6, b: S6 }\nfn main() {\n    print(1)\n}\n// cada struct duplica el anterior: al añadir mas niveles salta K036\n",
+  "bad": "struct S0 { x: Int }\nstruct S1 { a: S0, b: S0 }\nstruct S2 { a: S1, b: S1 }\nstruct S3 { a: S2, b: S2 }\nstruct S4 { a: S3, b: S3 }\nstruct S5 { a: S4, b: S4 }\nstruct S6 { a: S5, b: S5 }\nstruct S7 { a: S6, b: S6 }\nfn main() {\n    print(1)\n}\n// each struct duplicates the previous one: adding more levels triggers K036\n",
   "check": false,
   "en": {
    "fix": "Store the large field in a List[...] or a pointer-like Maybe[T] instead of by value, or reduce the nesting levels.",
@@ -843,12 +843,12 @@
   "bad": "fn main() {\n    let m = {1: 2}\n    for k in m {\n        print(k)\n    }\n}\n",
   "check": true,
   "en": {
-   "fix": "Iterate over the list, or use `keys(m)` to go over the keys of a Map and `range`/a counter for a range of Int.",
+   "fix": "Iterate over the list, or use `keys(m)` to go over the keys of a Map and `for i in a..b` for a range of Int.",
    "meaning": "`for x in ...` goes over a `List[T]`. A Map, an Int or a Text cannot be iterated; the bounds of a range for (`for i in a..b`) must be Int.",
    "title": "for over something that is not a List"
   },
   "es": {
-   "fix": "Recorre la lista, o usa `keys(m)` para recorrer las claves de un Map y `range`/un contador para un rango de Int.",
+   "fix": "Recorre la lista, o usa `keys(m)` para recorrer las claves de un Map y `for i in a..b` para un rango de Int.",
    "meaning": "`for x in ...` recorre una `List[T]`. Un Map, un Int o un Text no se pueden recorrer; los límites de un for en rango (`for i in a..b`) tienen que ser Int.",
    "title": "for sobre algo que no es una List"
   },
@@ -1173,12 +1173,12 @@
   "bad": "fn main() {\n    print(\"héllo\"[0..2])\n}\n",
   "check": true,
   "en": {
-   "fix": "Pick indices that fall between two characters (for example 0..3 for \"héllo\") or use character-aware helpers such as chars() or substr().",
+   "fix": "Pick indices that fall between two characters (for example 0..3 for \"héllo\") or use character-aware helpers such as chars(), char_len() or byte_at().",
    "meaning": "Text indices are byte positions, not character positions, and the range [a..b] falls inside a multi-byte character.",
    "title": "The index splits a UTF-8 character in half"
   },
   "es": {
-   "fix": "Elige índices que caigan entre dos caracteres (por ejemplo 0..3 para \"héllo\") o usa funciones sobre caracteres como chars() o substr().",
+   "fix": "Elige índices que caigan entre dos caracteres (por ejemplo 0..3 para \"héllo\") o usa funciones sobre caracteres como chars(), char_len() o byte_at().",
    "meaning": "Los índices de un Text son posiciones en bytes, no en caracteres, y el rango [a..b] cae dentro de un carácter de varios bytes.",
    "title": "El índice corta un carácter UTF-8 por la mitad"
   },
@@ -1215,7 +1215,7 @@
   "good": "fn main() { }\n"
  },
  "K085": {
-  "bad": "// el módulo aux_io.tnax declara `use io`: al importarlo da K085\nimport \"aux_io.tnax\" as m\nfn main() {\n    let x = m.t()\n}\n",
+  "bad": "use io\nfn main(ctx: Ctx) {\n    print(1)\n}\n// the same file imported from another one with `import \"m.tnax\" as m`:\n// a module cannot declare `use io`, importing it gives K085\n",
   "check": false,
   "en": {
    "fix": "Remove `use io` from the module and move the I/O to the main file, which passes the data the module needs.",
@@ -1227,7 +1227,7 @@
    "meaning": "Solo el archivo principal puede declarar `use io`; si un módulo importado lo declara, el compilador se queja de él (y tampoco puede usar las funciones de `io`).",
    "title": "`use io` en un módulo importado"
   },
-  "good": "// el módulo aux_io.tnax exporta t() -> Int sin `use io`\nimport \"aux_io.tnax\" as m\nfn main() {\n    let x = m.t()\n}\n"
+  "good": "fn main() {\n    print(1)\n}\n// a module declares its functions with `pub fn` and receives Ctx as a parameter:\n// pub fn t(ctx: Ctx) -> Int { return 1 }\n"
  },
  "K086": {
   "bad": "use io\nfn main(ctx: Ctx) { let s = text(ctx) }\n",
@@ -1260,7 +1260,7 @@
   "good": "use io\nfn main(ctx: Ctx) {\n    let r = write_line(ctx, \"x\")\n    match r {\n        Ok(x) => { }\n        Err(e) => { }\n    }\n}\n"
  },
  "K088": {
-  "bad": "use io\nfn main() -> Int {\n    return 200\n}\n// al ejecutar: K088: main devolvió 200: el código de salida debe estar entre 0 y 63\n",
+  "bad": "fn main() -> Int {\n    return 200\n}\n// when running: K088: main returned 200: the exit code must be between 0 and 63\n",
   "check": false,
   "en": {
    "fix": "Return a value between 0 and 63 from main (for example 0 if everything went well).",
@@ -1272,10 +1272,10 @@
    "meaning": "main devolvió un número que no está entre 0 y 63, y Tenaxo no lo puede usar como código de salida del proceso.",
    "title": "Código de salida de main fuera de rango"
   },
-  "good": "use io\nfn main() -> Int {\n    return 0\n}\n"
+  "good": "fn main() -> Int {\n    return 0\n}\n"
  },
  "K090": {
-  "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => { print(t) }\n        Err(e) => { print(e) }\n    }\n}\n// sin --allow read: Err \"K090: capacidad denegada: el programa no recibió --allow read\"\n",
+  "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => {\n            match read_file(ctx, \"datos.txt\") {\n                Ok(u) => { }\n                Err(e) => {\n                    match write_line(ctx, e) {\n                        Ok(x) => { }\n                        Err(x) => { }\n                    }\n                }\n            }\n        }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// without --allow read: Err \"K090: capability denied: the program did not receive --allow read\"\n",
   "check": false,
   "en": {
    "fix": "Run the program with the capability it needs (--allow read:DIR, --allow write:DIR, --allow args, --allow clock...) or handle the Err instead of failing.",
@@ -1287,11 +1287,11 @@
    "meaning": "El programa intentó leer, escribir, escuchar en un puerto, usar la red o el reloj sin que se lo permitiera con --allow al ejecutarlo.",
    "title": "Capacidad denegada al ejecutar"
   },
-  "good": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => { print(t) }\n        Err(e) => { print(e) }\n    }\n}\n// ejecutando: programa --allow read:DIR\n"
+  "good": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => {\n            match write_line(ctx, t) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// running: program --allow read:DIR\n"
  },
  "K091": {
-  "bad": "use io\nfn main(ctx: Ctx) { match read_file(ctx, \"../x\") { Ok(t) => { } Err(e) => { } } }\n// K091: ruta no permitida: contiene '..'\n",
-  "check": false,
+  "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"../x\") {\n        Ok(t) => { }\n        Err(e) => { }\n    }\n}\n// K091: path not allowed: contains '..'\n",
+  "check": true,
   "en": {
    "fix": "Use a path relative to the allowed directory (--allow read:DIR / write:DIR), without '..' or a leading '/'.",
    "meaning": "The path passed to read_file or write_file cannot be used: it is absolute, contains '..', is empty or is too long.",
@@ -1305,7 +1305,7 @@
   "good": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => { }\n        Err(e) => { }\n    }\n}\n"
  },
  "K092": {
-  "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"no_existe.txt\") {\n        Ok(t) => { }\n        Err(e) => { print(e) }\n    }\n}\n// ejecutando con --allow read:DIR: Err \"K092: el archivo o una carpeta de la ruta no existe\"\n",
+  "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"no_existe.txt\") {\n        Ok(t) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// running with --allow read:DIR: Err \"K092: the file or one folder of the path does not exist\"\n",
   "check": false,
   "en": {
    "fix": "Check that the path and the allowed directory are correct and handle the Err returned by the `io` function.",
@@ -1317,10 +1317,10 @@
    "meaning": "La operación sobre el archivo falló: no existe, permiso denegado, es una carpeta, disco lleno, archivo de más de 64 MiB, etc.",
    "title": "Fallo de E/S al usar un archivo"
   },
-  "good": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => { }\n        Err(e) => { print(e) }\n    }\n}\n"
+  "good": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n"
  },
  "K093": {
-  "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"binario.dat\") {\n        Ok(t) => { }\n        Err(e) => { print(e) }\n    }\n}\n// si el archivo no es UTF-8: Err \"K093: el archivo no es UTF-8 válido\"\n",
+  "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"binario.dat\") {\n        Ok(t) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// if the file is not UTF-8: Err \"K093: the file is not valid UTF-8\"\n",
   "check": false,
   "en": {
    "fix": "Make sure the source produces valid UTF-8 or use a read function that returns an Err instead of text.",
@@ -1332,10 +1332,10 @@
    "meaning": "Un archivo, un argumento, una línea leída o una respuesta HTTP contiene bytes que no forman UTF-8 válido.",
    "title": "Texto que no es UTF-8 válido"
   },
-  "good": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => { }\n        Err(e) => { print(e) }\n    }\n}\n"
+  "good": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n"
  },
  "K094": {
-  "bad": "use io\nfn main(ctx: Ctx) {\n    match read_line(ctx) {\n        Some(t) => { }\n        None => { }\n    }\n}\n// si una línea pasa de 16 MiB: Err \"K094: línea de entrada demasiado larga (máx. 16 MiB); se descartó\"\n",
+  "bad": "use io\nfn main(ctx: Ctx) {\n    match read_line(ctx) {\n        Some(t) => { }\n        None => { }\n    }\n}\n// if a line is over 16 MiB: Err \"K094: línea de entrada demasiado larga (máx. 16 MiB); se descartó\"\n",
   "check": false,
   "en": {
    "fix": "Check the input and keep lines short; with `use io`, handle the Err returned by read_line.",
@@ -1347,10 +1347,10 @@
    "meaning": "Al leer de la entrada estándar ocurrió un error, o llegó una línea de más de 16 MiB que se descartó.",
    "title": "Error al leer la entrada"
   },
-  "good": "use io\nfn main(ctx: Ctx) {\n    match read_line(ctx) {\n        Some(t) => { }\n        None => { }\n    }\n}\n"
+  "good": "use io\nfn main(ctx: Ctx) {\n    match read_line(ctx) {\n        Ok(maybe) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n"
  },
  "K095": {
-  "bad": "use io\nfn main(ctx: Ctx) {\n    let r = write_err(ctx, \"aviso\")\n    match r {\n        Ok(x) => { }\n        Err(e) => { print(e) }\n    }\n}\n// con stderr cerrado: K095: no se pudo escribir en la salida de error\n",
+  "bad": "use io\nfn main(ctx: Ctx) {\n    match write_err(ctx, \"aviso\") {\n        Ok(x) => {\n            match write_err(ctx, \"otro\") {\n                Ok(y) => { }\n                Err(e) => {\n                    match write_line(ctx, e) {\n                        Ok(z) => { }\n                        Err(z) => { }\n                    }\n                }\n            }\n        }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(z) => { }\n                Err(z) => { }\n            }\n        }\n    }\n}\n// with stderr closed: Err \"K095: could not write to the error output\"\n",
   "check": false,
   "en": {
    "fix": "Check that the output is not closed or redirected to a destination that fails when written.",
@@ -1362,10 +1362,10 @@
    "meaning": "Al escribir en la salida de error (stderr) o en la salida estándar hubo un fallo: el descriptor está cerrado, roto o sin permiso.",
    "title": "No se pudo escribir en la salida de error"
   },
-  "good": "use io\nfn main(ctx: Ctx) {\n    let r = write_err(ctx, \"aviso\")\n    match r {\n        Ok(x) => { }\n        Err(e) => { print(e) }\n    }\n}\n"
+  "good": "use io\nfn main(ctx: Ctx) {\n    let r = write_err(ctx, \"aviso\")\n    match r {\n        Ok(x) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n"
  },
  "K096": {
-  "bad": "use io\nfn main(ctx: Ctx) {\n    match listen(ctx, 8080) {\n        Ok(s) => { }\n        Err(e) => { print(e) }\n    }\n}\n// con el puerto ocupado: Err \"K096: el puerto ya está en uso\"\n",
+  "bad": "use io\nfn main(ctx: Ctx) {\n    match listen(ctx, 8080) {\n        Ok(s) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// with the port already in use: Err \"K096: the port is already in use\"\n",
   "check": false,
   "en": {
    "fix": "Pick another port, check permissions and make sure the system resource is available; handle the Err the function returns.",
@@ -1377,10 +1377,10 @@
    "meaning": "El sistema no pudo abrir el puerto TCP, el puerto ya está en uso, o falló el socket, el reloj o la fuente de números aleatorios.",
    "title": "Puerto o recurso del sistema no disponible"
   },
-  "good": "use io\nfn main(ctx: Ctx) {\n    match now_ms(ctx) {\n        Ok(ms) => { print(ms) }\n        Err(e) => { print(e) }\n    }\n}\n// ejecutando: programa --allow clock\n"
+  "good": "use io\nfn main(ctx: Ctx) {\n    match now_ms(ctx) {\n        Ok(ms) => {\n            match write_line(ctx, \"\\(ms)\") {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// running: program --allow clock\n"
  },
  "K097": {
-  "bad": "use io\nfn main(ctx: Ctx) {\n    match http_get(ctx, \"ftp://ejemplo.com\") {\n        Ok(r) => { }\n        Err(e) => { print(e) }\n    }\n}\n// Err \"K097: solo se admiten URLs http:// y https://\"\n",
+  "bad": "use io\nfn main(ctx: Ctx) {\n    match http_get(ctx, \"ftp://ejemplo.com\") {\n        Ok(r) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// Err \"K097: only http:// and https:// URLs are allowed\"\n",
   "check": false,
   "en": {
    "fix": "Use a valid http:// or https:// URL, make sure libcurl is installed and handle the Err the function returns.",
@@ -1392,7 +1392,7 @@
    "meaning": "http_get o http_post falló: la URL no es http:// o https://, libcurl no se pudo iniciar o la respuesta pasa de 16 MiB.",
    "title": "Error en una petición HTTP"
   },
-  "good": "use io\nfn main(ctx: Ctx) {\n    match http_get(ctx, \"https://ejemplo.com\") {\n        Ok(r) => { }\n        Err(e) => { print(e) }\n    }\n}\n"
+  "good": "use io\nfn main(ctx: Ctx) {\n    match http_get(ctx, \"https://ejemplo.com\") {\n        Ok(r) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n"
  },
  "K098": {
   "bad": "extern fn f[T](x: T) -> T\nfn main() { }\n",
@@ -1413,19 +1413,19 @@
   "bad": "fn main() {\n    print(par_map([\"a\", \"b\"], fn(x: Text) -> Int { return len(x) }))\n}\n",
   "check": true,
   "en": {
-   "fix": "Mark the function or lambda as `pure fn(...)` and pass it directly to par_map.",
-   "meaning": "par_map runs the function on several threads at once, so it requires a `pure` function or lambda passed directly, not a variable of function type.",
+   "fix": "Mark the function or the lambda as `pure fn(...)` and pass it directly to par_map. If the message is `unknown internal expression`, report the program to the compiler authors (it is a bug in tenaxo).",
+   "meaning": "par_map runs the function on several threads at once, so it requires a `pure` function or lambda passed directly, not a variable of function type. The same code is also the code generator's internal fallback: if the message is `unknown internal expression`, it is a compiler defect, not a mistake in your program.",
    "title": "par_map() needs a pure function"
   },
   "es": {
-   "fix": "Marca la función o la lambda como `pure fn(...)` y pásala directamente a par_map.",
-   "meaning": "par_map ejecuta la función en varios hilos a la vez, así que exige una función o lambda `pure` pasada directamente, no una variable de tipo función.",
+   "fix": "Marca la función o la lambda como `pure fn(...)` y pásala directamente a par_map. Si el mensaje es «expresión interna desconocida», envía el programa a los autores del compilador (es un fallo de tenaxo).",
+   "meaning": "par_map ejecuta la función en varios hilos a la vez, así que exige una función o lambda `pure` pasada directamente, no una variable de tipo función. El mismo código es también el agarrador interno del generador de código: si el mensaje es «expresión interna desconocida», es un defecto del compilador, no un fallo de tu programa.",
    "title": "par_map() necesita una función pure"
   },
   "good": "fn main() {\n    print(par_map([\"a\", \"b\"], pure fn(x: Text) -> Int { return len(x) }))\n}\n"
  },
  "K900": {
-  "bad": "fn main() {\n    print(1)\n}\n// error interno: K900 (TypeError, línea ... de tenaxo.py); por favor, repórtalo\n",
+  "bad": "fn main() {\n    print(2)\n}\n// internal error: K900 (TypeError, line ... of tenaxo.py); please report it\n",
   "check": false,
   "en": {
    "fix": "Report it with the message and the line it shows; meanwhile, try simplifying the code that triggers it.",
@@ -1440,7 +1440,7 @@
   "good": "fn main() {\n    print(1)\n}\n"
  },
  "K901": {
-  "bad": "fn main() {\n    print(1)\n}\n// error interno: K901 al compilar el C generado; por favor, repórtalo\n",
+  "bad": "fn main() {\n    print(2)\n}\n// internal error: K901 while compiling the generated C; please report it\n",
   "check": false,
   "en": {
    "fix": "Report it with the message; if you can, keep the program that triggers it to help reproduce it.",
@@ -1455,7 +1455,7 @@
   "good": "fn main() {\n    print(1)\n}\n"
  },
  "K902": {
-  "bad": "fn main() {\n    print(1)\n}\n// con un programa enorme: K902: programa demasiado grande para compilar dentro de los límites de gcc\n",
+  "bad": "fn main() {\n    print(2)\n}\n// with a huge program: K902: program too large to compile within gcc's limits\n",
   "check": false,
   "en": {
    "fix": "Split the program into smaller functions or fewer generated modules.",
@@ -1470,7 +1470,7 @@
   "good": "fn main() {\n    print(1)\n}\n"
  },
  "K903": {
-  "bad": "fn main() {\n    print(1)\n}\n// sin gcc instalado: K903: [Errno 2] No such file or directory: 'gcc'\n",
+  "bad": "fn main() {\n    print(2)\n}\n// without gcc installed: K903: [Errno 2] No such file or directory: 'gcc'\n",
   "check": false,
   "en": {
    "fix": "Install gcc or clang, or choose another compiler with --cc=NAME, and make sure a usable temporary folder exists.",
@@ -1485,7 +1485,7 @@
   "good": "fn main() {\n    print(1)\n}\n"
  },
  "K910": {
-  "bad": "fn main() {\n    print(1)\n}\n// tenaxo fmt: K910: el formateador no pudo garantizar que el programa no cambia ...; no se modificó nada\n",
+  "bad": "fn main() {\n    print(2)\n}\n// tenaxo fmt: K910: the formatter could not guarantee the program does not change ...; nothing was modified\n",
   "check": false,
   "en": {
    "fix": "Report the file as a `tenaxo fmt` bug; if it is a size issue, split the file into smaller modules.",
