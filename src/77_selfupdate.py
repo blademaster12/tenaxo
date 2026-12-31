@@ -11,7 +11,7 @@
 SU_TAG = re.compile(r"v\d+\.\d+\.\d+\Z")           # una etiqueta de versión válida
 SU_MAX_DOWNLOAD = 32 * 1024 * 1024                # 32 MiB: ningún archivo de una release es mayor
 SU_TIMEOUT = 30                                   # segundos por descarga
-SU_KEEP = 3                                       # versiones guardadas (current y previous no se borran)
+SU_KEEP = 3                                       # versiones guardadas (current y previous cuentan dentro y no se borran)
 SU_LAUNCHER_MARK = "# tenaxo self-update launcher"  # la marca del lanzador que escribió self-update
 
 
@@ -20,11 +20,25 @@ class SUError(Exception):
 
 
 def su_home():
-    """La carpeta de datos: $TENAXO_HOME o ~/.local/share/tenaxo."""
+    """La carpeta de datos: $TENAXO_HOME o ~/.local/share/tenaxo (siempre una ruta absoluta)."""
     env = os.environ.get("TENAXO_HOME", "")
     if env:
-        return os.path.abspath(os.path.expanduser(env))
-    return os.path.join(os.path.expanduser("~"), ".local", "share", "tenaxo")
+        return su_abs_path(env, "TENAXO_HOME")
+    return os.path.join(su_user_home(), ".local", "share", "tenaxo")
+
+
+def su_abs_path(value, what):
+    """(v0.11, árbitro C2 F8) Una ruta tiene que ser absoluta: una ruta relativa se escribiría según el directorio
+    de trabajo actual (fuera de la carpeta que el usuario pidió)."""
+    expanded = os.path.expanduser(value)
+    if not os.path.isabs(expanded):
+        raise SUError(f"{what} no es una ruta absoluta: {value}")
+    return os.path.abspath(expanded)
+
+
+def su_user_home():
+    """El HOME del usuario como ruta absoluta (un HOME relativo nunca vale: se escribiría en el CWD)."""
+    return su_abs_path(os.path.expanduser("~"), "HOME")
 
 
 def su_releases_url():
@@ -35,16 +49,33 @@ def su_latest_url():
     return os.environ.get("TENAXO_LATEST_URL", "https://api.github.com/repos/blademaster12/tenaxo/releases/latest")
 
 
+def su_check_urls():
+    """Valida las dos URLs de configuración (si están puestas): un valor raro es un error limpio, no un K900."""
+    su_check_url(su_releases_url(), "TENAXO_RELEASES_URL")
+    su_check_url(su_latest_url(), "TENAXO_LATEST_URL")
+
+
 def su_launcher_path():
-    """El lanzador: $HOME/.local/bin/tenaxo (junto al binario del usuario)."""
-    return os.path.join(os.path.expanduser("~"), ".local", "bin", "tenaxo")
+    """El lanzador: $HOME/.local/bin/tenaxo (junto al binario del usuario; ruta absoluta)."""
+    return os.path.join(su_user_home(), ".local", "bin", "tenaxo")
+
+
+def su_check_url(url, what):
+    """Una URL de self-update tiene que ser http, https o file: si no, es un error de configuración (código 1)."""
+    if not url or not url.strip():
+        raise SUError(f"{what} está vacía: no se puede descargar nada")
+    scheme = url.split(":", 1)[0].lower() if ":" in url else ""
+    if scheme not in ("http", "https", "file"):
+        raise SUError(f"{what} no es una URL válida (http, https o file): {url}")
+    return url
 
 
 def su_fetch(url, limit=SU_MAX_DOWNLOAD):
-    """Descarga una URL (http, https o file) y devuelve los bytes. Límite de tamaño y de tiempo."""
+    """Descarga una URL (http, https o file) y devuelve los bytes. Límite de tamaño y de tiempo.
+    Cualquier fallo (URL malformada incluida) sale como SUError: nunca como error interno del compilador."""
     import urllib.request
-    req = urllib.request.Request(url, headers={"User-Agent": "tenaxo-self-update"})
     try:
+        req = urllib.request.Request(url, headers={"User-Agent": "tenaxo-self-update"})
         with urllib.request.urlopen(req, timeout=SU_TIMEOUT) as r:
             data = r.read(limit + 1)
     except Exception as e:
@@ -145,6 +176,7 @@ def su_install(home, tag, base=None):
     if got != want:
         raise SUError(f"la suma sha256 de tenaxo.py no coincide con SHA256SUMS (versión {tag}); no se instala nada")
     rel = os.path.join(home, "releases")
+    su_check_home_chain(home)
     try:
         os.makedirs(rel, exist_ok=True)
     except OSError as e:
@@ -152,9 +184,16 @@ def su_install(home, tag, base=None):
     final = os.path.join(rel, tag)
     if os.path.islink(final):
         raise SUError(f"releases/{tag} es un enlace simbólico: no se instala ahí")
-    if os.path.exists(final):
-        # la versión ya está guardada: no se vuelve a descargar (ya se comprobó su suma); solo se activa
-        return final
+    # (v0.11, árbitro C2 F2) la versión ya guardada se vuelve a comprobar: su sha256 tiene que coincidir con
+    # SHA256SUMS (y tiene que pasar la prueba de humo). Si no coincide, se reinstala desde lo recién descargado.
+    if os.path.exists(final) and su_installed_ok(final, want):
+        # la suma cuadra: la versión guardada es la de la release. Se prueba igual (humo) antes de activarla.
+        try:
+            su_smoke(os.path.join(final, "tenaxo.py"))
+        except SUError:
+            pass    # la versión guardada no responde: se reinstala (el humo se hace en la copia nueva)
+        else:
+            return final
     # se instala en una carpeta temporal dentro de releases/ y luego se renombra: nunca hay un releases/<tag> a medias
     tmp = os.path.join(rel, f".tmp-{tag}-{os.getpid()}")
     shutil.rmtree(tmp, ignore_errors=True)
@@ -164,7 +203,19 @@ def su_install(home, tag, base=None):
             fh.write(data)
         os.chmod(os.path.join(tmp, "tenaxo.py"), 0o755)
         su_smoke(os.path.join(tmp, "tenaxo.py"))
-        os.rename(tmp, final)
+        # (v0.11, árbitro C2 F2) si la versión estaba manipulada, la antigua se borra y se deja la buena en su sitio.
+        # La antigua se renombra primero (se puede volver atrás si algo va mal) y luego se borra.
+        if os.path.exists(final) and not os.path.islink(final):
+            old = os.path.join(rel, f".old-{tag}-{os.getpid()}")
+            os.rename(final, old)
+            try:
+                os.rename(tmp, final)
+            except OSError:
+                os.rename(old, final)      # se vuelve a dejar la anterior en su sitio
+                raise
+            shutil.rmtree(old, ignore_errors=True)
+        else:
+            os.rename(tmp, final)
     except SUError:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
@@ -172,6 +223,49 @@ def su_install(home, tag, base=None):
         shutil.rmtree(tmp, ignore_errors=True)
         raise SUError(f"no se puede instalar la versión {tag}: {e.strerror or e}") from None
     return final
+
+
+def su_no_symlink(path, what):
+    """Un enlace simbólico donde debería haber una carpeta real: error y no se escribe nada."""
+    if os.path.islink(path):
+        raise SUError(f"{what} es un enlace simbólico: no se instala ahí")
+
+
+def su_link_inside(path, home, what):
+    """(v0.11, árbitro C2 F11) Un enlace simbólico tiene que apuntar dentro de $TENAXO_HOME: si apunta fuera,
+    el fichero activo estaría fuera de la carpeta de datos. Error y no se escribe nada."""
+    if not os.path.islink(path):
+        return
+    target = os.path.realpath(path)
+    root = os.path.realpath(home)
+    if target != root and not target.startswith(root + os.sep):
+        raise SUError(f"{what} es un enlace simbólico a {os.readlink(path)}: no se instala ahí")
+
+
+def su_check_home_chain(home):
+    """La carpeta de datos y releases/ tienen que ser carpetas reales (nada de enlaces simbólicos):
+    si no, la instalación se iría fuera de $TENAXO_HOME."""
+    su_no_symlink(home, os.path.basename(home.rstrip(os.sep)) or "TENAXO_HOME")
+    su_no_symlink(os.path.join(home, "releases"), "releases")
+
+
+def su_file_sha256(path):
+    """El sha256 de un fichero ya instalado (None si no se puede leer)."""
+    import hashlib
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def su_installed_ok(final, want):
+    """(v0.11, árbitro C2 F2) ¿La versión ya guardada está intacta? Su sha256 tiene que coincidir con SHA256SUMS.
+    Si no coincide (fichero manipulado o corrupto), devuelve False: el que llama la reinstala."""
+    target = os.path.join(final, "tenaxo.py")
+    if not os.path.isfile(target) or os.path.islink(target):
+        return False
+    return su_file_sha256(target) == want
 
 
 def su_smoke(path):
@@ -195,6 +289,9 @@ def su_switch(home, tag):
     if not os.path.isdir(target):
         raise SUError(f"no está instalada la versión {tag}")
     link = os.path.join(home, "current")
+    # (v0.11, árbitro C2 F11) current es un enlace simbólico (apunta a releases/<tag>), pero no puede apuntar
+    # fuera de $TENAXO_HOME: entonces el binario activo estaría fuera de la carpeta de datos.
+    su_link_inside(link, home, "current")
     tmp = os.path.join(home, f".current-{os.getpid()}")
     try:
         os.symlink(os.path.join("releases", tag), tmp)
@@ -211,6 +308,8 @@ def su_switch(home, tag):
 def su_write_previous(home, tag):
     """El archivo previous: la versión anterior, para --rollback."""
     path = os.path.join(home, "previous")
+    # (v0.11, árbitro C2 F11) previous no puede ser un enlace simbólico (idem que current)
+    su_no_symlink(path, "previous")
     tmp = os.path.join(home, f".previous-{os.getpid()}")
     try:
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
@@ -225,14 +324,21 @@ def su_write_previous(home, tag):
 
 
 def su_prune(home):
-    """Como mucho SU_KEEP versiones guardadas: se borran las más viejas que no sean current ni previous."""
+    """Como mucho SU_KEEP versiones guardadas: current y previous CUENTAN dentro de ese número y nunca se borran.
+    Se borran las más viejas que no sean current ni previous y que no quepan."""
     import shutil
-    keep = {su_current(home), su_previous(home)}
+    cur, prev = su_current(home), su_previous(home)
+    keep = {v for v in (cur, prev) if v}
     versions = su_versions(home)          # de la más nueva a la más vieja
     survivors = []
+    # current y previous consumen plaza del límite: nunca quedan más de SU_KEEP versiones en releases/
+    free = SU_KEEP - len([v for v in keep if v in versions])
     for v in versions:
-        if v in keep or len(survivors) < SU_KEEP:
+        if v in keep:
             survivors.append(v)
+        elif free > 0:
+            survivors.append(v)
+            free -= 1
     removed = []
     for v in versions:
         if v not in survivors:
@@ -263,6 +369,10 @@ def su_write_launcher(home):
               f"{SU_LAUNCHER_MARK}\n"
               f'exec python3 "{os.path.join(home, "current", "tenaxo.py")}" "$@"\n')
     d = os.path.dirname(path)
+    # (v0.11, árbitro C2 F11) nada de enlaces simbólicos en el camino del lanzador: el fichero se escribiría
+    # fuera de $HOME (en el destino del enlace).
+    su_no_symlink(os.path.dirname(d), ".local")
+    su_no_symlink(d, ".local/bin")
     try:
         os.makedirs(d, exist_ok=True)
         tmp = path + f".tmp-{os.getpid()}"
@@ -313,12 +423,14 @@ def run_selfupdate(raw):
         return su_usage_error("tenaxo: --rollback y --list no se pueden combinar", as_json)
     if version is not None and (rollback or listing):
         return su_usage_error("tenaxo: --version no se puede combinar con --rollback ni con --list", as_json)
-    home = su_home()
     try:
+        home = su_home()
         if listing:
             return su_do_list(home, as_json)
         if rollback:
             return su_do_rollback(home, as_json)
+        # (v0.11, árbitro C2 F3) una URL mal puesta es un error de configuración (código 1), no un K900
+        su_check_urls()
         return su_do_install(home, version, as_json)
     except SUError as e:
         return su_fail(f"tenaxo: {e}", as_json)
@@ -405,6 +517,10 @@ def su_do_install(home, version, as_json):
             return su_fail(f"tenaxo: {e}", as_json)
     cur = su_current(home)
     try:
+        # (v0.11, árbitro C2 F11) antes de descargar nada: current/previous no pueden ser enlaces simbólicos
+        # que apunten fuera de $TENAXO_HOME (si no, se escribiría fuera de la carpeta de datos).
+        su_link_inside(os.path.join(home, "current"), home, "current")
+        su_no_symlink(os.path.join(home, "previous"), "previous")
         su_install(home, version)
     except SUError as e:
         return su_fail(f"tenaxo: {e}", as_json)
