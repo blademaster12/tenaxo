@@ -53,7 +53,9 @@ def _doctor_cc_version(path):
             return ""
         out = (r.stdout or b"").decode("utf-8", "replace").strip()
         if r.returncode == 0 and out:
-            return out.splitlines()[0].strip()
+            first = out.splitlines()[0].strip()
+            m = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", first)       # «Debian clang version 21.1.8 (15)» -> 21.1.8
+            return m.group(1) if m else first[:80]
     return ""
 
 
@@ -172,7 +174,16 @@ def doctor_checks():
             sev, msg, fix = fn()
         except Exception as e:      # una comprobación rota no debe tumbar el doctor: se dice y se sigue
             sev, msg, fix = "error", f"no se pudo comprobar ({type(e).__name__})", "repórtalo: es un fallo de Tenaxo"
-        out.append({"checkId": cid, "severity": sev, "message": msg, "fix": fix})
+        out.append({"checkId": cid, "severity": sev, "message": tr(msg), "fix": tr(fix) if fix else ""})
+        if cid == "cc/gcc" and sev == "ok":
+            # (v0.11) versiones del compilador con problemas conocidos (src/79_ccissues.py): solo si el compilador está
+            try:
+                for c in cc_doctor_checks():
+                    if c["severity"] != "error":
+                        out.append({**c, "message": tr(c["message"]), "fix": tr(c["fix"]) if c["fix"] else ""})
+            except Exception as e:
+                out.append({"checkId": "cc/known-issues", "severity": "warning",
+                            "message": tr(f"no se pudo comprobar ({type(e).__name__})"), "fix": ""})
     return out
 
 
@@ -192,9 +203,9 @@ def run_doctor(flags, flag_list, allows, prog_args):
                     "summary": {"ok": n_ok, "warning": n_warn, "error": n_err}})
         return 1 if n_err else 0
     for c in checks:
-        tag = {"ok": "[ok]", "warning": "[aviso]", "error": "[error]"}[c["severity"]]
-        line = f"{tag} {c['checkId']}: {tr(c['message'])}"
+        tag = {"ok": "[ok]", "warning": "[aviso]" if lang() == "es" else "[warning]", "error": "[error]"}[c["severity"]]
+        line = f"{tag} {c['checkId']}: {c['message']}"
         if c["fix"]:
-            line += f" — {tr(c['fix'])}"
+            line += f" — {c['fix']}"
         print(line)
     return 1 if n_err else 0

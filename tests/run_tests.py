@@ -7710,7 +7710,7 @@ def v11_docsmap():
 def v11_doctor():
     """(v0.11) `tenaxo doctor` revisa el equipo: JSON con schemaVersion 1 y los checkId de siempre; sin gcc en el PATH da
     error (salida 1); una caché de binarios abierta a otros da error; --lang=en sale en inglés."""
-    ids = ("cc/gcc", "cc/clang", "wasm/clang", "cache/dir", "tmp/ram", "tmp/space", "locale", "python")
+    ids = ("cc/gcc", "cc/known-issues", "cc/clang", "wasm/clang", "cache/dir", "tmp/ram", "tmp/space", "locale", "python")  # (v0.11) cc/known-issues: una línea o más
     tmp = tempfile.mkdtemp(prefix="v11doctor")
     r = run(["doctor", "--json"])
     try:
@@ -7718,14 +7718,14 @@ def v11_doctor():
     except Exception:
         j = {}
     check("v11/doctor/json", r.returncode == 0 and j.get("schemaVersion") == 1 and isinstance(j.get("checks"), list)
-          and [c.get("checkId") for c in j.get("checks", [])] == list(ids)
+          and list(dict.fromkeys(c.get("checkId") for c in j.get("checks", []))) == list(ids)
           and j.get("summary", {}).get("ok", -1) == sum(1 for c in j.get("checks", []) if c.get("severity") == "ok")
           and j.get("summary", {}).get("warning", -1) == sum(1 for c in j.get("checks", []) if c.get("severity") == "warning")
           and j.get("summary", {}).get("error", -1) == sum(1 for c in j.get("checks", []) if c.get("severity") == "error")
           and j.get("ok") is True, (r.returncode, r.stdout[:300], r.stderr[:200]))
     rh = run(["doctor"])
     out_h = rh.stdout.decode().splitlines()
-    check("v11/doctor/humano", rh.returncode == 0 and len(out_h) == len(ids)
+    check("v11/doctor/humano", rh.returncode == 0 and len(out_h) >= len(ids)
           and all(l.startswith(("[ok]", "[aviso]", "[error] ")) for l in out_h)
           and all(l.split(":")[0].split("] ")[-1] in ids for l in out_h), rh.stdout.decode()[:400])
     # (1) sin gcc en el PATH: solo python3 (un enlace). El doctor sale con 1 y avisa de que falta.
