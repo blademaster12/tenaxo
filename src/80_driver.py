@@ -627,7 +627,8 @@ def report(e, path, as_json):
     if as_json:
         plain = lambda t: t.encode("utf-8", "backslashreplace").decode("utf-8") if t else t
         print_json({"ok": False, "file": raw_path(path), "line": line, "col": e.col,
-                    "code": e.code, "message": plain(msg), "hint": plain(hint)})
+                    "code": e.code, "message": plain(msg), "hint": plain(hint),
+                    **({"explain": f"tenaxo explain {e.code}"} if e.code in explain_table() else {})})
     else:
         print(f"{safe_path(path)}:{line}:{e.col}: error {e.code}: {safe(msg)}", file=sys.stderr)
         if hint:
@@ -1605,12 +1606,17 @@ def main(argv):
     args = [a for a in rest if not a.startswith("--")]
     flag_list = [a for a in rest if a.startswith("--")]
     flags = set(flag_list)
-    if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc"):
+    if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc", "explain"):
         print(__doc__ if lang() == "es" else HELP_EN)
         return 2
     if any("\0" in a for a in argv):        # (imposible desde un shell; sí desde quien llame a main() como biblioteca)
         print("tenaxo: un argumento contiene un byte nulo", file=sys.stderr)
         return 2
+    if args[0] == "explain":   # (v0.11) explica un código de error: no compila nada
+        if roots or allows or prog_args is not None:
+            print(tr("tenaxo: `explain` no admite --allow, --root ni `--`"), file=sys.stderr)
+            return 2
+        return run_explain(args[1:], flag_list)
     if args[0] == "new":       # (v0.6) crea un proyecto: no compila nada, solo escribe archivos
         if len(args) != 2:
             print("tenaxo: `new` admite un solo nombre de proyecto", file=sys.stderr)

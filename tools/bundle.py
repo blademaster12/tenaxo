@@ -32,6 +32,12 @@ def build():
     if b'"""' in tr or tr.endswith(b"\\"):
         raise SystemExit("tools/bundle.py: src/i18n_en.json cannot contain three double quotes in a row")
     whole = whole.replace(b"@I18N_EN_JSON@", tr, 1)
+    # (v0.11) las explicaciones de `tenaxo explain` viven en src/explain.json; en tenaxo.py van compactas en _EXPLAIN_DATA
+    ex = json.dumps(json.load(open(os.path.join(d, "explain.json"), encoding="utf-8")), ensure_ascii=False, separators=(",", ":"),
+                    sort_keys=True).encode()
+    if b'"""' in ex or ex.endswith(b"\\") or b"'''" in ex:
+        raise SystemExit("tools/bundle.py: src/explain.json cannot contain three quotes in a row")
+    whole = whole.replace(b"@EXPLAIN_JSON@", ex, 1)
     i = whole.index(MARK)
     i = whole.index(b"\n", i) + 1
     head, rest = whole[:i], whole[i:]
