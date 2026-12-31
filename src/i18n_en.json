@@ -104,6 +104,11 @@
   "índice %lld fuera de la lista (tamaño %lld); set() no añade al final, usa push()": "index %lld out of the list (size %lld); set() does not append, use push()"
  },
  "m": {
+  "aviso: {0} {1}: {2} (arreglado en {0} {3})": "warning: {0} {1}: {2} (fixed in {0} {3})",
+  "aviso: {0} {1}: {2}": "warning: {0} {1}: {2}",
+  "este proyecto solo admite gcc 11 o posterior": "this project only supports gcc 11 or later",
+  "en arm64 la recursión mutua (con structs cedidos a la llamada) no es llamada de cola: con 10^6 niveles la pila desborda; usa clang o gcc 15 o posterior": "on arm64 the mutual recursion (with structs handed over to the call) is not a tail call: with 10^6 levels the stack overflows; use clang or gcc 15 or later",
+  "la recursión mutua con structs cedidos a la llamada no es llamada de cola (la decide el optimizador): con 10^6 niveles la pila desborda; usa clang": "the mutual recursion with structs handed over to the call is not a tail call (the optimizer decides): with 10^6 levels the stack overflows; use clang",
   "serve_state(): el estado inicial debe ser Map[Text, Text], no {0}": "serve_state(): the initial state must be Map[Text, Text], not {0}",
   "serve_state(): el manejador debe ser fn(Ctx, HttpRequest, Map[Text, Text]) -> HttpState, no {0}": "serve_state(): the handler must be fn(Ctx, HttpRequest, Map[Text, Text]) -> HttpState, not {0}",
   "forma: fn manejar(ctx: Ctx, req: HttpRequest, st: Map[Text, Text]) -> HttpState { ... }": "form: fn handle(ctx: Ctx, req: HttpRequest, st: Map[Text, Text]) -> HttpState { ... }",

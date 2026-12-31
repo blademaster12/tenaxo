@@ -352,6 +352,8 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
     """Compila `csrc` en la carpeta temporal privada `d`: prog.c -> prog. Ninguna ruta del usuario llega a gcc: su carpeta actual es `d`
     y sus argumentos son fijos (opciones de CFLAGS, `prog.c`, `prog`). Lanza EnvProblem si el fallo es del equipo."""
     gcc = find_gcc() if not wasm else find_clang_wasm()
+    if not wasm:
+        cc_warn_now(gcc)      # (v0.11) aviso de versión de compilador con problemas conocidos: no cambia ni el código de salida ni el C
     flags = list(CFLAGS)
     if not STRICT_C:
         flags += ["-Wno-error=" + w for w in FLOW_WARNINGS]
