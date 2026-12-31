@@ -34,6 +34,7 @@ Options: --sanitize (ASan+UBSan, for testing), --mem-limit=MB (16..1024, default
           --debug (with run, build and test: show gcc's output if the generated C fails, and gcc warnings that are not errors), --json (all subcommands),
           --fast (run, build and test: compile without optimizing, faster while developing),
           --wasm (build: WebAssembly WASI with clang, e.g. node tools/run-wasm.mjs or wasmtime; `use io` works, http does not),
+          --timings (check, c, run, build and test: measures the time of each phase and writes it at the end to stderr: "timings: lex 1.2 ms · ..."),
           --lang=en|es (language of the messages; default: TENAXO_LANG, else the locale: Spanish for es_*, English otherwise)
 Environment: TENAXO_CC=gcc|clang (C compiler; gcc by default), TENAXO_NO_CACHE=1 (do not use the binary cache in ~/.cache/tenaxo),
           TENAXO_LANG=en|es

@@ -7313,6 +7313,52 @@ def v11_schema():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def v11_timings():
+    """(v0.11) --timings: mide el tiempo de cada fase (lex, parse, modules, check+codegen, cc/cache, install, run, tests, total).
+    La línea `tiempos:` va a stderr al final; con --json el objeto final lleva "timings". Sin la opción no cambia nada."""
+    tmp = tempfile.mkdtemp(prefix="v11t")
+    f = os.path.join(tmp, "p.tnax")
+    open(f, "w").write('fn main() {\n    print("hola")\n}\n')
+    # (1) check --timings --json: las fases y el total, y la suma de las fases no pasa del total
+    r = run(["check", f, "--timings", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    tm = j.get("timings") or {}
+    fases = ("lex", "parse", "check+codegen", "total")
+    check("v11/timings/check-json", r.returncode == 0 and all(k in tm for k in fases),
+          repr((r.returncode, tm, r.stderr[-200:])))
+    if all(k in tm for k in fases):
+        suma = sum(v for k, v in tm.items() if k != "total")
+        check("v11/timings/suma", suma <= tm["total"] + 5.0, repr((suma, tm["total"])))
+    check("v11/timings/linea-json", b"tiempos:" in r.stderr, r.stderr[-200:])
+    # (2) run --timings: la salida del programa es la misma, la línea va a stderr y el código de salida no cambia
+    r0 = run(["run", f])
+    r1 = run(["run", f, "--timings"])
+    check("v11/timings/run", r0.stdout == r1.stdout == b"hola\n" and r0.returncode == r1.returncode == 0
+          and b"tiempos:" in r1.stderr and r1.stderr.startswith(b"tiempos:"), repr((r0, r1)))
+    # (3) build dos veces: la segunda sale de la caché (`cache` en vez de `cc`)
+    cache = os.path.join(tmp, "xdg")
+    env = dict(os.environ, XDG_CACHE_HOME=cache)
+    env.pop("TENAXO_NO_CACHE", None)
+    exe = os.path.join(tmp, "prog")
+
+    def go(*a):
+        return subprocess.run([*TENAXO, *a], capture_output=True, env=env, timeout=300)
+
+    b1 = go("build", f, "-o", exe, "--timings")
+    b2 = go("build", f, "-o", exe, "--timings")
+    check("v11/timings/build-cc", b1.returncode == 0 and b"cc " in b1.stderr and b"cache " not in b1.stderr, repr(b1.stderr[-200:]))
+    check("v11/timings/build-cache", b2.returncode == 0 and b"cache " in b2.stderr and b" cc " not in b2.stderr, repr(b2.stderr[-200:]))
+    # (4) sin --timings, stderr idéntico
+    s0 = run(["check", f])
+    s1 = run(["check", f, "--timings"])
+    check("v11/timings/sin-opcion", s0.stderr == b"" and s1.stderr.startswith(b"tiempos:") and s0.stdout == s1.stdout,
+          repr((s0.stderr, s1.stderr)))
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -7419,6 +7465,7 @@ SUITE = [
     ("v10_tienda", v10_tienda),
     ("v10_random_token", v10_random_token),
     ("v11_schema", v11_schema),
+    ("v11_timings", v11_timings),
 ]
 
 

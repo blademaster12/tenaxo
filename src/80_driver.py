@@ -350,7 +350,17 @@ WASM_FLAGS = ["--target=wasm32-wasi", "-mtail-call", "-Wno-unknown-warning-optio
 
 def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False, links=()):
     """Compila `csrc` en la carpeta temporal privada `d`: prog.c -> prog. Ninguna ruta del usuario llega a gcc: su carpeta actual es `d`
-    y sus argumentos son fijos (opciones de CFLAGS, `prog.c`, `prog`). Lanza EnvProblem si el fallo es del equipo."""
+    y sus argumentos son fijos (opciones de CFLAGS, `prog.c`, `prog`). Lanza EnvProblem si el fallo es del equipo.
+    (v0.11) --timings: la fase es `cc` (gcc/clang) o `cache` (el binario salió de la caché)."""
+    _cc_t0 = time.perf_counter() if TIMINGS_ON else 0.0
+    try:
+        return _build_c(csrc, d, _cc_t0, sanitize=sanitize, mem_mb=mem_mb, fast=fast, wasm=wasm, debug_info=debug_info, links=links)
+    finally:
+        if TIMINGS_ON and "cc" not in TIMINGS and "cache" not in TIMINGS:
+            timings_add("cc", (time.perf_counter() - _cc_t0) * 1000.0)
+
+
+def _build_c(csrc, d, _cc_t0, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False, links=()):
     gcc = find_gcc() if not wasm else find_clang_wasm()
     flags = list(CFLAGS)
     if not STRICT_C:
@@ -386,6 +396,9 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
         except OSError:
             cdir = None
     if cdir and _cache_get(cdir, key, os.path.join(d, "prog")):
+        # (v0.11) --timings: el binario salió de la caché: la fase es `cache`, no `cc`
+        if TIMINGS_ON:
+            timings_add("cache", (time.perf_counter() - _cc_t0) * 1000.0)
         return subprocess.CompletedProcess([], 0, "", "")
 
     def limits():
@@ -597,9 +610,12 @@ def print_json(obj):
     """Una línea JSON en stdout, en UTF-8. Los controles que JSON permite sin escapar (C1, bidi...) salen como \\uNNNN: mismo valor, sin
     llegar a la terminal.
     (v0.11) Cada objeto lleva "schemaVersion": JSON_SCHEMA_VERSION al final (SPEC §5f): sube solo si cambia o desaparece un campo
-    que ya existía; añadir campos nuevos no lo cambia."""
+    que ya existía; añadir campos nuevos no lo cambia.
+    (v0.11) Con `--timings` el objeto lleva además "timings": los milisegundos de cada fase."""
     if isinstance(obj, dict) and "schemaVersion" not in obj:
         obj = {**obj, "schemaVersion": JSON_SCHEMA_VERSION}
+    if TIMINGS_ON and isinstance(obj, dict):
+        obj = {**obj, "timings": timings_json()}
     text = json.dumps(obj, ensure_ascii=False)
     print(_CTL_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", text))
 
@@ -1564,6 +1580,25 @@ def run_tests(binary, path, allows, filt, jobs=1, seed=0, cases=PROP_CASES, sand
 
 
 def main(argv):
+    """(v0.11) --timings: arranca el reloj de las fases, llama a `_main` y, al terminar, escribe la línea de tiempos en stderr.
+    Sin la opción no se mide nada (ni se nota: el registro está apagado)."""
+    cut = argv.index("--") if "--" in argv else len(argv)
+    if "--timings" not in argv[:cut]:
+        return _main(argv)
+    timings_start()
+    timings_patch()      # (v0.11) los cronómetros del lexer, el parser, los módulos y el codegen
+    try:
+        return _main(argv)
+    finally:
+        try:
+            sys.stdout.flush()
+        except StdoutError:
+            pass
+        with _Hold():       # una señal no corta la línea de tiempos a medias
+            print(timings_line(), file=sys.stderr)
+
+
+def _main(argv):
     # (v0.5) --lang=en|es (antes de `--`): idioma de los mensajes; gana a TENAXO_LANG y al locale
     global LANG
     cut = argv.index("--") if "--" in argv else len(argv)
@@ -1631,7 +1666,7 @@ def main(argv):
             return 2
     # (m5) nada desconocido se ignora: una errata como --alow=write no puede dar un programa «sin permisos» en silencio
     for f in flag_list:
-        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
+        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi", "--timings") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
                 or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and (f == "--sandbox" or f.startswith(("--filter=", "--jobs=", "--seed=", "--cases=", "--clock=", "--fixtures="))))):
             print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
             return 2
@@ -1681,6 +1716,11 @@ def main(argv):
                 return 2
             continue
         if opt in ("--check", "--write", "--filter"):
+            continue
+        if opt == "--timings":       # (v0.11) los tiempos de las fases: vale en check, c, run, build y test
+            if args[0] not in ("run", "build", "test", "check", "c"):
+                print(f"tenaxo: la opción '{opt}' no tiene efecto con `{args[0]}` (solo `check`, `c`, `run`, `build` y `test` compilan algo)", file=sys.stderr)
+                return 2
             continue
         if opt != "--json" and args[0] not in ("run", "build", "test"):
             print(f"tenaxo: la opción '{opt}' no tiene efecto con `{args[0]}` (solo `run`, `build` y `test` compilan el binario)", file=sys.stderr)
@@ -1867,29 +1907,32 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
             print(vis(r.stderr, keep="\n\t"), file=sys.stderr)       # avisos de gcc que no son errores (FLOW_WARNINGS)
         if cmd == "build":
             try:
-                install_binary(binary, out)
+                with Phase("install"):      # (v0.11) --timings: la colocación del binario en su sitio
+                    install_binary(binary, out)
             except OSError as e:
                 print(f"tenaxo: no se puede escribir el binario en {safe_path(out)}: {e.strerror or e}", file=sys.stderr)
                 return 2
             print(tr_line(f"binario: {safe_path(out)}"))
             return 0
         if cmd == "test":
-            return run_tests(binary, path, allows, [f.split("=", 1)[1] for f in flags if f.startswith("--filter=")],
-                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--jobs=")), 1),
-                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--seed=")), 0),
-                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--cases=")), PROP_CASES),
-                             "--sandbox" in flags,
-                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--clock=")), TEST_CLOCK),
-                             next((f.split("=", 1)[1] for f in flags if f.startswith("--fixtures=")), None))
+            with Phase("tests"):        # (v0.11) --timings: la ejecución de los tests
+                return run_tests(binary, path, allows, [f.split("=", 1)[1] for f in flags if f.startswith("--filter=")],
+                                 next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--jobs=")), 1),
+                                 next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--seed=")), 0),
+                                 next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--cases=")), PROP_CASES),
+                                 "--sandbox" in flags,
+                                 next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--clock=")), TEST_CLOCK),
+                                 next((f.split("=", 1)[1] for f in flags if f.startswith("--fixtures=")), None))
         sys.stdout.flush()
-        try:
-            p = spawn([binary] + [x for a in allows for x in ("--allow", a)] + (["--"] + prog_args if prog_args is not None else []), False)
-        except OSError as e:
-            raise cannot_exec(e, binary) from None
-        try:
-            rc = p.wait()
-        finally:
-            kill_child(p)
+        with Phase("run"):      # (v0.11) --timings: la ejecución del programa
+            try:
+                p = spawn([binary] + [x for a in allows for x in ("--allow", a)] + (["--"] + prog_args if prog_args is not None else []), False)
+            except OSError as e:
+                raise cannot_exec(e, binary) from None
+            try:
+                rc = p.wait()
+            finally:
+                kill_child(p)
         if rc < 0:
             print(f"tenaxo: el programa terminó por la señal {-rc}", file=sys.stderr)
             return 75
