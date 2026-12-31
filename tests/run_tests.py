@@ -5713,7 +5713,14 @@ def g2_start_signals():
         _, err = p.communicate(timeout=60)
         # (mientras Python lee tenaxo.py, antes de ejecutar su primera línea, el proceso muere por la propia señal: la shell ve 128+N)
         # y antes aún, mientras arranca el propio intérprete, es Python quien falla («Fatal Python error: init…»): SPEC §6
-        good = (p.returncode in (0, 128 + sig, -sig) and b"Traceback" not in err) or b"Fatal Python error: init" in err
+        # (v0.11) y si Ctrl-C llega mientras Python aún analiza tenaxo.py (antes de su línea 1: «line 0, in <module>»), Python escribe
+        # KeyboardInterrupt y muere por la señal: es lo que documenta SPEC §5 («Durante el arranque»); solo eso, y solo con SIGINT
+        # (también mientras arranca el propio intérprete: marcos «<frozen …>»). Ningún marco puede ser código de Tenaxo ya en marcha.
+        marcos = re.findall(rb'File "([^"]+)", line (\d+)', err)
+        pre = (sig == signal.SIGINT and p.returncode == -sig and err.rstrip().endswith(b"KeyboardInterrupt")
+               and err.count(b"Traceback") == 1 and marcos
+               and all(f.startswith(b"<frozen ") or (f.endswith(b"tenaxo.py") and n == b"0") for f, n in marcos))
+        good = (p.returncode in (0, 128 + sig, -sig) and b"Traceback" not in err) or b"Fatal Python error: init" in err or pre
         seen.setdefault((p.returncode, good), []).append((i, err[-100:]))
     check("g2/m6/barrido de instantes", all(g for _, g in seen), repr({k: v[:2] for k, v in seen.items() if not k[1]}))
     prog = f"""
