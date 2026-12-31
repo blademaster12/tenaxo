@@ -1605,7 +1605,10 @@ def main(argv):
     args = [a for a in rest if not a.startswith("--")]
     flag_list = [a for a in rest if a.startswith("--")]
     flags = set(flag_list)
-    if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc"):
+    if len(args) < 1 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc", "doctor"):
+        print(__doc__ if lang() == "es" else HELP_EN)
+        return 2
+    if len(args) < 2 and args[0] != "doctor":     # (v0.11) `doctor` es el único subcomando sin archivo
         print(__doc__ if lang() == "es" else HELP_EN)
         return 2
     if any("\0" in a for a in argv):        # (imposible desde un shell; sí desde quien llame a main() como biblioteca)
@@ -1619,6 +1622,21 @@ def main(argv):
             print("tenaxo: `new` no admite opciones (solo el nombre del proyecto)", file=sys.stderr)
             return 2
         return run_new(args[1], flags, flag_list, allows, prog_args)
+    if args[0] == "doctor":     # (v0.11) revisa el equipo: no compila, no crea nada
+        if len(args) != 1:
+            print("tenaxo: `doctor` no admite argumentos", file=sys.stderr)
+            return 2
+        if roots:
+            print("tenaxo: la opción '--root' no tiene efecto con `doctor`", file=sys.stderr)
+            return 2
+        for f in flag_list:      # (m5) ni una errata se ignora: solo --json vale aquí
+            if f != "--json":
+                print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
+                return 2
+        if flag_list.count("--json") > 1:      # (r2) una opción repetida no se acepta en silencio
+            print(f"tenaxo: opción repetida '{safe_path('--json')}'", file=sys.stderr)
+            return 2
+        return run_doctor(flags, flag_list, allows, prog_args)
     cmd, path = args[0], args[1]
     root = key = None
     if roots:

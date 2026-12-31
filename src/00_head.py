@@ -10,6 +10,7 @@ Uso:
   tenaxo.py fmt   archivo.tnax [--check] [--write]   formatea (stdout; --check: código 1 si cambiaría; --write: atómico)
   tenaxo.py test  archivo.tnax [--allow CAP]... [--filter=TEXTO] [--jobs=N]   ejecuta los `test fn` (un proceso por test; N a la vez)
   tenaxo.py doc   archivo.tnax [--json]  referencia en Markdown de lo `pub` del módulo (firmas y comentarios)
+  tenaxo.py doctor [--json]   revisa el equipo: qué falta para compilar y cómo arreglarlo (no compila nada)
   tenaxo.py new   NOMBRE   crea la carpeta NOMBRE con un proyecto mínimo (main.tnax, lib.tnax, tests.tnax, README.md, .gitignore)
   tenaxo.py check|test DIR/lib/m.tnax --root DIR   el archivo es un módulo del proyecto DIR: sus `import` se buscan desde DIR
 Opciones: --sanitize (ASan+UBSan, para pruebas), --mem-limit=MB (16..1024, por defecto 1024; solo run, build y test),
