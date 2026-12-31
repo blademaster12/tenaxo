@@ -8467,6 +8467,17 @@ def v11_selfupdate_rollback():
         r = su("--rollback")
         check("v11/selfupdate-rollback/manipulada-no-se-activa", r.returncode == 1 and os.readlink(os.path.join(home, "current")) == before
               and b"sha256" in r.stderr, r.stderr[-300:])
+        # (árbitro v11-C2 r3) un tenaxo.py que es un enlace simbólico (aunque apunte a un tenaxo bueno) no se activa
+        su("--version", "v0.11.0"); su("--version", "v0.11.1")
+        tp = os.path.join(home, "releases", "v0.11.0", "tenaxo.py")
+        keep = os.path.join(tmp, "bueno.py")
+        os.replace(tp, keep)
+        os.symlink(keep, tp)
+        before = os.readlink(os.path.join(home, "current"))
+        r = su("--rollback")
+        check("v11/selfupdate-rollback/enlace-no-se-activa", r.returncode == 1 and os.readlink(os.path.join(home, "current")) == before,
+              r.stderr[-300:])
+        os.unlink(tp)
         # reinstalarla la repara y entonces sí se puede volver
         su("--version", "v0.11.0"); su("--version", "v0.11.1")
         r = su("--rollback")

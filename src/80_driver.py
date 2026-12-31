@@ -1024,6 +1024,8 @@ def doc_markdown(text, title):
                 return ks.count("(") == ks.count(")")
             while "{" in ln and not ln.rstrip().endswith("}") and q < n:
                 if lines[q].strip().startswith("//"):     # (árbitro v11-B r2 m1) un comentario entre `{` y los contratos
+                    if len(sig) > 1:                       # (árbitro v11-B r3 m1) entre dos contratos se muestra con ellos
+                        sig.append(lines[q])
                     q += 1
                     continue
                 if not re.match(r"    (requires|ensures|deprecated)\(", lines[q]):

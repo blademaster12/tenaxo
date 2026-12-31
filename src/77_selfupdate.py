@@ -251,11 +251,18 @@ def su_check_home_chain(home):
     su_no_symlink(os.path.join(home, "releases"), "releases")
 
 
+import stat
+
+
 def su_file_sha256(path):
     """El sha256 de un fichero ya instalado (None si no se puede leer)."""
     import hashlib
     try:
-        with open(path, "rb") as fh:
+        # (árbitro v11-C2 r3) sin seguir enlaces: un tenaxo.py que es un enlace no es una versión instalada
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return None
             return hashlib.sha256(fh.read()).hexdigest()
     except OSError:
         return None
@@ -521,7 +528,7 @@ def su_do_rollback(home, as_json):
     # (árbitro v11-C2 r2 N1) como al instalar: la versión a la que se vuelve tiene que seguir siendo la que se comprobó
     # (sha256 guardado al instalarla) y pasar la prueba de humo; si no, no se activa
     want = su_read_sum(pdir)
-    if want is None or su_file_sha256(os.path.join(pdir, "tenaxo.py")) != want:
+    if want is None or os.path.islink(os.path.join(pdir, "tenaxo.py")) or su_file_sha256(os.path.join(pdir, "tenaxo.py")) != want:
         return su_fail(f"tenaxo: la versión anterior {prev} no coincide con la que se instaló (sha256); vuelve a instalarla con "
                        f"self-update --version {prev}", as_json)
     try:
