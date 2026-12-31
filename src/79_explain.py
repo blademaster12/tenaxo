@@ -1,7 +1,8 @@
 
 # ---------- (v0.11) tenaxo explain KNNN: qué significa un código de error, un ejemplo que falla, el mismo arreglado y cómo arreglarlo
 # Los textos viven en src/explain.json (legible); tools/bundle.py los mete compactos en _EXPLAIN_DATA. Cada código:
-#   {"es": {"title", "meaning", "fix"}, "en": {...}, "bad": programa, "good": programa, "check": bool}
+#   {"es": {"title", "meaning", "fix", "bad"?, "good"?}, "en": {...}, "bad": programa, "good": programa, "check": bool}
+#   (los "bad"/"good" de "es" son los mismos programas con los comentarios en español; si faltan, se usan los generales)
 # "check": true = `tenaxo check` sobre "bad" da ese código y sobre "good" da ok (lo comprueba tests/run_tests.py v11_explain).
 
 _EXPLAIN_DATA = r"""@EXPLAIN_JSON@"""
@@ -54,15 +55,17 @@ def run_explain(args, flag_list):
         return 2
     code = code.upper()
     t = e["en"] if lang() == "en" else e["es"]
+    # (árbitro v11-C1 r3 R3-1) los ejemplos pueden tener su versión en español (mismo código, comentarios traducidos)
+    bad, good = t.get("bad") or e["bad"], t.get("good") or e["good"]
     if as_json:
-        print_json({"ok": True, "code": code, "title": t["title"], "meaning": t["meaning"], "bad": e["bad"], "good": e["good"],
+        print_json({"ok": True, "code": code, "title": t["title"], "meaning": t["meaning"], "bad": bad, "good": good,
                     "fix": t["fix"], "check": e.get("check", True)})
         return 0
     es = lang() != "en"
     ind = lambda s: "\n".join(("    " + ln) if ln else "" for ln in s.rstrip("\n").split("\n"))
     print(f"{code}: {t['title']}\n")
     print(t["meaning"] + "\n")
-    print(("Mal:" if es else "Wrong:") + "\n" + ind(e["bad"]) + "\n")
-    print(("Bien:" if es else "Right:") + "\n" + ind(e["good"]) + "\n")
+    print(("Mal:" if es else "Wrong:") + "\n" + ind(bad) + "\n")
+    print(("Bien:" if es else "Right:") + "\n" + ind(good) + "\n")
     print(("Arreglo: " if es else "Fix: ") + t["fix"])
     return 0

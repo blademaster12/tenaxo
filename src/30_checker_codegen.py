@@ -7,6 +7,8 @@ BUILTINS = {"print", "read_line", "text", "dec", "int", "len", "get", "push", "s
             "par_map",
             # v0.4: el carácter de un punto de código (para decodificar \uXXXX, p. ej. en std/json.tnax)
             "from_code",
+            # v0.11: la suma FNV-1a de 64 bits de un texto (16 cifras hex), para el sello de std/kv
+            "fnv1a64",
             # H5b: biblioteca de texto (puras)
             "find", "split", "join", "trim", "trim_start", "trim_end", "upper", "lower", "replace", "starts_with",
             "ends_with", "chars", "bytes", "pad_left", "pad_right", "repeat", "fmt_dec"}
@@ -1995,6 +1997,15 @@ class Gen:
             self.need(("Maybe", "Dec"))     # PRELUDE_PARSE define también k_parse_dec
             self.uses_parse = True
             return self.temp(("Maybe", "Int"), f"k_{'byte_at' if n == 'byte_at' else 'char_len'}({c}, {ic})"), ("Maybe", "Int")
+        if n == "fnv1a64":
+            # (v0.11, árbitro v11-A m1) en C: calcularla en Tenaxo byte a byte hacía std/kv unas 15 veces más lento
+            arity(1)
+            c, t = self.ex(args[0])
+            if t != "Text":
+                self.err("K042", f"fnv1a64(texto: Text), no fnv1a64({tstr(t)})", tok)
+            self.need(("Maybe", "Text"))      # el preludio de from_code (donde vive k_fnv1a64) usa Maybe[Text]
+            self.uses_from_code = True
+            return self.temp("Text", f"k_fnv1a64({c})", own=True), "Text"
         if n == "from_code":
             arity(1)
             c, t = self.ex(args[0])

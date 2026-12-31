@@ -2,6 +2,7 @@
 
 *From Latin **tenax**: holding fast.*
 
+<!-- llms-summary -->
 **A small, statically typed language that compiles to native binaries through C, with exact decimals, explicit errors and no ambient authority.**
 
 [![CI](https://github.com/blademaster12/tenaxo/actions/workflows/ci.yml/badge.svg)](https://github.com/blademaster12/tenaxo/actions/workflows/ci.yml)

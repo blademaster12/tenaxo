@@ -57,7 +57,9 @@ def _doctor_cc_version(path):
     if path in _DOCTOR_VER:
         return _DOCTOR_VER[path]
     res = ("", None, "unknown")
-    for args in (["-dumpfullversion"], ["--version"]):
+    # (árbitro v11-C2 r2 N2) clang no entiende -dumpfullversion: se le pregunta directamente --version (una sola vez)
+    order = ([["--version"]] if "clang" in os.path.basename(path) else [["-dumpfullversion"], ["--version"]])
+    for args in order:
         try:
             # grupo propio: si no contesta se mata el grupo entero (un `sh` que lanza `sleep` no deja huérfanos)
             p = subprocess.Popen([path, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
@@ -102,7 +104,7 @@ def _doctor_check_cc_gcc():
     try:
         name = cc_name()
     except EnvProblem as e:
-        return ("error", str(e), "TENAXO_CC solo admite gcc o clang: ponlo a gcc o quita la variable")
+        return ("error", tr(str(e)), "TENAXO_CC solo admite gcc o clang: ponlo a gcc o quita la variable")   # (árbitro v11-C2 r2 N4)
     try:
         gcc = find_gcc()
     except EnvProblem:

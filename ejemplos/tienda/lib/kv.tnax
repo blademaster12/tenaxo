@@ -46,11 +46,7 @@
 // - Compatibilidad: `decode` acepta también el formato viejo (primera línea `#tenaxo-kv 1`, sin
 //   sello) y lo carga tal cual: los archivos ya guardados siguen cargando. Un archivo con cabecera
 //   `#tenaxo-kv 1` no lleva sello y no se puede comprobar, pero es el formato anterior.
-// - El FNV-1a de 64 bits se calcula con `Int` (64 bits con signo, que en Tenaxo da error de
-//   ejecución al desbordarse), así que no se puede multiplicar el hash entero directamente: el
-//   hash se lleva en dos mitades de 32 bits (`hi`, `lo`, sin signo) y la multiplicación por el
-//   primo 0x100000001b3 se hace por partes, de modo que ningún intermedio se sale del rango de
-//   `Int` (el mayor es 2967822401279, muy por debajo de 2^63−1).
+// - La suma es la función interna `fnv1a64(t)` (v0.11, en C, con aritmética sin signo módulo 2^64).
 // - En clave y valor se escapan cuatro cosas: `\` → `\\`, tabulador → `\t`, salto de línea → `\n` y
 //   retorno de carro → `\r`. Todo lo demás (incluidos otros caracteres de control y cualquier
 //   Unicode) se escribe tal cual, en UTF-8. El tabulador que separa clave y valor es el único tab
@@ -147,73 +143,9 @@ pure fn from_cp(cp: Int) -> Text {
 
 // ---- sello de integridad (FNV-1a de 64 bits)
 
-// xor8(a, b): el XOR de dos bytes (a y b en 0..255), bit a bit.
-// Tenaxo no tiene operadores de bits: se hace con la aritmética (el bit está puesto si los dos
-// bits son distintos).
-pure fn xor8(a: Int, b: Int) -> Int {
-    var r = 0
-    var peso = 1
-    var i = 0
-    while i < 8 {
-        let ba = (a / peso) % 2
-        let bb = (b / peso) % 2
-        if ba != bb {
-            r = r + peso
-        }
-        peso = peso * 2
-        i = i + 1
-    }
-    return r
-}
-
-// hex_digito(v): el dígito hexadecimal en minúsculas del valor v (0..15).
-pure fn hex_digito(v: Int) -> Text {
-    let h = "0123456789abcdef"
-    return h[v..v + 1]
-}
-
-// hex8(v): los 8 dígitos hexadecimales (en minúsculas) del valor v (0..2^32−1), con ceros a la
-// izquierda. Se cuenta de la cifra menos a la más y se da la vuelta al final.
-pure fn hex8(v: Int) -> Text {
-    var partes: List[Text] = []
-    var i = 7
-    while i >= 0 {
-        var div = 1
-        var k = 0
-        while k < i {
-            div = div * 16
-            k = k + 1
-        }
-        partes = push(partes, hex_digito((v / div) % 16))
-        i = i - 1
-    }
-    return join(partes, "")
-}
-
-// fnv1a64(t): la suma FNV-1a de 64 bits del texto t, en 16 cifras hexadecimales en minúsculas.
-// - offset basis 0xcbf29ce484222325; primo 0x100000001b3 (= 2^40 + 0x1b3).
-// - El hash se lleva en dos mitades de 32 bits (`hi`, `lo`, sin signo): `Int` es de 64 bits con
-//   signo y en Tenaxo su desbordamiento es un error de ejecución, así que multiplicar el hash
-//   entero por el primo no vale. Con las mitades, la multiplicación se hace por partes:
-//     h·M mod 2^64 con M = 0x100·2^32 + 0x1b3
-//       lo' = (lo·0x1b3) mod 2^32
-//       hi' = (hi·0x1b3 + lo·0x100 + (lo·0x1b3 >> 32)) mod 2^32
-//   El mayor intermedio es 2967822401279 (muy por debajo de 2^63−1), así que no hayoverflow.
-pure fn fnv1a64(t: Text) -> Text {
-    var hi = 3421674724      // 0xcbf29ce4
-    var lo = 2216829733      // 0x84222325
-    let n = len(t)
-    for i in 0..n {
-        // h = h XOR byte: el byte solo toca los 8 bits bajos de `lo`
-        lo = lo - (lo % 256) + xor8(lo % 256, at(t, i))
-        // h = h * 0x100000001b3 (mod 2^64), por partes
-        let ll = lo * 435
-        let medio = hi * 435 + lo * 256 + (ll / 4294967296)
-        lo = ll - (ll / 4294967296) * 4294967296
-        hi = medio - (medio / 4294967296) * 4294967296
-    }
-    return hex8(hi) + hex8(lo)
-}
+// La suma del sello es `fnv1a64(t)`, una función interna de Tenaxo (v0.11, en C): FNV-1a de 64 bits de los
+// bytes de t en 16 cifras hexadecimales en minúsculas (offset 0xcbf29ce484222325, primo 0x100000001b3). Antes se
+// calculaba aquí en Tenaxo, byte a byte, y hacía `encode`/`save` unas 15 veces más lentos (árbitro v11-A m1).
 
 // ---- encode
 

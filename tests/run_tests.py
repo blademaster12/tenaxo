@@ -7464,6 +7464,14 @@ def v11_schema():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _re_sin_comentario(l):
+    """Una línea de Tenaxo sin su comentario `//` (los `//` dentro de un texto entre comillas no cuentan)."""
+    i = l.find("//")
+    while i >= 0 and l[:i].count('"') % 2:
+        i = l.find("//", i + 2)
+    return (l[:i] if i >= 0 else l).rstrip()
+
+
 def v11_explain():
     """(v0.11) tenaxo explain KNNN: todo código K que aparece en src/ tiene explicación en es y en; los ejemplos con
     "check": true dan ese código (bad) y compilan (good); código desconocido = exit 2; --json; check --json lleva "explain"."""
@@ -7520,6 +7528,12 @@ def v11_explain():
                 wrong.append(f"{c}/{kind}->{j.get('code') or j.get('ok')}")
     check("v11/explain/ejemplos-verificados", not wrong, ", ".join(wrong[:20]))
     check("v11/explain/pocos-sin-comprobar", len(nocheck) <= 25, f"{len(nocheck)}: {nocheck}")
+    # (árbitro v11-C1 r3 R3-1) los ejemplos en español son el mismo programa con los comentarios traducidos
+    sin_com = lambda t: "\n".join(_re_sin_comentario(l) for l in t.split("\n"))
+    dif = [f"{c}/{k}" for c, e in table.items() for k in ("bad", "good") if e["es"].get(k) and sin_com(e["es"][k]) != sin_com(e[k])]
+    check("v11/explain/ejemplos-es-mismo-codigo", not dif and any(e["es"].get("bad") for e in table.values()), ", ".join(dif[:10]))
+    r = run(["explain", "K096", "--lang=es"])
+    check("v11/explain/ejemplos-es-se-muestran", "el puerto ya está en uso" in r.stdout.decode(), r.stdout[-300:])
     r = run(["explain", "K020"])
     check("v11/explain/humano", r.returncode == 0 and b"K020" in r.stdout and r.stdout.count(b"fn main") >= 2, r.stdout[:200])
     r = run(["explain", "K020", "--json", "--lang=en"])
@@ -8377,6 +8391,14 @@ def v11_docsmap_setext():
     spec.loader.exec_module(dm)
     got = dm.titulos("Hola\n====\n\nTexto.\n\nSub\n---\n\n- a\n---\n# Uno #\n```\nNo\n===\n```\n")
     check("v11/docsmap/setext", got == [(1, "Hola"), (2, "Sub"), (1, "Uno")], repr(got))
+    try:
+        dm.resumen_readme("# T\n\nYou need Linux.\n")
+        falta = False
+    except SystemExit:
+        falta = True
+    check("v11/docsmap/sin-marca-falla", falta)
+    check("v11/docsmap/marca", dm.resumen_readme("# T\n\n<!-- llms-summary -->\nTenaxo is small.\nAnd safe.\n\nOther.\n")
+          == "Tenaxo is small. And safe.")
     got = dm.titulos("---\nname: x\n---\n# Skill\n\nuna\ndos\n---\n")
     check("v11/docsmap/frontmatter-y-parrafo", got == [(1, "Skill")], repr(got))
     check("v11/docsmap/resumen-sin-dos-puntos", dm.primer_parrafo("# T\n\nUsing an agent? Paste this:\n\nTenaxo is small.\n")
@@ -8478,6 +8500,15 @@ def v11_selfupdate_rollback():
         check("v11/selfupdate-rollback/enlace-no-se-activa", r.returncode == 1 and os.readlink(os.path.join(home, "current")) == before,
               r.stderr[-300:])
         os.unlink(tp)
+        # (árbitro v11-C2 r4 m1) una .sha256 correcta en mayúsculas o con el formato de sha256sum vale
+        su("--version", "v0.11.0"); su("--version", "v0.11.1")
+        sf = os.path.join(home, "releases", "v0.11.0", ".sha256")
+        hx = open(sf).read().strip()
+        open(sf, "w").write(hx.upper() + "  tenaxo.py\n")
+        r = su("--rollback")
+        check("v11/selfupdate-rollback/sha256-mayusculas", r.returncode == 0 and os.readlink(os.path.join(home, "current")).endswith("v0.11.0"),
+              r.stderr[-300:])
+        su("--version", "v0.11.1")
         # reinstalarla la repara y entonces sí se puede volver
         su("--version", "v0.11.0"); su("--version", "v0.11.1")
         r = su("--rollback")
@@ -8505,7 +8536,16 @@ def v11_doctor_en():
         cl = os.path.join(tmp, "clink")
         os.makedirs(cl)
         os.symlink(tmp, os.path.join(cl, "tenaxo"))
-        scen = {"normal": {}, "sin-gcc": {"PATH": os.path.join(tmp, "nada")},
+        # (árbitro v11-C2 r2 N2) a clang se le pregunta la versión una sola vez
+        cdir = tempfile.mkdtemp(dir=tmp)
+        clog = os.path.join(tmp, "clang.log")
+        open(os.path.join(cdir, "clang"), "w").write(f'#!/bin/sh\necho "$*" >> "{clog}"\necho "clang version 21.1.8"\n')
+        os.chmod(os.path.join(cdir, "clang"), 0o755)
+        subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, timeout=120,
+                       env=dict(os.environ, PATH=cdir + os.pathsep + os.environ.get("PATH", "")))
+        calls = open(clog).read().splitlines() if os.path.exists(clog) else []
+        check("v11/doctor-en/clang-una-pregunta", calls == ["--version"], repr(calls))
+        scen = {"normal": {}, "sin-gcc": {"PATH": os.path.join(tmp, "nada")}, "tenaxo-cc-ruta": {"TENAXO_CC": "/usr/bin/gcc"},
                 "gcc-basura": {"PATH": fake("echo basura\n") + os.pathsep + "/usr/bin"},
                 "gcc10": {"PATH": fake('[ "$1" = "-dumpfullversion" ] && echo 10.2.0\n') + os.pathsep + "/usr/bin"},
                 "cache-777": {"XDG_CACHE_HOME": c777}, "cache-enlace": {"XDG_CACHE_HOME": cl}}
@@ -8517,6 +8557,33 @@ def v11_doctor_en():
                 cs = None
             bad = [(c["checkId"], x) for c in (cs or []) for x in (c["message"], c["fix"]) if x and sp.search(x)]
             check(f"v11/doctor-en/{name}", cs is not None and not bad, f"{bad[:3]!r} {r.stdout[:200]!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_fnv1a64():
+    """(v0.11) fnv1a64(t): FNV-1a de 64 bits en 16 cifras hex, igual que Python, en nativo y con --sanitize; tipo incorrecto: K042."""
+    tmp = tempfile.mkdtemp(prefix="v11fnv")
+    try:
+        casos = ["", "a", "hola ñ 🙂", "\t\n\\", "x" * 5000]
+        def py(b):
+            h = 0xcbf29ce484222325
+            for x in b:
+                h ^= x
+                h = (h * 0x100000001b3) % 2 ** 64
+            return "%016x" % h
+        src = "fn main() {\n" + "".join(f"    print(fnv1a64({json.dumps(c, ensure_ascii=False)}))\n" for c in casos[:4]) + \
+              '    print(fnv1a64(repeat("x", 5000)))\n}\n'
+        f = os.path.join(tmp, "f.tnax")
+        open(f, "w", encoding="utf-8").write(src)
+        want = "".join(py(c.encode()) + "\n" for c in casos).encode()
+        for extra in ([], ["--sanitize"]):
+            r = run(["run", f, *extra], timeout=300)
+            check(f"v11/fnv1a64/python{''.join(extra)}", r.returncode == 0 and r.stdout == want, r.stdout[:200] + r.stderr[-200:])
+        g = os.path.join(tmp, "g.tnax")
+        open(g, "w").write("fn main() {\n    print(fnv1a64(1))\n}\n")
+        r = run(["check", g, "--json"])
+        check("v11/fnv1a64/tipo", json.loads(r.stdout or b"{}").get("code") == "K042", r.stdout[:200])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -8641,6 +8708,7 @@ SUITE = [
     ("v11_drain_deadline", v11_drain_deadline),
     ("v11_selfupdate_rollback", v11_selfupdate_rollback),
     ("v11_doctor_en", v11_doctor_en),
+    ("v11_fnv1a64", v11_fnv1a64),
 ]
 
 

@@ -1013,6 +1013,8 @@
   "{0} no es una ruta absoluta: {1}": "{0} is not an absolute path: {1}",
   "{0} es un enlace simbólico a {1}: no se instala ahí": "{0} is a symbolic link to {1}: nothing is installed there",
   "no se pudo guardar la suma de la versión: {0}": "could not save the version's checksum: {0}",
-  "tenaxo: la versión anterior {0} no coincide con la que se instaló (sha256); vuelve a instalarla con self-update --version {1}": "tenaxo: the previous version {0} does not match the one that was installed (sha256); install it again with self-update --version {1}"
+  "tenaxo: la versión anterior {0} no coincide con la que se instaló (sha256); vuelve a instalarla con self-update --version {1}": "tenaxo: the previous version {0} does not match the one that was installed (sha256); install it again with self-update --version {1}",
+  "TENAXO_CC={0} no es válido: usa gcc o clang (un nombre, no una ruta)": "TENAXO_CC={0} is not valid: use gcc or clang (a name, not a path)",
+  "fnv1a64(texto: Text), no fnv1a64({0})": "fnv1a64(text: Text), not fnv1a64({0})"
  }
 }

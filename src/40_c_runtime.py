@@ -1666,6 +1666,16 @@ static M_Text_E k_from_code(int64_t cp) {
            b[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); b[3] = (unsigned char)(0x80 | (cp & 0x3F)); n = 4; }
     return (M_Text_E){ .has = true, .v = k_copy(b, n) };
 }
+/* v0.11: fnv1a64(t) -> Text: la suma FNV-1a de 64 bits de los bytes de t, en 16 cifras hexadecimales en minúsculas
+   (offset 0xcbf29ce484222325, primo 0x100000001b3; aritmética sin signo módulo 2^64). Pura y total. */
+static ktext k_fnv1a64(ktext t) {
+    uint64_t h = UINT64_C(0xcbf29ce484222325);
+    for (int64_t i = 0; i < t.n; i++) { h ^= (uint64_t)(unsigned char)t.p[k_sz(i)]; h *= UINT64_C(0x100000001b3); }
+    static const char hx[] = "0123456789abcdef";
+    unsigned char b[16];
+    for (int i = 15; i >= 0; i--) { b[i] = (unsigned char)hx[h & 15]; h >>= 4; }
+    return k_copy(b, 16);
+}
 """
 
 # (v0.5) par_map: reparto de una lista entre hilos (solo en programas que lo usan; con --wasm, en un solo hilo). Cada hilo

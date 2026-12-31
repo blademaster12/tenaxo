@@ -299,11 +299,12 @@ def su_read_sum(d):
     try:
         fd = os.open(os.path.join(d, SU_SUM_FILE), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            txt = os.read(fd, 128).decode("ascii", "replace").strip()
+            txt = os.read(fd, 4096).decode("ascii", "replace").strip().lower()   # (árbitro v11-C2 r4 m1) mayúsculas/espacios valen
         finally:
             os.close(fd)
     except OSError:
         return None
+    txt = txt.split()[0] if txt.split() else ""          # también el formato de sha256sum: «<hex>  tenaxo.py»
     return txt if re.fullmatch(r"[0-9a-f]{64}", txt) else None
 
 

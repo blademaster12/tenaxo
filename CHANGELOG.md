@@ -14,7 +14,7 @@ New: tools (ideas taken from OpenClaw)
 - `llms.txt` and a documentation map (`docs/MAP.md`), generated and checked in CI.
 - `deprecated("use new(); removed in 0.13")` as the first statement of a function: every call warns (`W001`, with file:line:col), the program and its C stay the same; `--deny-warnings` turns warnings into exit 1 (for CI).
 Changed
-- `std/kv`: files carry an integrity seal (FNV-1a 64); a changed or truncated file is an `Err` instead of loading silently. Old files still load. Saving and loading are slower (the sum is computed in Tenaxo).
+- `std/kv`: files carry an integrity seal (FNV-1a 64); a changed or truncated file is an `Err` instead of loading silently. Old files still load. New built-in `fnv1a64(text)` (FNV-1a 64 in hex) computes the seal in C, so saving and loading are as fast as before.
 - `serve`/`serve_state`: SIGINT/SIGTERM now drain for up to 5 s from the signal (half-sent responses finish, no new connections); a second signal exits at once. A handler already running is not interrupted: the server exits when it returns.
 
 ## 0.10.0 — 2026-12-30

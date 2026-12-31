@@ -210,9 +210,28 @@ def limpiar_enfasis(texto):
     return re.sub(r"\*\*([^*]+)\*\*", r"\1", texto).strip()
 
 
+MARCA_RESUMEN = "<!-- llms-summary -->"
+
+
+def resumen_readme(readme):
+    """(árbitro v11-C1 r2 R2-5 / r3 R3-2) El resumen de llms.txt es el párrafo que sigue a la marca `<!-- llms-summary -->`
+    del README: elegido a propósito, no adivinado. Sin la marca (o sin párrafo detrás) es un error: --check falla en la CI."""
+    if MARCA_RESUMEN not in readme:
+        raise SystemExit(f"docs_map: README.md necesita la marca {MARCA_RESUMEN} justo antes de la frase de resumen")
+    resto = readme.split(MARCA_RESUMEN, 1)[1].lstrip("\n")
+    parrafo = []
+    for linea in resto.splitlines():
+        if not linea.strip():
+            break
+        parrafo.append(linea.strip())
+    if not parrafo:
+        raise SystemExit(f"docs_map: no hay ningún párrafo detrás de {MARCA_RESUMEN} en README.md")
+    return " ".join(parrafo)
+
+
 def generar_llms():
     readme = leer("README.md")
-    resumen = limpiar_enfasis(primer_parrafo(readme))
+    resumen = limpiar_enfasis(resumen_readme(readme))
     lineas = ["# " + PROJECT, ""]
     if resumen:
         lineas.append("> " + resumen)

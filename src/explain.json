@@ -8,6 +8,7 @@
    "title": "The file or a module is not UTF-8, or is too large"
   },
   "es": {
+   "bad": "// K000: este archivo tiene que estar guardado en latin-1 (no en UTF-8) o pesar más de 4 MB;\n// tenaxo lo rechaza antes de compilar. Aquí se muestra en UTF-8 para poder copiarlo.\nfn main() {\n    print(2)\n}\n",
    "fix": "Guarda el archivo con codificación UTF-8 (sin BOM y sin bytes de otro juego de caracteres). Si es demasiado grande, divídelo en módulos más pequeños.",
    "meaning": "Tenaxo lee los archivos fuente como texto UTF-8 y con un tamaño máximo. Si el archivo no está en UTF-8 válido, o pesa más del límite, se rechaza antes de compilarlo. El mensaje dice si el problema está en el archivo principal o en un módulo importado.",
    "title": "El archivo o un módulo no es UTF-8 o es enorme"
@@ -383,6 +384,7 @@
    "title": "Program too complex for the compiler limits"
   },
   "es": {
+   "bad": "fn main() {\n    let x = 1\n    print((((((((((x))))))))))\n}\n// (con un programa de tipos enormes y repetidos,\n// tenaxo check puede agotar su límite de CPU: K025)\n",
    "fix": "Divide el programa en funciones más pequeñas y evita tipos que se dupliquen (listas de listas muy anidadas, genéricos que crecen). Prueba también a formatear con `tenaxo fmt`.",
    "meaning": "El compilador (o el formateador) trabaja con límites de CPU y de memoria. Un programa con tipos o expresiones que se expanden enormemente puede agotarlos; no es un fallo del código sino del tamaño de lo que pide compilar.",
    "title": "Programa demasiado complejo para los límites del compilador"
@@ -428,6 +430,7 @@
    "title": "Import cycle between modules"
   },
   "es": {
+   "bad": "import \"modulo_a.tnax\"\n\nfn main() {\n    print(1)\n}\n// modulo_a.tnax importa este archivo (o modulo_b, que\n// a su vez importa modulo_a): la importación circular es K028\n",
    "fix": "Mueve lo que comparten a un tercer módulo que ambos importen, y quita la importación que cierra el ciclo.",
    "meaning": "El módulo A importa a B y B importa a A (o un archivo se importa a sí mismo). Tenaxo no admite importaciones en círculo porque no sabría en qué orden compilarlos.",
    "title": "Ciclo de importaciones entre módulos"
@@ -443,6 +446,7 @@
    "title": "Too many modules or import chain too long"
   },
   "es": {
+   "bad": "import \"m01.tnax\"\n\nfn main() {\n    print(1)\n}\n// m01 importa m02, m02 importa m03 ... hasta m33:\n// 34 módulos en cadena y sale K029\n",
    "fix": "Une módulos pequeños o reduce la cadena: si un módulo solo importa al siguiente, combínalos. Si el programa total es enorme, divídelo en varios proyectos.",
    "meaning": "El programa admite 64 módulos como máximo, una cadena de importaciones de 32 niveles como máximo y 3.000.000 de bytes entre todos los módulos. Si se pasa de cualquiera de esos límites, sale este error.",
    "title": "Demasiados módulos o cadena de imports demasiado larga"
@@ -548,6 +552,7 @@
    "title": "Struct too large"
   },
   "es": {
+   "bad": "struct S0 { x: Int }\nstruct S1 { a: S0, b: S0 }\nstruct S2 { a: S1, b: S1 }\nstruct S3 { a: S2, b: S2 }\nstruct S4 { a: S3, b: S3 }\nstruct S5 { a: S4, b: S4 }\nstruct S6 { a: S5, b: S5 }\nstruct S7 { a: S6, b: S6 }\nfn main() {\n    print(1)\n}\n// cada struct duplica el anterior: con más niveles salta K036\n",
    "fix": "Guarda el campo grande en un List[...] o en un puntero (Maybe[T]) en vez de por valor, o reduce los niveles de anidamiento.",
    "meaning": "Un struct guarda sus campos por valor, así que un campo que contiene a otro que lo contiene a él (o una cadena que duplica el tamaño en cada nivel) crece hasta pasar de 1 MiB por valor.",
    "title": "Struct demasiado grande"
@@ -1223,7 +1228,9 @@
    "title": "`use io` in an imported module"
   },
   "es": {
+   "bad": "// m.tnax contiene:  use io  y  pub fn t(ctx: Ctx) -> Int { return 1 }\n// importarlo da K085: solo el archivo principal puede declarar `use io`\nimport \"m.tnax\" as m\n\nfn main() {\n    print(1)\n}\n",
    "fix": "Quita `use io` del módulo y mueve la E/S al archivo principal, que pasa los datos que el módulo necesite.",
+   "good": "// m.tnax sin `use io`: pub fn t(ctx: Ctx) -> Int { return 1 }\n// (el archivo principal declara `use io` y le pasa su Ctx al módulo)\nfn main() {\n    print(1)\n}\n",
    "meaning": "Solo el archivo principal puede declarar `use io`; si un módulo importado lo declara, el compilador se queja de él (y tampoco puede usar las funciones de `io`).",
    "title": "`use io` en un módulo importado"
   },
@@ -1268,6 +1275,7 @@
    "title": "main return code out of range"
   },
   "es": {
+   "bad": "fn main() -> Int {\n    return 200\n}\n// al ejecutar: K088: main devolvió 200: el código de salida debe estar entre 0 y 63\n",
    "fix": "Devuelve de main un valor entre 0 y 63 (por ejemplo 0 si todo fue bien).",
    "meaning": "main devolvió un número que no está entre 0 y 63, y Tenaxo no lo puede usar como código de salida del proceso.",
    "title": "Código de salida de main fuera de rango"
@@ -1283,7 +1291,9 @@
    "title": "Capability denied at runtime"
   },
   "es": {
+   "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => {\n            match read_file(ctx, \"datos.txt\") {\n                Ok(u) => { }\n                Err(e) => {\n                    match write_line(ctx, e) {\n                        Ok(x) => { }\n                        Err(x) => { }\n                    }\n                }\n            }\n        }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// sin --allow read: Err \"K090: capacidad denegada: el programa no recibió --allow read\"\n",
    "fix": "Ejecuta el programa con la capacidad que necesite (--allow read:DIR, --allow write:DIR, --allow args, --allow clock...) o trata el Err sin salir con error.",
+   "good": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => {\n            match write_line(ctx, t) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// al ejecutar: programa --allow read:CARPETA\n",
    "meaning": "El programa intentó leer, escribir, escuchar en un puerto, usar la red o el reloj sin que se lo permitiera con --allow al ejecutarlo.",
    "title": "Capacidad denegada al ejecutar"
   },
@@ -1298,6 +1308,7 @@
    "title": "Path not allowed"
   },
   "es": {
+   "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"../x\") {\n        Ok(t) => { }\n        Err(e) => { }\n    }\n}\n// K091: ruta no permitida: contiene '..'\n",
    "fix": "Usa una ruta relativa al directorio permitido (--allow read:DIR / write:DIR), sin '..' ni '/' inicial.",
    "meaning": "La ruta que se pasa a read_file o write_file no se puede usar: es absoluta, contiene '..', está vacía o es demasiado larga.",
    "title": "Ruta no permitida"
@@ -1313,6 +1324,7 @@
    "title": "I/O failure on a file"
   },
   "es": {
+   "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"no_existe.txt\") {\n        Ok(t) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// al ejecutar con --allow read:CARPETA: Err \"K092: el archivo o una carpeta de la ruta no existe\"\n",
    "fix": "Comprueba que la ruta y el directorio permitido son correctos y trata el Err que devuelve la función de `io`.",
    "meaning": "La operación sobre el archivo falló: no existe, permiso denegado, es una carpeta, disco lleno, archivo de más de 64 MiB, etc.",
    "title": "Fallo de E/S al usar un archivo"
@@ -1328,6 +1340,7 @@
    "title": "Text that is not valid UTF-8"
   },
   "es": {
+   "bad": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"binario.dat\") {\n        Ok(t) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// si el archivo no es UTF-8: Err \"K093: el archivo no es UTF-8 válido\"\n",
    "fix": "Asegúrate de que el origen produce UTF-8 válido o usa una función de lectura que devuelva Err en vez de texto.",
    "meaning": "Un archivo, un argumento, una línea leída o una respuesta HTTP contiene bytes que no forman UTF-8 válido.",
    "title": "Texto que no es UTF-8 válido"
@@ -1343,6 +1356,7 @@
    "title": "Error reading the input"
   },
   "es": {
+   "bad": "use io\nfn main(ctx: Ctx) {\n    // con una línea de más de 16 MiB read_line da Err \"K094: ...\" y este programa lo ignora\n    match read_line(ctx) {\n        Ok(maybe) => { }\n        Err(e) => { }\n    }\n}\n",
    "fix": "Comprueba la entrada y limita el tamaño de las líneas; con `use io`, trata el Err que devuelve read_line.",
    "meaning": "Al leer de la entrada estándar ocurrió un error, o llegó una línea de más de 16 MiB que se descartó.",
    "title": "Error al leer la entrada"
@@ -1358,6 +1372,7 @@
    "title": "Could not write to the error output"
   },
   "es": {
+   "bad": "use io\nfn main(ctx: Ctx) {\n    match write_err(ctx, \"aviso\") {\n        Ok(x) => {\n            match write_err(ctx, \"otro\") {\n                Ok(y) => { }\n                Err(e) => {\n                    match write_line(ctx, e) {\n                        Ok(z) => { }\n                        Err(z) => { }\n                    }\n                }\n            }\n        }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(z) => { }\n                Err(z) => { }\n            }\n        }\n    }\n}\n// con stderr cerrado: Err \"K095: no se pudo escribir en la salida de errores\"\n",
    "fix": "Comprueba que la salida no esté cerrada ni redirigida a un destino que falle al escribir.",
    "meaning": "Al escribir en la salida de error (stderr) o en la salida estándar hubo un fallo: el descriptor está cerrado, roto o sin permiso.",
    "title": "No se pudo escribir en la salida de error"
@@ -1373,7 +1388,9 @@
    "title": "Port or system resource unavailable"
   },
   "es": {
+   "bad": "use io\nfn h(ctx: Ctx, req: HttpRequest) -> HttpResponse {\n    return HttpResponse { status: 200, content_type: \"text/plain\", headers: {}, body: \"hola\" }\n}\n\nfn main(ctx: Ctx) -> Int {\n    // ejecútalo dos veces a la vez con --allow serve:8080: el segundo recibe\n    // Err \"K096: ... el puerto ya está en uso\" y acaba con 1 sin decir por qué\n    match serve(ctx, 8080, h) {\n        Ok(n) => { return 0 }\n        Err(e) => { return 1 }\n    }\n}\n",
    "fix": "Elige otro puerto, comprueba los permisos y que el recurso del sistema esté disponible; trata el Err que devuelve la función.",
+   "good": "use io\nfn h(ctx: Ctx, req: HttpRequest) -> HttpResponse {\n    return HttpResponse { status: 200, content_type: \"text/plain\", headers: {}, body: \"hola\" }\n}\n\nfn main(ctx: Ctx) -> Int {\n    match serve(ctx, 8080, h) {\n        Ok(n) => { return 0 }\n        Err(e) => {\n            // di qué pasó (puerto en uso, sin socket...) y elige otro puerto\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n            return 1\n        }\n    }\n}\n",
    "meaning": "El sistema no pudo abrir el puerto TCP, el puerto ya está en uso, o falló el socket, el reloj o la fuente de números aleatorios.",
    "title": "Puerto o recurso del sistema no disponible"
   },
@@ -1388,6 +1405,7 @@
    "title": "HTTP request error"
   },
   "es": {
+   "bad": "use io\nfn main(ctx: Ctx) {\n    match http_get(ctx, \"ftp://ejemplo.com\") {\n        Ok(r) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// Err \"K097: solo se admiten URL http:// y https://\"\n",
    "fix": "Usa una URL http:// o https:// válida, revisa que libcurl esté instalado y trata el Err que devuelve la función.",
    "meaning": "http_get o http_post falló: la URL no es http:// o https://, libcurl no se pudo iniciar o la respuesta pasa de 16 MiB.",
    "title": "Error en una petición HTTP"
@@ -1433,6 +1451,7 @@
    "title": "Internal compiler error"
   },
   "es": {
+   "bad": "fn main() {\n    print(2)\n}\n// error interno: K900 (TypeError, línea ... de tenaxo.py); repórtalo, por favor\n",
    "fix": "Repórtalo con el mensaje y la línea que indica; mientras tanto, intenta simplificar el código que lo provoca.",
    "meaning": "Es un fallo interno de tenaxo.py, no de tu programa: el compilador encontró una excepción que no sabía tratar.",
    "title": "Error interno del compilador"
@@ -1448,6 +1467,7 @@
    "title": "Internal error compiling the generated C"
   },
   "es": {
+   "bad": "fn main() {\n    print(2)\n}\n// error interno: K901 al compilar el C generado; repórtalo, por favor\n",
    "fix": "Repórtalo con el mensaje; si puedes, guarda el programa que lo provoca para ayudar a reproducirlo.",
    "meaning": "El C que genera Tenaxo no fue válido para el compilador de C: es un fallo interno, no de tu programa.",
    "title": "Error interno al compilar el C generado"
@@ -1463,6 +1483,7 @@
    "title": "Program too large for gcc"
   },
   "es": {
+   "bad": "fn main() {\n    print(2)\n}\n// con un programa enorme: K902: programa demasiado grande para compilarlo dentro de los límites de gcc\n",
    "fix": "Divide el programa en funciones más pequeñas o en menos módulos generados.",
    "meaning": "El programa genera tanto C que gcc no lo puede compilar dentro de los límites (tamaño, tiempo de CPU o tiempo total).",
    "title": "Programa demasiado grande para gcc"
@@ -1478,6 +1499,7 @@
    "title": "gcc or temporary folder missing"
   },
   "es": {
+   "bad": "fn main() {\n    print(2)\n}\n// sin gcc instalado: K903: [Errno 2] No existe el archivo o el directorio: 'gcc'\n",
    "fix": "Instala gcc o clang, o indica otro compilador con --cc=NOMBRE, y comprueba que hay una carpeta temporal usable.",
    "meaning": "Al compilar no se encontró gcc (o clang) o no se pudo crear la carpeta temporal donde se guarda el C generado.",
    "title": "Falta gcc o la carpeta temporal"
@@ -1493,6 +1515,7 @@
    "title": "tenaxo fmt error"
   },
   "es": {
+   "bad": "fn main() {\n    print(2)\n}\n// tenaxo fmt: K910: el formateador no pudo garantizar que el programa no cambie ...; no se ha modificado nada\n",
    "fix": "Reporta el archivo como error de `tenaxo fmt`; si es por tamaño, divide el archivo en módulos más pequeños.",
    "meaning": "tenaxo fmt encontró un nodo o instrucción que no sabe formatear, o no pudo garantizar que el formato conserve el programa; no modificó nada.",
    "title": "Error de tenaxo fmt"
