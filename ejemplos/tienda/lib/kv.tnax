@@ -183,7 +183,7 @@ pure fn largo_utf8(b: Int) -> Int {
     return 1
 }
 
-// desescapa(s, linea, que): desescapa la clave (que = "clave") o el valor (que = "valor") de una
+// desescapa(s, linea, que): desescapa la clave (que = "la clave") o el valor (que = "el valor") de una
 // línea. `\\` es `\`, `\t` tab, `\n` salto de línea y `\r` CR; cualquier otro escape o una barra
 // final suelta es un error con el número de línea.
 pure fn desescapa(s: Text, linea: Int, que: Text) -> Trozo {
@@ -223,7 +223,7 @@ pure fn desescapa(s: Text, linea: Int, que: Text) -> Trozo {
                 }
                 return Trozo {
                     valor: "",
-                    error: falla("escape desconocido '\\\(s[i + 1..fin])' en la \(que)", linea),
+                    error: falla("escape desconocido '\\\(s[i + 1..fin])' en \(que)", linea),
                 }
             }
             i = i + 2
@@ -313,11 +313,11 @@ pub pure fn decode(t: Text) -> Result[Map[Text, Text]] {
                 // un solo tabulador: bien
             }
         }
-        let rk = desescapa(fila[0..tabpos], linea, "clave")
+        let rk = desescapa(fila[0..tabpos], linea, "la clave")
         if len(rk.error) > 0 {
             return Err(rk.error)
         }
-        let rv = desescapa(resto, linea, "valor")
+        let rv = desescapa(resto, linea, "el valor")
         if len(rv.error) > 0 {
             return Err(rv.error)
         }

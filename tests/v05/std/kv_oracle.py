@@ -138,7 +138,7 @@ def py_desescapa(s, linea, que):
             elif d == "r":
                 out.append("\r")
             else:
-                return None, "KV: escape desconocido '\\%s' en la %s (línea %d)" % (d, que, linea)
+                return None, "KV: escape desconocido '\\%s' en %s (línea %d)" % (d, que, linea)
             i += 2
         else:
             out.append(s[i])
@@ -177,10 +177,10 @@ def py_decode(t):
         resto = fila[tab + 1:]
         if "\t" in resto:
             return "ERR", "KV: la línea tiene más de un tabulador (línea %d)" % linea
-        k, err = py_desescapa(fila[:tab], linea, "clave")
+        k, err = py_desescapa(fila[:tab], linea, "la clave")
         if err:
             return "ERR", err
-        v, err = py_desescapa(resto, linea, "valor")
+        v, err = py_desescapa(resto, linea, "el valor")
         if err:
             return "ERR", err
         if k in m:
