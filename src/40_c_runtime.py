@@ -1174,8 +1174,9 @@ PRELUDE_SERVE = r"""
    pone Tenaxo no se pueden poner a mano): una respuesta no válida se sustituye por un 500. (v0.11) La primera señal
    (SIGINT/SIGTERM) cierra el socket de escucha y drena 5 s (K_SRV_DRAIN_MS): las respuestas a medio enviar terminan, una
    petición a medias puede acabarse y se responde con Connection: close, y las conexiones abiertas sin bytes se cierran ya.
-   El plazo cuenta desde la señal. El manejador es síncrono: uno en curso no se interrumpe (si tarda más que el plazo, se
-   sale en cuanto vuelve). Una segunda señal sale en cuanto vuelve el manejador en curso (o al instante si no hay ninguno).
+   El plazo cuenta desde la señal (no desde que vuelve un manejador que estaba en curso). El manejador es síncrono y no se
+   interrumpe: si hay uno en curso al vencer el plazo o al llegar la segunda señal, se sale en cuanto vuelve; si no hay
+   ninguno, la segunda señal sale al instante.
    Al terminar, serve devuelve Ok(peticiones atendidas). */
 #include <sys/socket.h>
 #include <fcntl.h>
@@ -1195,7 +1196,7 @@ typedef struct { int fd; int st; k_sb in; k_sb out; size_t off; int64_t dl; bool
 /* contador de señales: la primera empieza el drenaje, la segunda lo corta */
 static volatile sig_atomic_t k_srv_sigs = 0;
 static bool k_srv_head = false;
-static volatile int64_t k_srv_sig_ms = 0;     /* (árbitro v11-A M1) instante de la primera señal: el plazo cuenta desde ahí */
+static volatile int64_t k_srv_sig_ms = 0;     /* (árbitro v11-A M1) instante de la primera señal: el plazo cuenta desde ahí (un manejador en curso no se corta) */
 static void k_srv_sig(int s) {
     (void)s;
     if (k_srv_sigs == 0) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);    /* async-signal-safe (POSIX) */
