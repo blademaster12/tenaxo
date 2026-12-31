@@ -1174,7 +1174,9 @@ PRELUDE_SERVE = r"""
    pone Tenaxo no se pueden poner a mano): una respuesta no válida se sustituye por un 500. (v0.11) La primera señal
    (SIGINT/SIGTERM) cierra el socket de escucha y drena 5 s (K_SRV_DRAIN_MS): las respuestas a medio enviar terminan, una
    petición a medias puede acabarse y se responde con Connection: close, y las conexiones abiertas sin bytes se cierran ya.
-   Una segunda señal durante el drenaje sale al instante. Al terminar, serve devuelve Ok(peticiones atendidas). */
+   El plazo cuenta desde la señal. El manejador es síncrono: uno en curso no se interrumpe (si tarda más que el plazo, se
+   sale en cuanto vuelve). Una segunda señal sale en cuanto vuelve el manejador en curso (o al instante si no hay ninguno).
+   Al terminar, serve devuelve Ok(peticiones atendidas). */
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <strings.h>
@@ -1193,7 +1195,13 @@ typedef struct { int fd; int st; k_sb in; k_sb out; size_t off; int64_t dl; bool
 /* contador de señales: la primera empieza el drenaje, la segunda lo corta */
 static volatile sig_atomic_t k_srv_sigs = 0;
 static bool k_srv_head = false;
-static void k_srv_sig(int s) { (void)s; k_srv_sigs++; }
+static volatile int64_t k_srv_sig_ms = 0;     /* (árbitro v11-A M1) instante de la primera señal: el plazo cuenta desde ahí */
+static void k_srv_sig(int s) {
+    (void)s;
+    if (k_srv_sigs == 0) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);    /* async-signal-safe (POSIX) */
+        k_srv_sig_ms = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+    k_srv_sigs++;
+}
 static int64_t k_srv_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 static void k_sb_put(k_sb *b, const void *d, size_t n) {
     if (n == 0) return;
@@ -1378,7 +1386,7 @@ static @RI@ k_io_serve(int64_t caps, int64_t port, k_srv_cb cb, void *env) {
     struct sigaction sa_new, sa_int, sa_term;
     memset(&sa_new, 0, sizeof sa_new); sa_new.sa_handler = k_srv_sig; sigemptyset(&sa_new.sa_mask);
     sigaction(SIGINT, &sa_new, &sa_int); sigaction(SIGTERM, &sa_new, &sa_term);
-    k_srv_sigs = 0;
+    k_srv_sigs = 0; k_srv_sig_ms = 0;
     static k_sconn cs[K_SRV_MAXC];
     memset(cs, 0, sizeof cs);
     int64_t served = 0;
@@ -1392,7 +1400,7 @@ static @RI@ k_io_serve(int64_t caps, int64_t port, k_srv_cb cb, void *env) {
             if (drain || k_srv_sigs - seen > 1) break;
             drain = true;
             seen = k_srv_sigs;
-            drain_end = k_srv_now() + K_SRV_DRAIN_MS;
+            drain_end = (k_srv_sig_ms ? k_srv_sig_ms : k_srv_now()) + K_SRV_DRAIN_MS;   /* desde la señal, no desde aquí */
             close(lfd); lfd = -1;
         }
         if (drain) {

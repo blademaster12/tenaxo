@@ -8219,6 +8219,64 @@ def v11_docsmap_setext():
           == "Tenaxo is small.", dm.primer_parrafo("# T\n\nUsing an agent? Paste this:\n\nTenaxo is small.\n"))
 
 
+def v11_drain_deadline():
+    """(árbitro v11-A M1/M2) El plazo del drenaje cuenta desde la señal aunque haya un manejador en curso; una segunda señal
+    sale en cuanto vuelve el manejador. tests/v11/lento.tnax: /lento tarda 3 s."""
+    import socket
+    tmp = tempfile.mkdtemp(prefix="v11dd")
+    try:
+        exe = os.path.join(tmp, "lento")
+        r = run(["build", os.path.join(ROOT, "tests", "v11", "lento.tnax"), "-o", exe], timeout=300)
+        check("v11/drain-deadline/build", r.returncode == 0, r.stderr[-300:])
+        if r.returncode:
+            return
+
+        def start():
+            p = subprocess.Popen([exe, "--allow", "serve:18117", "--allow", "clock", "--allow", "write"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+            for _ in range(300):
+                try:
+                    socket.create_connection(("127.0.0.1", 18117), timeout=0.2).close()
+                    return p
+                except OSError:
+                    time.sleep(0.01)
+            p.kill()
+            return None
+        # 1. manejador de 3 s en curso + otra petición a medias que nunca acaba: sale ~5 s después de la señal (antes: ~8 s)
+        p = start()
+        b = socket.create_connection(("127.0.0.1", 18117), timeout=10)      # primero: el servidor ya la ha leído a medias
+        b.sendall(b"POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nab")
+        time.sleep(0.3)
+        a = socket.create_connection(("127.0.0.1", 18117), timeout=10)
+        a.sendall(b"GET /lento HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.3)
+        p.send_signal(signal.SIGTERM)
+        t1 = time.time()
+        rc = p.wait(timeout=30)
+        dt = time.time() - t1
+        resp = a.recv(4096)
+        check("v11/drain-deadline/plazo-desde-la-senal", rc == 0 and 4.3 <= dt <= 6.0 and resp.startswith(b"HTTP/1.1 200"),
+              f"rc={rc} {dt:.2f}s {resp[:40]!r}")
+        a.close(); b.close()
+        # 2. dos señales con el manejador en curso: sale en cuanto vuelve (≈2,7 s), no a los 5 s
+        p = start()
+        a = socket.create_connection(("127.0.0.1", 18117), timeout=10)
+        a.sendall(b"GET /lento HTTP/1.1\r\nHost: a\r\n\r\n")
+        b = socket.create_connection(("127.0.0.1", 18117), timeout=10)
+        b.sendall(b"POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nab")
+        time.sleep(0.3)
+        p.send_signal(signal.SIGTERM)
+        time.sleep(0.1)
+        p.send_signal(signal.SIGTERM)
+        t1 = time.time()
+        rc = p.wait(timeout=30)
+        dt = time.time() - t1
+        check("v11/drain-deadline/segunda-senal", rc == 0 and dt < 3.6, f"rc={rc} {dt:.2f}s")
+        a.close(); b.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -8336,6 +8394,7 @@ SUITE = [
     ("v11_deprecated", v11_deprecated),
     ("v11_deprec_text", v11_deprec_text),
     ("v11_docsmap_setext", v11_docsmap_setext),
+    ("v11_drain_deadline", v11_drain_deadline),
 ]
 
 
