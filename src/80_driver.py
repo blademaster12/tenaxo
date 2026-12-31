@@ -1606,11 +1606,10 @@ def main(argv):
     args = [a for a in rest if not a.startswith("--")]
     flag_list = [a for a in rest if a.startswith("--")]
     flags = set(flag_list)
-    if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc", "explain"):
-    if len(args) < 1 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc", "doctor"):
+    if len(args) < 1 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc", "explain", "doctor"):
         print(__doc__ if lang() == "es" else HELP_EN)
         return 2
-    if len(args) < 2 and args[0] != "doctor":     # (v0.11) `doctor` es el único subcomando sin archivo
+    if len(args) < 2 and args[0] not in ("doctor", "explain"):     # (v0.11) doctor no lleva archivo; explain sin código explica su uso
         print(__doc__ if lang() == "es" else HELP_EN)
         return 2
     if any("\0" in a for a in argv):        # (imposible desde un shell; sí desde quien llame a main() como biblioteca)
@@ -1633,8 +1632,9 @@ def main(argv):
         if len(args) != 1:
             print("tenaxo: `doctor` no admite argumentos", file=sys.stderr)
             return 2
-        if roots:
-            print("tenaxo: la opción '--root' no tiene efecto con `doctor`", file=sys.stderr)
+        if roots or allows or prog_args is not None:
+            print("tenaxo: la opción '--root' no tiene efecto con `doctor`" if roots else tr("tenaxo: `doctor` no admite --allow ni `--`"),
+                  file=sys.stderr)
             return 2
         for f in flag_list:      # (m5) ni una errata se ignora: solo --json vale aquí
             if f != "--json":
