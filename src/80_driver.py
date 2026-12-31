@@ -1595,8 +1595,9 @@ def main(argv):
             sys.stdout.flush()
         except StdoutError:
             pass
-        with _Hold():       # una señal no corta la línea de tiempos a medias
-            print(timings_line(), file=sys.stderr)
+        if TIMINGS:         # sin ninguna fase medida (error de uso, opción no válida) no hay línea de tiempos
+            with _Hold():       # una señal no corta la línea de tiempos a medias
+                print(timings_line(), file=sys.stderr)
 
 
 def _main(argv):
