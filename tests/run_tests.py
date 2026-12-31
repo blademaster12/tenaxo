@@ -7496,6 +7496,17 @@ def v11_explain():
                     j = {}
                 if j.get("ok") is not True:
                     wrong.append(f"{c}/good(check:false)->{j.get('code')}")
+                # (árbitro v11-C1 r2 R2-1) los de ejecución: el «mal» también compila (el error sale al ejecutar)
+                if c != "K085":
+                    f = os.path.join(tmp, f"{c}_bad.tnax")
+                    open(f, "w", encoding="utf-8").write(e["bad"])
+                    r = run(["check", f, "--json"])
+                    try:
+                        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+                    except Exception:
+                        j = {}
+                    if j.get("ok") is not True:
+                        wrong.append(f"{c}/bad(check:false)->{j.get('code')}")
             continue
         for kind, want in (("bad", c), ("good", None)):
             f = os.path.join(tmp, f"{c}_{kind}.tnax")
@@ -8366,6 +8377,8 @@ def v11_docsmap_setext():
     spec.loader.exec_module(dm)
     got = dm.titulos("Hola\n====\n\nTexto.\n\nSub\n---\n\n- a\n---\n# Uno #\n```\nNo\n===\n```\n")
     check("v11/docsmap/setext", got == [(1, "Hola"), (2, "Sub"), (1, "Uno")], repr(got))
+    got = dm.titulos("---\nname: x\n---\n# Skill\n\nuna\ndos\n---\n")
+    check("v11/docsmap/frontmatter-y-parrafo", got == [(1, "Skill")], repr(got))
     check("v11/docsmap/resumen-sin-dos-puntos", dm.primer_parrafo("# T\n\nUsing an agent? Paste this:\n\nTenaxo is small.\n")
           == "Tenaxo is small.", dm.primer_parrafo("# T\n\nUsing an agent? Paste this:\n\nTenaxo is small.\n"))
 

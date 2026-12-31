@@ -58,7 +58,13 @@ def titulos(texto):
     out = []
     dentro = False
     previa = ""             # (árbitro v11-C1 7) la línea anterior: con `===`/`---` debajo es un título setext (H1/H2)
-    for linea in texto.splitlines():
+    antes_vacia = True      # (árbitro v11-C1 r2 R2-3) ¿la línea de antes de `previa` estaba vacía? (párrafo de una línea)
+    lineas = texto.splitlines()
+    if lineas and lineas[0].strip() == "---":        # (árbitro v11-C1 r2 R2-4) frontmatter YAML: no es Markdown
+        fin = next((i for i in range(1, len(lineas)) if lineas[i].strip() in ("---", "...")), None)
+        if fin is not None:
+            lineas = lineas[fin + 1:]
+    for linea in lineas:
         s = linea.strip()
         if s.startswith("```") or s.startswith("~~~"):
             dentro = not dentro
@@ -71,10 +77,11 @@ def titulos(texto):
             out.append((len(m.group(1)), m.group(2).strip()))
             previa = ""
             continue
-        if previa and re.match(r"^(=+|-+)\s*$", linea) and not re.match(r"^\s{4,}|^\s*[-*+>|]\s", previa):
+        if previa and antes_vacia and re.match(r"^(=+|-+)\s*$", linea) and not re.match(r"^\s{4,}|^\s*[-*+>|]\s", previa):
             out.append((1 if linea.lstrip()[0] == "=" else 2, previa.strip()))
             previa = ""
             continue
+        antes_vacia = not previa
         previa = linea if s else ""
     return out
 

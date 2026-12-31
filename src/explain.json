@@ -1215,7 +1215,7 @@
   "good": "fn main() { }\n"
  },
  "K085": {
-  "bad": "use io\nfn main(ctx: Ctx) {\n    print(1)\n}\n// the same file imported from another one with `import \"m.tnax\" as m`:\n// a module cannot declare `use io`, importing it gives K085\n",
+  "bad": "// m.tnax contains:  use io  and  pub fn t(ctx: Ctx) -> Int { return 1 }\n// importing it gives K085: only the main file can declare `use io`\nimport \"m.tnax\" as m\n\nfn main() {\n    print(1)\n}\n",
   "check": false,
   "en": {
    "fix": "Remove `use io` from the module and move the I/O to the main file, which passes the data the module needs.",
@@ -1227,7 +1227,7 @@
    "meaning": "Solo el archivo principal puede declarar `use io`; si un módulo importado lo declara, el compilador se queja de él (y tampoco puede usar las funciones de `io`).",
    "title": "`use io` en un módulo importado"
   },
-  "good": "fn main() {\n    print(1)\n}\n// a module declares its functions with `pub fn` and receives Ctx as a parameter:\n// pub fn t(ctx: Ctx) -> Int { return 1 }\n"
+  "good": "// m.tnax without `use io`: pub fn t(ctx: Ctx) -> Int { return 1 }\n// (the main file declares `use io` and passes its Ctx to the module)\nfn main() {\n    print(1)\n}\n"
  },
  "K086": {
   "bad": "use io\nfn main(ctx: Ctx) { let s = text(ctx) }\n",
@@ -1335,7 +1335,7 @@
   "good": "use io\nfn main(ctx: Ctx) {\n    match read_file(ctx, \"datos.txt\") {\n        Ok(t) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n"
  },
  "K094": {
-  "bad": "use io\nfn main(ctx: Ctx) {\n    match read_line(ctx) {\n        Some(t) => { }\n        None => { }\n    }\n}\n// if a line is over 16 MiB: Err \"K094: línea de entrada demasiado larga (máx. 16 MiB); se descartó\"\n",
+  "bad": "use io\nfn main(ctx: Ctx) {\n    // with a line over 16 MiB read_line gives Err \"K094: ...\" and this program ignores it\n    match read_line(ctx) {\n        Ok(maybe) => { }\n        Err(e) => { }\n    }\n}\n",
   "check": false,
   "en": {
    "fix": "Check the input and keep lines short; with `use io`, handle the Err returned by read_line.",
@@ -1365,7 +1365,7 @@
   "good": "use io\nfn main(ctx: Ctx) {\n    let r = write_err(ctx, \"aviso\")\n    match r {\n        Ok(x) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n"
  },
  "K096": {
-  "bad": "use io\nfn main(ctx: Ctx) {\n    match listen(ctx, 8080) {\n        Ok(s) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// with the port already in use: Err \"K096: the port is already in use\"\n",
+  "bad": "use io\nfn h(ctx: Ctx, req: HttpRequest) -> HttpResponse {\n    return HttpResponse { status: 200, content_type: \"text/plain\", headers: {}, body: \"hola\" }\n}\n\nfn main(ctx: Ctx) -> Int {\n    // run it twice at the same time with --allow serve:8080: the second one gets\n    // Err \"K096: ... port already in use\" and ends with 1 without saying why\n    match serve(ctx, 8080, h) {\n        Ok(n) => { return 0 }\n        Err(e) => { return 1 }\n    }\n}\n",
   "check": false,
   "en": {
    "fix": "Pick another port, check permissions and make sure the system resource is available; handle the Err the function returns.",
@@ -1377,7 +1377,7 @@
    "meaning": "El sistema no pudo abrir el puerto TCP, el puerto ya está en uso, o falló el socket, el reloj o la fuente de números aleatorios.",
    "title": "Puerto o recurso del sistema no disponible"
   },
-  "good": "use io\nfn main(ctx: Ctx) {\n    match now_ms(ctx) {\n        Ok(ms) => {\n            match write_line(ctx, \"\\(ms)\") {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// running: program --allow clock\n"
+  "good": "use io\nfn h(ctx: Ctx, req: HttpRequest) -> HttpResponse {\n    return HttpResponse { status: 200, content_type: \"text/plain\", headers: {}, body: \"hola\" }\n}\n\nfn main(ctx: Ctx) -> Int {\n    match serve(ctx, 8080, h) {\n        Ok(n) => { return 0 }\n        Err(e) => {\n            // say what happened (port in use, no socket...) and pick another port\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n            return 1\n        }\n    }\n}\n"
  },
  "K097": {
   "bad": "use io\nfn main(ctx: Ctx) {\n    match http_get(ctx, \"ftp://ejemplo.com\") {\n        Ok(r) => { }\n        Err(e) => {\n            match write_line(ctx, e) {\n                Ok(x) => { }\n                Err(x) => { }\n            }\n        }\n    }\n}\n// Err \"K097: only http:// and https:// URLs are allowed\"\n",
