@@ -18,7 +18,11 @@
 //       var inicial: Map[Text, Text] = {}
 //       match kv.load(ctx, "estado.kv") {
 //           Ok(m) => { inicial = m }
-//           Err(e) => { }        // archivo corrupto: se empieza vacío
+//           Err(e) => {
+//               // archivo dañado o de formato desconocido: NO se sobrescribe, se avisa y se sale
+//               print("kv: no se pudo leer el estado: \(e)")
+//               return 1
+//           }
 //       }
 //       match serve_state(ctx, 8080, inicial, manejar) {
 //           Ok(n) => { return 0 }
@@ -30,10 +34,23 @@
 //   // cada vez que el Map cambia; kv.encode/kv.decode son puras y se pueden usar sin E/S.
 //
 // Decisiones:
-// - Formato (texto, UTF-8): la primera línea es la cabecera `#tenaxo-kv 1` y después va una entrada
-//   por línea, `clave<TAB>valor` terminada en `\n`. Las claves se escriben ordenadas con
+// - Formato (texto, UTF-8): la primera línea es la cabecera `tenaxo-kv 2 <suma>` y después va una
+//   entrada por línea, `clave<TAB>valor` terminada en `\n`. Las claves se escriben ordenadas con
 //   `sort(keys(m))` (orden por bytes / punto de código, el de los textos), así que `encode` es
 //   determinista: el mismo Map da siempre el mismo texto. Un Map vacío es solo la cabecera.
+// - La cabecera lleva un SELLO DE INTEGRIDAD: `<suma>` es el FNV-1a de 64 bits (16 cifras
+//   hexadecimales en minúsculas) de todo lo que va detrás de la cabecera, es decir, de todo lo que
+//   sigue a su salto de línea. `encode` lo calcula y lo escribe; `decode` lo recalcula y lo
+//   compara. Un byte cambiado dentro de un valor se detecta, aunque el archivo siga siendo un
+//   formato válido.
+// - Compatibilidad: `decode` acepta también el formato viejo (primera línea `#tenaxo-kv 1`, sin
+//   sello) y lo carga tal cual: los archivos ya guardados siguen cargando. Un archivo con cabecera
+//   `#tenaxo-kv 1` no lleva sello y no se puede comprobar, pero es el formato anterior.
+// - El FNV-1a de 64 bits se calcula con `Int` (64 bits con signo, que en Tenaxo da error de
+//   ejecución al desbordarse), así que no se puede multiplicar el hash entero directamente: el
+//   hash se lleva en dos mitades de 32 bits (`hi`, `lo`, sin signo) y la multiplicación por el
+//   primo 0x100000001b3 se hace por partes, de modo que ningún intermedio se sale del rango de
+//   `Int` (el mayor es 2967822401279, muy por debajo de 2^63−1).
 // - En clave y valor se escapan cuatro cosas: `\` → `\\`, tabulador → `\t`, salto de línea → `\n` y
 //   retorno de carro → `\r`. Todo lo demás (incluidos otros caracteres de control y cualquier
 //   Unicode) se escribe tal cual, en UTF-8. El tabulador que separa clave y valor es el único tab
@@ -43,12 +60,17 @@
 //   línea vacía en medio, o una entrada sin `\n` al final, no se aceptan: toda línea de entrada
 //   necesita su tabulador.
 // - Errores de `decode` (con el número de línea, contando desde 1):
-//     * falta la cabecera (texto vacío, o la primera línea no es exactamente `#tenaxo-kv 1`) → línea 1;
+//     * falta la cabecera (texto vacío, o la primera línea no es una cabecera conocida) → línea 1;
 //     * una línea sin exactamente un tabulador (ninguno, o dos o más) → esa línea;
 //     * un escape desconocido (`\x`, `\q`, …) o una barra invertida suelta al final de la clave o
 //       del valor → esa línea;
 //     * una clave repetida → la línea de la segunda aparición.
 //   El texto de error es `KV: <motivo> (línea N)`.
+// - Errores del SELLO y de la versión (sin número de línea):
+//     * la suma de la cabecera no coincide con la del contenido → `kv: archivo dañado (la suma no
+//       coincide)`;
+//     * la versión del formato no es la 1 (sin sello) ni la 2 (con sello) → `kv: versión de formato
+//       desconocida`.
 // - `load(ctx, ruta)`: `read_file` + `decode`. Si el archivo NO existe, devuelve `Ok({})` (no es un
 //   error: es un almacén todavía vacío). Se reconoce por el texto de `read_file`, que está traducido
 //   (`K092: the file or a folder in the path does not exist` en inglés, `K092: el archivo o una
@@ -123,15 +145,86 @@ pure fn from_cp(cp: Int) -> Text {
     }
 }
 
+// ---- sello de integridad (FNV-1a de 64 bits)
+
+// xor8(a, b): el XOR de dos bytes (a y b en 0..255), bit a bit.
+// Tenaxo no tiene operadores de bits: se hace con la aritmética (el bit está puesto si los dos
+// bits son distintos).
+pure fn xor8(a: Int, b: Int) -> Int {
+    var r = 0
+    var peso = 1
+    var i = 0
+    while i < 8 {
+        let ba = (a / peso) % 2
+        let bb = (b / peso) % 2
+        if ba != bb {
+            r = r + peso
+        }
+        peso = peso * 2
+        i = i + 1
+    }
+    return r
+}
+
+// hex_digito(v): el dígito hexadecimal en minúsculas del valor v (0..15).
+pure fn hex_digito(v: Int) -> Text {
+    let h = "0123456789abcdef"
+    return h[v..v + 1]
+}
+
+// hex8(v): los 8 dígitos hexadecimales (en minúsculas) del valor v (0..2^32−1), con ceros a la
+// izquierda. Se cuenta de la cifra menos a la más y se da la vuelta al final.
+pure fn hex8(v: Int) -> Text {
+    var partes: List[Text] = []
+    var i = 7
+    while i >= 0 {
+        var div = 1
+        var k = 0
+        while k < i {
+            div = div * 16
+            k = k + 1
+        }
+        partes = push(partes, hex_digito((v / div) % 16))
+        i = i - 1
+    }
+    return join(partes, "")
+}
+
+// fnv1a64(t): la suma FNV-1a de 64 bits del texto t, en 16 cifras hexadecimales en minúsculas.
+// - offset basis 0xcbf29ce484222325; primo 0x100000001b3 (= 2^40 + 0x1b3).
+// - El hash se lleva en dos mitades de 32 bits (`hi`, `lo`, sin signo): `Int` es de 64 bits con
+//   signo y en Tenaxo su desbordamiento es un error de ejecución, así que multiplicar el hash
+//   entero por el primo no vale. Con las mitades, la multiplicación se hace por partes:
+//     h·M mod 2^64 con M = 0x100·2^32 + 0x1b3
+//       lo' = (lo·0x1b3) mod 2^32
+//       hi' = (hi·0x1b3 + lo·0x100 + (lo·0x1b3 >> 32)) mod 2^32
+//   El mayor intermedio es 2967822401279 (muy por debajo de 2^63−1), así que no hayoverflow.
+pure fn fnv1a64(t: Text) -> Text {
+    var hi = 3421674724      // 0xcbf29ce4
+    var lo = 2216829733      // 0x84222325
+    let n = len(t)
+    for i in 0..n {
+        // h = h XOR byte: el byte solo toca los 8 bits bajos de `lo`
+        lo = lo - (lo % 256) + xor8(lo % 256, at(t, i))
+        // h = h * 0x100000001b3 (mod 2^64), por partes
+        let ll = lo * 435
+        let medio = hi * 435 + lo * 256 + (ll / 4294967296)
+        lo = ll - (ll / 4294967296) * 4294967296
+        hi = medio - (medio / 4294967296) * 4294967296
+    }
+    return hex8(hi) + hex8(lo)
+}
+
 // ---- encode
 
 // encode(m): el texto que representa el Map m en el formato de kv.
-// - Primera línea: `#tenaxo-kv 1\n`.
+// - Primera línea: `tenaxo-kv 2 <suma>\n`, donde `<suma>` es el FNV-1a de 64 bits (16 cifras
+//   hexadecimales en minúsculas) de todo lo que va detrás de la cabecera (el resto del texto).
 // - Una entrada por clave, ordenada con `sort(keys(m))`: `clave<TAB>valor\n`, con los escapes
 //   de clave y valor. Un Map vacío es solo la cabecera. Determinista.
 pub pure fn encode(m: Map[Text, Text]) -> Text {
     let ks = sort(keys(m))
-    var partes: List[Text] = ["#tenaxo-kv 1\n"]
+    var partes: List[Text] = []
     for i in 0..len(ks) {
         let k = ks[i]
         var v = ""
@@ -148,7 +241,9 @@ pub pure fn encode(m: Map[Text, Text]) -> Text {
         partes = push(partes, escapa(v))
         partes = push(partes, "\n")
     }
-    return join(partes, "")
+    // el sello va de lo que va detrás de la cabecera: se monta el cuerpo primero y se calcula
+    let cuerpo = join(partes, "")
+    return "tenaxo-kv 2 " + fnv1a64(cuerpo) + "\n" + cuerpo
 }
 
 // ---- decode
@@ -246,27 +341,160 @@ pure fn desescapa(s: Text, linea: Int, que: Text) -> Trozo {
     return Trozo { valor: join(partes, ""), error: "" }
 }
 
+// ---- cabecera
+
+// Cabeceras:
+// - la nueva (con sello): `tenaxo-kv 2 <suma>`, donde <suma> son 16 cifras hexadecimales en
+//   minúsculas; el sello es el FNV-1a de 64 bits de todo lo que va detrás de la cabecera.
+// - la vieja (sin sello): `#tenaxo-kv 1`; se sigue aceptando para que los archivos ya guardados
+//   carguen (no se puede comprobar su integridad: no lleva suma).
+pure fn cab_nueva() -> Text {
+    return "tenaxo-kv 2 "
+}
+
+pure fn prefijo_nuevo() -> Text {
+    return "tenaxo-kv "
+}
+
+pure fn prefijo_viejo() -> Text {
+    return "#tenaxo-kv "
+}
+
+// El error del sello: el archivo no cuadra con su cabecera.
+pure fn error_sello() -> Text {
+    return "kv: archivo dañado (la suma no coincide)"
+}
+
+// El error de versión: la cabecera no dice qué versión del formato es.
+pure fn error_version() -> Text {
+    return "kv: versión de formato desconocida"
+}
+
+// empieza_con(t, pre): true si t empieza por pre.
+pure fn empieza_con(t: Text, pre: Text) -> Bool {
+    if len(t) < len(pre) {
+        return false
+    }
+    for i in 0..len(pre) {
+        if at(t, i) != at(pre, i) {
+            return false
+        }
+    }
+    return true
+}
+
+// version_de(linea, pre): el número de versión de una cabecera `pre<version>...`, o -1 si lo que
+// va detrás de `pre` no es un número (o no hay nada).
+pure fn version_de(linea: Text, pre: Text) -> Int {
+    if not empieza_con(linea, pre) {
+        return -1
+    }
+    let n = len(linea)
+    var i = len(pre)
+    if i >= n {
+        return -1
+    }
+    var v = 0
+    var digitos = 0
+    while i < n {
+        let c = at(linea, i)
+        if c < 48 or c > 57 {
+            i = n
+        } else {
+            v = v * 10 + (c - 48)
+            digitos = digitos + 1
+            i = i + 1
+        }
+    }
+    if digitos == 0 {
+        return -1
+    }
+    return v
+}
+
+// hex_valor(c): el valor (0..15) de la cifra hexadecimal c, o -1 si c no es una cifra hexadecimal.
+pure fn hex_valor(c: Int) -> Int {
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+// es_suma(s): true si s son exactamente 16 cifras hexadecimales (en minúsculas o mayúsculas).
+pure fn es_suma(s: Text) -> Bool {
+    if len(s) != 16 {
+        return false
+    }
+    for i in 0..len(s) {
+        if hex_valor(at(s, i)) < 0 {
+            return false
+        }
+    }
+    return true
+}
+
 // decode(t): el Map que representa el texto t, o Err con el motivo y la línea.
-// - La primera línea debe ser exactamente `#tenaxo-kv 1`; si no, Err (línea 1).
+// - La primera línea es la cabecera. Se aceptan dos formatos:
+//     * `tenaxo-kv 2 <suma>`: se comprueba el sello (el FNV-1a de 64 bits de lo que va detrás de la
+//       cabecera). Si no cuadra, Err `kv: archivo dañado (la suma no coincide)`.
+//     * `#tenaxo-kv 1`: el formato viejo, sin sello: se carga tal cual (compatibilidad).
+//   Cualquier otra versión da Err `kv: versión de formato desconocida`; un texto que no empieza
+//   por una cabecera da el error de línea 1.
 // - Cada línea de entrada es `clave<TAB>valor`: exactamente un tabulador (ni ninguno ni dos).
 // - Cada clave/valor se desescapa (`\\`, `\t`, `\n`, `\r`); otro escape o una barra final es Err.
 // - Una clave repetida es Err (la línea de la segunda aparición).
 // - Líneas vacías al final: se aceptan. Una línea vacía en medio o una última entrada sin `\n`: no.
 pub pure fn decode(t: Text) -> Result[Map[Text, Text]] {
     let ns = len(t)
-    // la cabecera: `#tenaxo-kv 1` seguida de un salto de línea (se compara byte a byte:
-    // un recorte t[0..N] podría cortar un carácter UTF-8 por la mitad, K082)
-    let cab = "#tenaxo-kv 1\n"
-    if ns < len(cab) {
-        return Err(falla("falta la cabecera '#tenaxo-kv 1'", 1))
-    }
-    for i in 0..len(cab) {
-        if at(t, i) != at(cab, i) {
-            return Err(falla("falta la cabecera '#tenaxo-kv 1'", 1))
+    // la cabecera va hasta el primer salto de línea
+    var fin_cab = -1
+    var i = 0
+    while i < ns and fin_cab < 0 {
+        if at(t, i) == 10 {
+            fin_cab = i
+        } else {
+            i = i + 1
         }
     }
+    if fin_cab < 0 {
+        // no hay ninguna línea: falta la cabecera
+        return Err(falla("falta la cabecera '#tenaxo-kv 1'", 1))
+    }
+    let cabecera = t[0..fin_cab]
+    var pos = fin_cab + 1
+    if empieza_con(cabecera, prefijo_nuevo()) {
+        // formato con sello: `tenaxo-kv <versión> <suma>`
+        let v = version_de(cabecera, prefijo_nuevo())
+        if v != 2 {
+            return Err(error_version())
+        }
+        // la suma: lo que va detrás de `tenaxo-kv 2 `, hasta el final de la línea
+        var resto = ""
+        if len(cabecera) > len(cab_nueva()) {
+            resto = cabecera[len(cab_nueva())..len(cabecera)]
+        }
+        if not es_suma(resto) {
+            return Err(error_sello())
+        }
+        // el sello es el del contenido que va detrás de la cabecera
+        if fnv1a64(t[pos..ns]) != resto {
+            return Err(error_sello())
+        }
+    } else if empieza_con(cabecera, prefijo_viejo()) {
+        // formato viejo, sin sello: la versión tiene que ser la 1
+        if cabecera != prefijo_viejo() + "1" {
+            return Err(error_version())
+        }
+    } else {
+        return Err(falla("falta la cabecera '#tenaxo-kv 1'", 1))
+    }
     var m: Map[Text, Text] = {}
-    var pos = len(cab)
     var linea = 2
     while pos < ns {
         // fin de la línea actual (el primer \n desde pos)

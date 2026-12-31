@@ -7292,6 +7292,157 @@ def v10_random_token():
     check("v10/random_token/sin-use-io", r.returncode == 1 and b"K043" in r.stdout, repr(r.stdout[-200:]))
 
 
+def v11_kv():
+    """v0.11: std/kv.tnax con sello de integridad: la cabecera `tenaxo-kv 2 <suma>` lleva el FNV-1a de 64 bits
+    de lo que va detrás; un byte cambiado dentro de un valor se detecta, el formato viejo (sin sello) sigue
+    cargando y una versión desconocida da error. La suma se comprueba contra un oráculo en Python."""
+    M64 = (1 << 64) - 1
+
+    def fnv1a64(b):
+        """El FNV-1a de 64 bits de los bytes b (el mismo que calcula std/kv.tnax)."""
+        h = 0xcbf29ce484222325
+        for x in b:
+            h ^= x
+            h = (h * 0x100000001b3) & M64
+        return "%016x" % h
+
+    def cabecera(cuerpo):
+        """La cabecera con sello del cuerpo (que va detrás de la cabecera)."""
+        return "tenaxo-kv 2 " + fnv1a64(cuerpo.encode("utf-8")) + "\n"
+
+    def cabecera_lit(cuerpo):
+        """La cabecera con sello, con el salto de línea escrito como `\\n` (para un literal de Tenaxo)."""
+        return "tenaxo-kv 2 " + fnv1a64(cuerpo.encode("utf-8")) + "\\n"
+
+    def esc(t):
+        """El escape del formato de kv (el mismo que hace std/kv.tnax)."""
+        return t.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+
+    def una_linea(t):
+        """El texto en una línea: los saltos de línea se escriben como `\\n` (para comparar)."""
+        return t.replace("\r", "\\r").replace("\n", "\\n")
+
+    tmp = tempfile.mkdtemp(prefix="v11kv")
+    try:
+        os.makedirs(os.path.join(tmp, "lib"))
+        shutil.copyfile(os.path.join(ROOT, "std", "kv.tnax"), os.path.join(tmp, "lib", "kv.tnax"))
+        # los archivos de datos que prueba el programa
+        cuerpo_ok = "a\t1\nb\tdos\n"
+        archivos = {
+            "nuevo.kv": cabecera(cuerpo_ok) + cuerpo_ok,
+            "viejo.kv": "#tenaxo-kv 1\na\t1\nb\tdos\n",
+            "danado.kv": cabecera(cuerpo_ok) + "a\t1\nb\tdosX\n",   # un byte cambiado DENTRO de un valor
+            "truncado.kv": cabecera(cuerpo_ok) + "a\t1\n",           # archivo truncado
+            "v9.kv": "tenaxo-kv 9 " + fnv1a64(cuerpo_ok.encode("utf-8")) + "\n" + cuerpo_ok,
+        }
+        for nombre, contenido in archivos.items():
+            with open(os.path.join(tmp, nombre), "w", encoding="utf-8") as fh:
+                fh.write(contenido)
+        prog = "\n".join([
+            "use io",
+            'import "lib/kv.tnax" as kv',
+            "",
+            "// esc(t): el texto en una línea (los saltos de línea como \\n), para poder compararlo",
+            "fn esc(t: Text) -> Text {",
+            "    return replace(replace(t, \"\\r\", \"\\\\r\"), \"\\n\", \"\\\\n\")",
+            "}",
+            "",
+            "fn linea(ctx: Ctx, s: Text) {",
+            "    match write_line(ctx, s) { Ok(_) => { } Err(_) => { } }",
+            "}",
+            "",
+            "fn probar(ctx: Ctx, nombre: Text, t: Text) {",
+            "    match kv.decode(t) {",
+            "        Ok(m) => { linea(ctx, nombre + \"|OK|\" + esc(text(m))) }",
+            "        Err(e) => { linea(ctx, nombre + \"|ERR|\" + e) }",
+            "    }",
+            "}",
+            "",
+            "fn cargar(ctx: Ctx, nombre: Text, ruta: Text) {",
+            "    match kv.load(ctx, ruta) {",
+            "        Ok(m) => { linea(ctx, nombre + \"|OK|\" + esc(text(m))) }",
+            "        Err(e) => { linea(ctx, nombre + \"|ERR|\" + e) }",
+            "    }",
+            "}",
+            "",
+            "fn main(ctx: Ctx) {",
+            "    // (1) ida y vuelta: encode/decode",
+            "    let m = {\"a\": \"1\", \"b\\t\": \"x\\ny\", \"\": \"z\\\\w\", \"ñ\": \"€\"}",
+            "    linea(ctx, \"encode|OK|\" + esc(kv.encode(m)))",
+            "    match kv.decode(kv.encode(m)) {",
+            "        Ok(d) => { linea(ctx, \"vuelta|OK|\" + esc(text(sort(keys(d))))) }",
+            "        Err(e) => { linea(ctx, \"vuelta|ERR|\" + e) }",
+            "    }",
+            "    linea(ctx, \"vacio|OK|\" + esc(kv.encode({})))",
+            "    // (2) el formato viejo carga",
+            "    probar(ctx, \"viejo\", \"#tenaxo-kv 1\\na\\t1\\nb\\tdos\\n\")",
+            "    // (3) un byte cambiado dentro de un valor",
+            "    probar(ctx, \"danado\", \"" + cabecera_lit(cuerpo_ok) + "a\\t1\\nb\\tdosX\\n\")",
+            "    // (4) un archivo truncado",
+            "    probar(ctx, \"truncado\", \"" + cabecera_lit(cuerpo_ok) + "a\\t1\\n\")",
+            "    // (5) una versión desconocida",
+            "    probar(ctx, \"v9\", \"tenaxo-kv 9 " + fnv1a64(cuerpo_ok.encode("utf-8")) + "\\na\\t1\\nb\\tdos\\n\")",
+            "    // y los mismos casos desde el disco",
+            "    cargar(ctx, \"f-nuevo\", \"nuevo.kv\")",
+            "    cargar(ctx, \"f-viejo\", \"viejo.kv\")",
+            "    cargar(ctx, \"f-danado\", \"danado.kv\")",
+            "    cargar(ctx, \"f-truncado\", \"truncado.kv\")",
+            "    cargar(ctx, \"f-v9\", \"v9.kv\")",
+            "    cargar(ctx, \"f-no-existe\", \"no-existe.kv\")",
+            "}",
+            "",
+        ])
+        with open(os.path.join(tmp, "main.tnax"), "w", encoding="utf-8") as fh:
+            fh.write(prog)
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tenaxo.py"), "run", "main.tnax",
+                            "--allow", "read:" + tmp, "--allow", "write:" + tmp,
+                            "--allow", "write", "--allow", "stderr"],
+                           cwd=tmp, capture_output=True, text=True, timeout=600)
+        check("v11/kv/run", r.returncode == 0, repr((r.returncode, r.stderr[-400:])))
+        if r.returncode != 0:
+            return
+        got = {}
+        for l in [x for x in r.stdout.split("\n") if x != ""]:
+            partes = l.split("|", 2)
+            if len(partes) == 3:
+                got[partes[0]] = (partes[1], partes[2])
+
+        # (1) ida y vuelta: el encode lleva la cabecera con la suma, y decode(encode(m)) es m
+        mapa = {"a": "1", "b\t": "x\ny", "": "z\\w", "ñ": "€"}
+        cuerpo_m = "".join(esc(k) + "\t" + esc(mapa[k]) + "\n"
+                           for k in sorted(mapa, key=lambda x: x.encode("utf-8")))
+        esperado_encode = una_linea(cabecera(cuerpo_m) + cuerpo_m)
+        check("v11/kv/ida-y-vuelta/encode", got.get("encode") == ("OK", esperado_encode),
+              repr((got.get("encode"), esperado_encode)))
+        claves = sorted(mapa, key=lambda x: x.encode("utf-8"))
+        # text() imprime el texto entre comillas y escapa los saltos de línea y los tabuladores
+        esperado_claves = "'[" + ", ".join('"%s"' % k.replace("\t", "\\t") for k in claves) + "]'"
+        check("v11/kv/ida-y-vuelta/decode", got.get("vuelta", ("", "")) == ("OK", esperado_claves),
+              repr((got.get("vuelta"), esperado_claves)))
+        check("v11/kv/ida-y-vuelta/vacio", got.get("vacio") == ("OK", una_linea(cabecera(""))),
+              repr(got.get("vacio")))
+        # (2) el formato viejo (sin sello) carga igual
+        check("v11/kv/formato-viejo", got.get("viejo") == ("OK", "'{\"a\": \"1\", \"b\": \"dos\"}'"),
+              repr(got.get("viejo")))
+        # (3) un byte cambiado dentro de un valor
+        check("v11/kv/danado", got.get("danado", ("", "")) == ("ERR", "kv: archivo dañado (la suma no coincide)"), repr(got.get("danado")))
+        # (4) un archivo truncado
+        check("v11/kv/truncado", got.get("truncado", ("", ""))[0] == "ERR", repr(got.get("truncado")))
+        # (5) una versión desconocida
+        check("v11/kv/version-desconocida", got.get("v9", ("", "")) == ("ERR", "kv: versión de formato desconocida"), repr(got.get("v9")))
+        # los mismos casos leídos del disco
+        check("v11/kv/disco/nuevo", got.get("f-nuevo", ("", ""))[0] == "OK", repr(got.get("f-nuevo")))
+        check("v11/kv/disco/viejo", got.get("f-viejo", ("", ""))[0] == "OK", repr(got.get("f-viejo")))
+        check("v11/kv/disco/danado", got.get("f-danado", ("", "")) == ("ERR", "kv: archivo dañado (la suma no coincide)"), repr(got.get("f-danado")))
+        check("v11/kv/disco/truncado", got.get("f-truncado", ("", ""))[0] == "ERR", repr(got.get("f-truncado")))
+        check("v11/kv/disco/v9", got.get("f-v9", ("", "")) == ("ERR", "kv: versión de formato desconocida"), repr(got.get("f-v9")))
+        check("v11/kv/disco/no-existe", got.get("f-no-existe", ("", ""))[0] == "OK", repr(got.get("f-no-existe")))
+        # el sello que escribe Tenaxo es el que calcula Python: la cabecera del archivo nuevo es la del oráculo
+        check("v11/kv/sello-coincide", archivos["nuevo.kv"].startswith(cabecera(cuerpo_ok)), repr(archivos["nuevo.kv"]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 def v11_schema():
@@ -7476,6 +7627,7 @@ SUITE = [
     ("v10_random_token", v10_random_token),
     ("v11_schema", v11_schema),
     ("v11_explain", v11_explain),
+    ("v11_kv", v11_kv),
 ]
 
 
