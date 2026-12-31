@@ -69,7 +69,7 @@ if __name__ == "__main__":      # antes de la primera importación que no es int
 # ----8<---- (v0.5) tools/bundle.py: lo que sigue va dentro de _TENAXO_SRC (ver _boot) ----8<----
 import json, os, re, subprocess, tempfile
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 DEC_SCALE = 10 ** 12
 DEC_DIGITS = 12
 INT_MAX = 2 ** 63 - 1

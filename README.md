@@ -10,7 +10,7 @@
 **English** · [Español](README.es.md)
 
 > [!WARNING]
-> **Experimental (v0.10.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
+> **Experimental (v0.11.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
 
 ```tenaxo
 pure fn apr(rate8h: Dec) -> Dec {
@@ -122,6 +122,15 @@ python3 ejemplos/backtest/check.py               # funding-rate backtester, chec
 
 - `par_map` over lists of any type, with pure lambdas that capture texts, lists, maps and structs (atomic reference counts only in programs that use it; checked with ThreadSanitizer). Results of any type since 0.8.
 - `std/money` (exact rounding modes, money formatting and parsing, largest-remainder allocation) and `std/stats` (mean, median, variance, stddev, percentile; never aborts on overflow).
+
+New in 0.11:
+
+```sh
+./tenaxo.py explain K020                         # what an error code means, a wrong and a right example, and the fix
+./tenaxo.py doctor                               # is this machine ready? (gcc, clang, wasm, cache, temp folder, space)
+./tenaxo.py build prog.tnax --timings            # time of each phase: lex, parse, check+codegen, cc, ...
+./tenaxo.py self-update                          # install the latest release (sha256-checked); --rollback goes back
+```
 
 New in 0.8:
 
@@ -246,7 +255,6 @@ python3 tests/run_tests.py --shard 2/6    # one sixth of it (CI runs the six sha
 Ideas, not promises. Open an issue if you want to take one:
 
 - Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
-- Version ranges in `tnpkg`
 
 ## Contributing
 

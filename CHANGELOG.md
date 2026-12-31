@@ -2,6 +2,21 @@
 
 The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 
+## 0.11.0 — 2026-12-31
+
+New: tools (ideas taken from OpenClaw)
+- `tenaxo explain KNNN`: what every error code means, a wrong and a right example (checked by the tests) and how to fix it, in English and Spanish. Compile errors in `--json` point to it (`"explain"`).
+- `tenaxo doctor`: checks gcc, clang, WebAssembly, the binary cache, a temporary folder in RAM, free space, the locale and Python, and says how to fix each problem (`--json` too).
+- Known C compiler issues: gcc older than 11 gets a warning at build time (once per version); the mutual-tail-call limits of gcc < 16 show up in `tenaxo doctor`.
+- `--timings` for check, c, run, build and test: the time of each phase.
+- Every `--json` object has `"schemaVersion": 1`.
+- `tenaxo self-update`: versioned installs with a sha256 check, a smoke test, an atomic switch and `--rollback`. Releases now ship `tenaxo.py` and `SHA256SUMS`.
+- `llms.txt` and a documentation map (`docs/MAP.md`), generated and checked in CI.
+@@DEPREC_CH@@
+Changed
+- `std/kv`: files carry an integrity seal (FNV-1a 64); a changed or truncated file is an `Err` instead of loading silently. Old files still load.
+- `serve`/`serve_state`: SIGINT/SIGTERM now drain for up to 5 s (half-sent responses finish, no new connections); a second signal exits at once.
+
 ## 0.10.0 — 2026-12-30
 
 New: web programs

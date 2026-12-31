@@ -144,7 +144,7 @@ def _boot(g):
 _TENAXO_SRC = r'''
 import json, os, re, subprocess, tempfile
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 DEC_SCALE = 10 ** 12
 DEC_DIGITS = 12
 INT_MAX = 2 ** 63 - 1
