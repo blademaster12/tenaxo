@@ -6236,17 +6236,8 @@ def v04_cache():
     import shutil as _sh
     real = _sh.which("gcc")
     count = os.path.join(tmp, "count")
-    # (v0.11) solo cuentan las llamadas que COMPILAN: consultarle la versión al compilador (gcc -dumpfullversion) no es compilar
     with open(os.path.join(fake, "gcc"), "w") as fh:
-        fh.write("#!/bin/sh\n"
-                 "for a in \"$@\"; do\n"
-                 "  case \"$a\" in\n"
-                 "    -dumpfullversion|-dumpversion) echo 16.2.0; exit 0;;\n"
-                 "    -v|--version) echo 'gcc (GCC) 16.2.0'; exit 0;;\n"
-                 "  esac\n"
-                 "done\n"
-                 f"echo x >> {count}\n"
-                 f"exec {real} \"$@\"\n")
+        fh.write(f"#!/bin/sh\necho x >> {count}\nexec {real} \"$@\"\n")
     os.chmod(os.path.join(fake, "gcc"), 0o755)
     env = dict(os.environ, XDG_CACHE_HOME=cache, PATH=fake + os.pathsep + os.environ.get("PATH", ""))
     env.pop("TENAXO_NO_CACHE", None)
@@ -7811,123 +7802,50 @@ def v11_timings():
 
 
 def v11_ccissues():
-    """(v0.11) Avisos de versiones de compilador de C con problemas conocidos: una vez por versión, nunca cambian el código de
-    salida ni el C, y con una versión nueva no avisan."""
+    """(v0.11) Compiladores con problemas conocidos (src/79_ccissues.py): solo en `tenaxo doctor` (cc/known-issues). Al
+    compilar NO se lanza gcc una vez más (la batería g1/B2, g1/m4 y h7m exigen que cada gcc salga del camino de build_c)."""
     tmp = tempfile.mkdtemp(prefix="v11cc")
     try:
-        real = shutil.which("gcc")
-        if not real:
-            return
         bindir = os.path.join(tmp, "bin")
         os.makedirs(bindir)
+        log = os.path.join(tmp, "calls.log")
+        real = shutil.which("gcc") or "/usr/bin/gcc"
 
         def fake_gcc(ver):
-            """Un gcc falso: `-dumpfullversion` devuelve `ver`; para compilar, llama al gcc de verdad."""
-            p = os.path.join(bindir, "gcc")
-            with open(p, "w") as fh:
-                fh.write(f"""#!/bin/sh
-for a in "$@"; do
-  case "$a" in
-    -dumpfullversion|-dumpversion) echo "{ver}"; exit 0;;
-  esac
-done
-exec {real} "$@"
-""")
-            os.chmod(p, 0o755)
-            return p
+            f = os.path.join(bindir, "gcc")
+            open(f, "w").write("#!/bin/sh\n"
+                               f'echo "$*" >> "{log}"\n'
+                               f'if [ "$1" = "-dumpfullversion" ]; then echo {ver}; exit 0; fi\n'
+                               f'exec "{real}" "$@"\n')
+            os.chmod(f, 0o755)
 
+        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), TENAXO_NO_CACHE="1", TENAXO_CC="gcc")
         src = os.path.join(tmp, "p.tnax")
-        with open(src, "w") as fh:
-            fh.write('fn main() {\n    print("hola")\n}\n')
-        cache = os.path.join(tmp, "cache")
+        open(src, "w").write('fn main() {\n    print("hola")\n}\n')
 
-        def go(ver, no_cache=False, lang="es", extra=()):
-            """Compila y ejecuta con un gcc que dice ser `ver`; devuelve (r, avisos)."""
+        def doctor(ver, lang="es"):
             fake_gcc(ver)
-            env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), XDG_CACHE_HOME=cache,
-                       TENAXO_LANG=lang)
-            if no_cache:
-                env["TENAXO_NO_CACHE"] = "1"
-            else:
-                env.pop("TENAXO_NO_CACHE", None)
-            r = subprocess.run([*TENAXO, "run", src, *extra], capture_output=True, env=env, timeout=300)
-            warns = [ln for ln in r.stderr.decode("utf-8", "replace").splitlines()
-                     if ln.startswith("aviso: gcc ") or ln.startswith("warning: gcc ")]
-            return r, warns
-
-        # 1. con una versión con problema conocido: avisa una vez, el programa corre igual y el código no cambia
-        r1, w1 = go("10.2.0")
-        check("v11/ccissues/avisa-primera-vez",
-              len(w1) == 1 and "gcc 10.2.0" in w1[0] and "(arreglado en gcc 11)" in w1[0],
-              f"{r1.returncode} {w1!r} {r1.stderr[:200]!r}")
-        check("v11/ccissues/programa-igual", r1.returncode == 0 and r1.stdout == b"hola\n", f"{r1.returncode} {r1.stdout!r}")
-        # 1b. (v0.11) un problema que solo importa en casos concretos (gcc 13: recursión mutua con structs) no avisa al
-        # compilar: sale en `tenaxo doctor`
-        _, w1b = go("13.2.0", no_cache=True)
-        check("v11/ccissues/gcc13-no-avisa-al-compilar", not w1b, f"{w1b!r}")
-        # 2. la segunda vez, con la misma caché, ya no avisa (marcador ccwarn-gcc-10.2.0)
-        r2, w2 = go("10.2.0")
-        check("v11/ccissues/no-avisa-segunda-vez", not w2 and r2.returncode == 0 and r2.stdout == b"hola\n",
-              f"{r2.returncode} {w2!r} {r2.stderr[:200]!r}")
-        mark = os.path.join(cache, "tenaxo", "ccwarn-gcc-10.2.0")
-        check("v11/ccissues/marcador-en-la-cache", os.path.exists(mark), mark)
-        # 3. con TENAXO_NO_CACHE=1 avisa siempre (no hay dónde marcar)
-        _, w3 = go("10.2.0", no_cache=True)
-        _, w4 = go("10.2.0", no_cache=True)
-        check("v11/ccissues/no-cache-avisa-siempre", len(w3) == 1 and len(w4) == 1, f"{w3!r} {w4!r}")
-        # 4. con una versión sin problema conocido no avisa (gcc 16 ya lo arregla)
-        _, w5 = go("16.2.0")
-        check("v11/ccissues/version-nueva-no-avisa", not w5, f"{w5!r}")
-        # 5. el aviso no cambia el código de salida: el mismo programa da 0 y la misma salida con y sin aviso
-        _, w6 = go("10.2.0", no_cache=True)
-        check("v11/ccissues/codigo-de-salida-igual", bool(w6) and r1.returncode == 0 and r1.stdout == b"hola\n",
-              f"{r1.returncode} {r1.stdout!r} {w6!r}")
-        # 6. en inglés el aviso sale traducido
-        r7, w7 = go("10.2.0", no_cache=True, lang="en")
-        check("v11/ccissues/aviso-traducido", len(w7) == 1 and w7[0].startswith("warning: gcc 10.2.0"), f"{w7!r} ERR={r7.stderr[:300]!r}")
-        # 7. el aviso sale también en `build` y en `test` (los tres compilan)
+            r = subprocess.run([*TENAXO, "doctor", "--json", f"--lang={lang}"], capture_output=True, env=env, timeout=120)
+            try:
+                return r, [c for c in json.loads(r.stdout).get("checks", []) if c.get("checkId") == "cc/known-issues"]
+            except Exception:
+                return r, []
+        r, c13 = doctor("13.2.0")
+        check("v11/ccissues/gcc13-aviso-en-doctor", r.returncode == 0 and c13 and all(c["severity"] == "warning" for c in c13)
+              and any("(arreglado en gcc 16)" in c["message"] for c in c13) and all(c["fix"] for c in c13), f"{r.returncode} {c13!r}")
+        r, c10 = doctor("10.2.0")
+        check("v11/ccissues/gcc10-minimo", len(c10) == 1 and "gcc 11" in c10[0]["message"], f"{c10!r}")
+        r, c16 = doctor("16.2.0")
+        check("v11/ccissues/gcc16-ok", [c["severity"] for c in c16] == ["ok"], f"{c16!r}")
+        r, c13en = doctor("13.2.0", "en")
+        check("v11/ccissues/en", c13en and any("(fixed in gcc 16)" in c["message"] for c in c13en), f"{c13en!r}")
+        # al compilar: una sola llamada a gcc (la de build_c), sin -dumpfullversion, y la salida igual que siempre
         fake_gcc("10.2.0")
-        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), XDG_CACHE_HOME=cache,
-                   TENAXO_NO_CACHE="1")
-        rb = subprocess.run([*TENAXO, "build", src, "-o", os.path.join(tmp, "out")], capture_output=True, env=env, timeout=300)
-        wb = [ln for ln in rb.stderr.decode("utf-8", "replace").splitlines() if ln.startswith("aviso: gcc ")]
-        rt = subprocess.run([*TENAXO, "test", src], capture_output=True, env=env, timeout=300)
-        wt = [ln for ln in rt.stderr.decode("utf-8", "replace").splitlines() if ln.startswith("aviso: gcc ")]
-        check("v11/ccissues/avisa-en-build-y-test", len(wb) == 1 and len(wt) == 1,
-              f"{wb!r} {wt!r} {rb.stderr[:200]!r} {rt.stderr[:200]!r}")
-        # 8. el C generado no depende de la versión del compilador
-        fake_gcc("13.2.0")
-        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), TENAXO_NO_CACHE="1")
-        c1 = subprocess.run([*TENAXO, "c", src], capture_output=True, env=env, timeout=300).stdout
-        fake_gcc("16.2.0")
-        c2 = subprocess.run([*TENAXO, "c", src], capture_output=True, env=env, timeout=300).stdout
-        check("v11/ccissues/el-c-no-cambia", c1 == c2 and len(c1) > 0, f"{len(c1)} {len(c2)}")
-        # 9. los hallazgos para `tenaxo doctor` (los engancha el coordinator): checkId, severity, message y fix
-        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "tenaxo_ccissues", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tenaxo.py"))
-        tm = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tm)
-        saved = {k: os.environ.get(k) for k in ("PATH", "TENAXO_NO_CACHE")}
-        try:
-            os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
-            os.environ["TENAXO_NO_CACHE"] = "1"
-            fake_gcc("13.2.0")
-            docs = tm.cc_doctor_checks()
-            fake_gcc("16.2.0")
-            tm._CC_VER_CACHE.clear()        # la versión se recuerda por proceso: otro gcc en la misma ruta = otro proceso
-            docs16 = tm.cc_doctor_checks()
-        finally:
-            for k, v in saved.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
-        ok = bool(docs) and all(d.get("checkId") == "cc/known-issues" and d.get("severity") == "warning"
-                                and d.get("message") and d.get("fix") for d in docs)
-        check("v11/ccissues/doctor-check", ok, f"{docs!r}")
-        check("v11/ccissues/doctor-gcc16-ok", [d.get("severity") for d in docs16] == ["ok"], f"{docs16!r}")
+        open(log, "w").close()
+        r = subprocess.run([*TENAXO, "run", src], capture_output=True, env=env, timeout=300)
+        calls = open(log).read().splitlines()
+        check("v11/ccissues/build-sin-consulta", r.returncode == 0 and r.stdout == b"hola\n" and not r.stderr
+              and len(calls) == 1 and "-dumpfullversion" not in calls[0], f"{r.returncode} {r.stderr[:200]!r} {calls!r}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

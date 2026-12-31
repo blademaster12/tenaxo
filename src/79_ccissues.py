@@ -6,7 +6,8 @@
 # recomendada (la más vieja que la CI prueba). Aquí la mínima sale de docs/PLATFORMS.md («gcc 11 or later, or clang») y la
 # recomendada de la CI (.github/workflows/ci.yml: gcc 11, 13 y 14 en x86-64; gcc 13 en arm64; clang en Ubuntu 24.04).
 #
-# Un aviso NUNCA cambia el código de salida ni el C generado: solo escribe una línea en stderr.
+# Solo lo usa `tenaxo doctor` (cc/known-issues): al compilar no se lanza el compilador una vez más para saber su versión
+# (árbitro/batería v11: esa llamada salía del camino seguro de build_c: sin _c_env, sin límites ni grupo de procesos).
 
 # (v0.11) Problemas conocidos por versión de compilador.
 #
@@ -26,7 +27,7 @@
 #   - src/30_checker_codegen.py:2454 — «es una llamada de cola real con gcc 11-16 y clang»: gcc 11 es la más vieja documentada.
 CC_ISSUES = [
     {"cc": "gcc", "below": (11, 0, 0), "risk": "este proyecto solo admite gcc 11 o posterior",
-     "fixedIn": (11, 0, 0), "build": True,     # (v0.11) el único que avisa al compilar; los demás, solo en `tenaxo doctor`
+     "fixedIn": (11, 0, 0),
      "src": "docs/PLATFORMS.md:3"},
     {"cc": "gcc", "below": (15, 0, 0), "arch": "arm64",
      "risk": "en arm64 la recursión mutua (con structs cedidos a la llamada) no es llamada de cola: con 10^6 niveles la pila "
@@ -46,8 +47,8 @@ CC_MINIMUM = {"gcc": (11, 0, 0), "clang": None}
 CC_RECOMMENDED = {"gcc": (13, 0, 0), "clang": None}      # CI: gcc 11, 13 y 14 en x86-64 (.github/workflows/ci.yml:19-23)
 
 # (v0.11) Plantilla del aviso (traducible): «aviso: gcc 13.2.0: <riesgo> (arreglado en gcc 15)».
-CC_WARN_TMPL = "aviso: {0} {1}: {2} (arreglado en {0} {3})"
-CC_WARN_TMPL_NOFIX = "aviso: {0} {1}: {2}"
+CC_WARN_TMPL = "{0} {1}: {2} (arreglado en {0} {3})"
+CC_WARN_TMPL_NOFIX = "{0} {1}: {2}"
 
 
 # (v0.11) Versión del compilador: se lee una vez por proceso (un solo hijo más).
@@ -69,7 +70,7 @@ def cc_version(cc_path):
     arglists = [["--version"], ["-dumpfullversion"]] if "clang" in name else [["-dumpfullversion"], ["--version"]]
     for args in arglists:
         try:
-            p = subprocess.run([cc_path, *args], capture_output=True, timeout=10)
+            p = subprocess.run([cc_path, *args], capture_output=True, timeout=10, env=_c_env())
             out = p.stdout + p.stderr
         except (OSError, subprocess.SubprocessError, ValueError):
             continue
@@ -138,88 +139,7 @@ def cc_issue_text(name, ver, iss):
     fixed = iss.get("fixedIn")
     if fixed:
         return tr(CC_WARN_TMPL).format(name, vs, risk, _cc_ver_text(fixed, full=False))
-    return tr(CC_WARN_TMPL_NOFIX).format(name, vs, risk)
-
-
-def cc_warn_marker(name, ver):
-    """Nombre del marcador en la carpeta de caché: una vez por versión de compilador."""
-    return "ccwarn-%s-%s" % (name, ".".join(str(x) for x in ver))
-
-
-def cc_warn_once(name, ver, issues):
-    """Escribe el aviso de los problemas conocidos en stderr, UNA vez por versión de compilador.
-
-    El marcador va en la carpeta de caché (_cache_dir): si no se puede escribir (o si TENAXO_NO_CACHE=1), el aviso sale siempre.
-    Nunca cambia el código de salida ni el C generado: solo escribe en stderr."""
-    if not issues:
-        return False
-    cdir = _cache_dir()
-    marker = None
-    if cdir:
-        marker = os.path.join(cdir, cc_warn_marker(name, ver))
-        if os.path.exists(marker):
-            return False        # ya se avisó de esta versión
-    for iss in issues:
-        print(cc_issue_text(name, ver, iss), file=sys.stderr)
-    if cdir and marker:
-        try:
-            fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-            os.close(fd)
-        except OSError:
-            pass        # no se pudo marcar: se avisará otra vez (mejor que perder el aviso)
-    return True
-
-
-def _cc_version_cached(path):
-    """cc_version(path) recordada en la caché (`ccver-<huella>`, huella = ruta real + tamaño + fecha del ejecutable): así cada
-    compilación no lanza un proceso más para preguntar la versión. Sin caché (TENAXO_NO_CACHE=1 o no se puede escribir), se
-    pregunta cada vez."""
-    import hashlib
-    try:
-        real = os.path.realpath(path)
-        st = os.stat(real)
-        key = hashlib.sha256(f"{real}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_ino}".encode()).hexdigest()[:24]
-    except (OSError, TypeError, ValueError):
-        return cc_version(path)
-    cdir = _cache_dir()
-    f = os.path.join(cdir, "ccver-" + key) if cdir else None
-    if f:
-        try:
-            fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            try:
-                txt = os.read(fd, 64).decode("ascii")
-            finally:
-                os.close(fd)
-            if re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", txt):
-                return tuple(int(x) for x in txt.split("."))
-        except (OSError, UnicodeDecodeError):
-            pass
-    ver = cc_version(path)
-    if f and ver:
-        try:
-            tmp = f + ".%d" % os.getpid()
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-            try:
-                os.write(fd, ".".join(str(x) for x in ver).encode())
-            finally:
-                os.close(fd)
-            os.replace(tmp, f)
-        except OSError:
-            pass
-    return ver
-
-
-def cc_warn_now(path=None):
-    """Avisa de los problemas conocidos del compilador que se va a usar (si los hay). Nunca falla."""
-    try:
-        name = cc_name()
-        path = path or find_gcc()
-        ver = _cc_version_cached(path)
-        issues = [i for i in cc_known_issues(name, ver) if i.get("build")]
-        if issues:
-            cc_warn_once(name, ver, issues)
-    except (EnvProblem, OSError):
-        pass        # si no hay compilador, lo dirá el propio `tenaxo`
+    return CC_WARN_TMPL_NOFIX.format(name, vs, risk)     # sin tr(): una plantilla tan general taparía otras
 
 
 def cc_doctor_checks():
