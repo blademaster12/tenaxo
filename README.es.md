@@ -1,33 +1,81 @@
-# Tenaxo — guía en español
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="Tenaxo: compila a C, decimales exactos, errores explícitos, sin autoridad ambiental" width="100%">
+</p>
 
-[English](README.md) · **Español**
+**Un lenguaje pequeño, con tipos estáticos, que compila a binarios nativos a través de C: decimales exactos, errores explícitos y sin autoridad ambiental.**
 
-> **Experimental (v0.11.0).** Solo Linux. Desarrollado con agentes de IA y revisado por otros agentes de IA; ninguna persona experta en seguridad lo ha auditado. No lo uses todavía para dinero, producción ni para ejecutar código de desconocidos.
+<p align="center">
+  <a href="https://github.com/blademaster12/tenaxo/actions/workflows/ci.yml"><img src="https://github.com/blademaster12/tenaxo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/blademaster12/tenaxo/releases/latest"><img src="https://img.shields.io/github/v/release/blademaster12/tenaxo?color=f2b84b&label=versi%C3%B3n" alt="Última versión"></a>
+  <a href="https://blademaster12.github.io/tenaxo/"><img src="https://img.shields.io/badge/pru%C3%A9balo-en_el_navegador-7bd88f" alt="Pruébalo en el navegador"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-blue.svg" alt="Licencia MIT"></a>
+</p>
 
-Lenguaje de programación: seguro por diseño, rápido (compila a C → binario nativo) y fácil de leer para humanos e IAs. Diseño y estudio: `DISENO.md`.
+<p align="center">
+  <a href="https://blademaster12.github.io/tenaxo/"><b>Pruébalo</b></a> ·
+  <a href="#tutorial-corto"><b>Tutorial</b></a> ·
+  <a href="SPEC.md">Especificación</a> ·
+  <a href="CHANGELOG.md">Cambios</a> ·
+  <a href="README.md">English</a>
+</p>
+
+> [!WARNING]
+> **Experimental (v0.11.0).** Solo Linux. Desarrollado con agentes de IA y revisado por otros agentes de IA; **ninguna persona experta en seguridad lo ha auditado.** No lo uses todavía para dinero, producción ni para compilar código de gente en la que no confías.
+
+## Por qué Tenaxo
+
+- **Números honrados.** `Int` es de 64 bits y desbordarse para el programa en vez de dar la vuelta. `Dec` es decimal exacto con 12 decimales: `0.1 + 0.2` es `0.3`. Nunca se mezclan sin que lo pidas.
+- **Sin null ni excepciones.** Lo que puede faltar es `Maybe[T]`, lo que puede fallar es `Result[T]`, `?` los propaga y `match` tiene que cubrir todos los casos.
+- **Pureza comprobada.** Una `pure fn` no puede tener efectos, tampoco a través de una genérica o de una función recibida como valor.
+- **Capacidades, no autoridad ambiental.** Un programa con `use io` no toca archivos, argumentos, stderr, el reloj ni la red hasta que se lo das con `--allow`. No lanza procesos ni lee variables de entorno.
+- **Memoria sin preocuparte.** Conteo de referencias sin recolector; se modifica en el sitio si nadie más tiene el valor.
+- **Errores para personas y herramientas.** Cada error tiene código estable, posición y ayuda; `tenaxo explain K020` te dice qué significa y cómo arreglarlo. Con `--json`, lo mismo para editores y agentes.
+- **Rápido.** Más que Node.js y Python en los cinco [benchmarks](docs/BENCHMARKS.md), y como C en bucles, comprobando cada desbordamiento, índice y división.
+- **Un solo archivo.** El compilador es `tenaxo.py`: biblioteca estándar de Python y `gcc` (o `clang`).
+
+## Empezar
+
+**En el navegador:** la [página del proyecto](https://blademaster12.github.io/tenaxo/) ejecuta los ejemplos compilados a WebAssembly, sin instalar nada.
+
+**A mano.** Necesitas Linux, Python 3.10+ y `gcc` (o `clang`).
 
 ```sh
-./tenaxo.py run ejemplos/funding.tnax     # compila y ejecuta
-./tenaxo.py build ejemplos/funding.tnax   # binario nativo (~26 KB)
-./tenaxo.py check ejemplos/funding.tnax --json   # errores en JSON para agentes IA
-./test.sh                               # tests rápidos (ejemplos + errores)
-python3 tests/run_tests.py [--fuzz N]   # batería completa (ASan+UBSan, fugas, RSS, fuzz)
+git clone https://github.com/blademaster12/tenaxo.git
+cd tenaxo
+./tenaxo.py doctor                        # ¿está listo el equipo? dice qué falta y cómo arreglarlo
+./tenaxo.py run ejemplos/hola.tnax        # compila y ejecuta
+./tenaxo.py new demo                      # un proyecto nuevo que funciona y pasa sus tests
 ```
 
-Garantías básicas: tipos estáticos con inferencia, `let` inmutable / `var` mutable, sin ocultar variables, `Int` con desbordamiento detectado, `Dec` decimal exacto (0.1+0.2 = 0.3), sin mezclas implícitas Int/Dec, división por cero detectada, `pure fn` sin efectos (tampoco a través de genéricas o de funciones recibidas como valor), valores no ignorables, todas las ramas devuelven, sin código inalcanzable, errores con código estable `Kxxx` + ayuda.
-
-Requisitos: Linux, python3 y gcc. Nada más (`./tenaxo.py` usa `env -S`, de coreutils 8.30 o posterior; `python3 tenaxo.py` no lo necesita). Si falta algo en el equipo (gcc, sitio o permiso de ejecución en la carpeta temporal) Tenaxo lo dice con K903 y código 69; los códigos de salida están en `SPEC.md` §6.
-
-v0.3 (`SPEC.md`): memoria con conteo de referencias, `enum` con datos, `Map[K, V]`, funciones como valores y lambdas, genéricos en funciones, `map/filter/fold/sort/sort_by`, operador `?`. Ejemplos nuevos: `ejemplos/expresiones.tnax`, `funcional.tnax`, `palabras.tnax`.
-
-v0.3 H5b/H6b (`SPEC.md` §4b y §5b): biblioteca de texto (`find split join trim upper lower replace starts_with ends_with chars bytes pad_left pad_right repeat fmt_dec`), argumentos (`args(ctx)`, `--allow args -- a b`), `write_err` (`--allow stderr`), `now_ms` (`--allow clock`) y código de salida con `fn main(ctx: Ctx) -> Int`. Ejemplos nuevos: `ejemplos/cli_args.tnax`, `funding.tnax` y `cartera.tnax` con la biblioteca de texto.
+Solo el compilador, comprobado con el `SHA256SUMS` de la versión:
 
 ```sh
-./tenaxo.py run ejemplos/cli_args.tnax --allow args --allow write --allow stderr --allow read:ejemplos/datos -- funding.csv
+curl -LO https://github.com/blademaster12/tenaxo/releases/latest/download/tenaxo.py
+curl -LO https://github.com/blademaster12/tenaxo/releases/latest/download/SHA256SUMS
+sha256sum -c SHA256SUMS && python3 tenaxo.py self-update   # instala ~/.local/bin/tenaxo; luego: tenaxo self-update
 ```
-Los datos de ejemplo están en `ejemplos/datos/`: `funding.csv` es el CSV para `cli_args.tnax` (3 activos; lleva un comentario `#`, una línea vacía y ETH, que `funding.tnax` no tiene); `finanzas.csv` tiene los 2 activos que `funding.tnax` y `finanzas/` llevan escritos dentro del programa; `cartera.csv` es el de `io_csv.tnax`.
 
-## Tutorial corto (v0.3 H8)
+## Las órdenes
+
+| Orden | Qué hace |
+|---|---|
+| `tenaxo run ARCHIVO [--allow CAP]…` | Compila y ejecuta. Capacidades: `read`, `write`, `read:CARPETA`, `write:CARPETA`, `args`, `stderr`, `clock`, `net:HOST`, `serve:PUERTO` |
+| `tenaxo build ARCHIVO [-o SALIDA] [--wasm]` | Binario nativo endurecido, o WebAssembly (WASI) |
+| `tenaxo check ARCHIVO [--json]` | Solo comprueba; `--json` para editores y agentes |
+| `tenaxo test ARCHIVO [--sandbox]` | Ejecuta los `test fn`, también tests por propiedades con reducción, cada uno en su proceso |
+| `tenaxo fmt ARCHIVO [--check] [--write]` | Formato canónico |
+| `tenaxo doc ARCHIVO` | Referencia en Markdown de lo `pub` de un módulo |
+| `tenaxo explain KNNN` | Qué significa un código de error, un ejemplo mal y bien, y el arreglo |
+| `tenaxo doctor` | Revisa gcc, clang, WebAssembly, la caché y la carpeta temporal |
+| `tenaxo new NOMBRE` | Un proyecto nuevo con un test |
+| `tenaxo self-update [--rollback]` | Instala la última versión (sha256 comprobado, prueba de humo) o vuelve atrás |
+
+Opciones útiles: `--lang=es|en`, `--timings` (tiempo de cada fase), `--debug-info` (gdb/lldb en líneas `.tnax`), `--sanitize` (ASan + UBSan), `--fast`, `--deny-warnings`. Biblioteca estándar en [`std/`](std) (json, csv, kv, strings, regex, math, money, stats, http, url, html, template, time, path), cada módulo comprobado contra Python. Ejemplos que funcionan en [`ejemplos/`](ejemplos), incluidas dos apps web completas ([`notas`](ejemplos/notas/main.tnax) y [`tienda`](ejemplos/tienda/main.tnax)). Lo que cambia en cada versión: [CHANGELOG.md](CHANGELOG.md). Diseño y estudio: [`DISENO.md`](DISENO.md).
+
+Requisitos exactos: `./tenaxo.py` usa `env -S` (coreutils 8.30 o posterior); `python3 tenaxo.py` no lo necesita. Si falta algo en el equipo, Tenaxo lo dice con K903 y código 69 (y `tenaxo doctor` explica cómo arreglarlo); los códigos de salida están en `SPEC.md` §6. Los datos de ejemplo están en `ejemplos/datos/`.
+
+<a id="tutorial-corto"></a>
+## Tutorial corto
 
 Todo se hace con `./tenaxo.py ORDEN archivo.tnax`. Detalle y garantías en `SPEC.md` (§5c módulos, §5b E/S, §5d herramientas).
 
