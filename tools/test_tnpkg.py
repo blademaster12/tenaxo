@@ -103,6 +103,35 @@ def make_repo(base: str, name: str, with_symlink: bool = False, with_big: bool =
     return repo
 
 
+def make_tagged_repo(base: str, name: str) -> str:
+    """Create a local git repository with several version tags; returns its path.
+
+    The tags are v1.0.0, v1.2.0, 1.5.0 (without the v), v2.0.0-beta.1 (a
+    pre-release) and "notas" (a tag that is not a version).
+    """
+    repo = os.path.join(base, name)
+    os.makedirs(repo, exist_ok=True)
+    with open(os.path.join(repo, "util.tnax"), "w", encoding="utf-8") as fh:
+        fh.write(UTIL_SRC)
+    git(repo, "init")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "initial")
+    git(repo, "tag", "v1.0.0")
+    with open(os.path.join(repo, "util.tnax"), "a", encoding="utf-8") as fh:
+        fh.write("\n// v1.2.0\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "v1.2.0")
+    git(repo, "tag", "v1.2.0")
+    with open(os.path.join(repo, "util.tnax"), "a", encoding="utf-8") as fh:
+        fh.write("\n// 1.5.0\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "1.5.0")
+    git(repo, "tag", "1.5.0")
+    git(repo, "tag", "v2.0.0-beta.1")
+    git(repo, "tag", "notas")
+    return repo
+
+
 def read_lock(project: str) -> dict:
     with open(os.path.join(project, "tenaxo.lock"), "r", encoding="utf-8") as fh:
         return json.load(fh)
@@ -296,6 +325,99 @@ def main() -> int:
               "deps/milib is gone")
         lock = read_lock(project)
         check("milib" not in lock.get("packages", {}), "milib is gone from the lock")
+
+        # --- version ranges ------------------------------------------------
+        print("[version]")
+        vrepo = make_tagged_repo(tmp, "repo_ver")
+        vproj = os.path.join(tmp, "proyecto_ver")
+        os.makedirs(vproj, exist_ok=True)
+
+        # The highest tag that satisfies the range is taken.
+        proc = run_tnpkg(vproj, "add", vrepo, "--as", "lib", "--version", "^1.0.0", allow_local=True)
+        check(proc.returncode == 0,
+              f"add --version exits 0 (rc={proc.returncode}, err={proc.stderr.decode()[:200]})")
+        vlock = read_lock(vproj).get("packages", {}).get("lib", {})
+        check(vlock.get("version") == "1.5.0", f"the lock has the version 1.5.0 (got {vlock.get('version')})")
+        check(vlock.get("range") == "^1.0.0", "the lock has the range")
+        check(isinstance(vlock.get("commit"), str) and len(vlock.get("commit", "")) >= 40,
+              "the lock has the commit sha")
+        # The tag 1.5.0 (without the v) is the one that was resolved.
+        want_commit = git(vrepo, "rev-parse", "1.5.0").stdout.decode().strip()
+        check(vlock.get("commit") == want_commit, "the locked commit is the one of the tag")
+        # The files of the resolved tag are the ones copied.
+        with open(os.path.join(vproj, "deps", "lib", "util.tnax"), encoding="utf-8") as fh:
+            copied = fh.read()
+        check(copied.endswith("// 1.5.0\n"), "deps/lib/util.tnax is the content of the tag")
+
+        # An exact version takes that tag and no other.
+        proc = run_tnpkg(vproj, "add", vrepo, "--as", "lib2", "--version", "1.2.0", allow_local=True)
+        check(proc.returncode == 0, f"add --version 1.2.0 exits 0 (err={proc.stderr.decode()[:200]})")
+        vlock2 = read_lock(vproj).get("packages", {}).get("lib2", {})
+        check(vlock2.get("version") == "1.2.0", f"the exact version is locked (got {vlock2.get('version')})")
+
+        # A tilde range only allows patch changes.
+        proc = run_tnpkg(vproj, "add", vrepo, "--as", "lib3", "--version", "~1.0.0", allow_local=True)
+        check(proc.returncode == 0, f"add --version ~1.0.0 exits 0 (err={proc.stderr.decode()[:200]})")
+        vlock3 = read_lock(vproj).get("packages", {}).get("lib3", {})
+        check(vlock3.get("version") == "1.0.0", f"~1.0.0 takes 1.0.0 (got {vlock3.get('version')})")
+
+        # Two comparators must both be satisfied.
+        proc = run_tnpkg(vproj, "add", vrepo, "--as", "lib4", "--version", ">=1.0.0 <1.3.0", allow_local=True)
+        check(proc.returncode == 0, f"add with two comparators exits 0 (err={proc.stderr.decode()[:200]})")
+        vlock4 = read_lock(vproj).get("packages", {}).get("lib4", {})
+        check(vlock4.get("version") == "1.2.0", f"the range takes 1.2.0 (got {vlock4.get('version')})")
+
+        # A pre-release is not selected by a range without one.
+        proc = run_tnpkg(vproj, "add", vrepo, "--as", "lib5", "--version", "*", allow_local=True)
+        check(proc.returncode == 0, f"add --version * exits 0 (err={proc.stderr.decode()[:200]})")
+        vlock5 = read_lock(vproj).get("packages", {}).get("lib5", {})
+        check(vlock5.get("version") == "1.5.0", f"* takes the highest stable tag (got {vlock5.get('version')})")
+
+        # A range with no matching tag fails and leaves nothing behind.
+        proc = run_tnpkg(vproj, "add", vrepo, "--as", "lib6", "--version", "^9.0.0", allow_local=True)
+        check(proc.returncode == 1, f"add with an impossible range fails (rc={proc.returncode})")
+        check(b"tnpkg:" in proc.stderr, "the error message has the 'tnpkg:' prefix")
+        check(b"Traceback" not in proc.stderr, "the error shows no Python traceback")
+        check(len(proc.stderr.decode().strip().splitlines()) == 1,
+              "the error message is a single line")
+        check(not os.path.exists(os.path.join(vproj, "deps", "lib6")),
+              "deps/lib6 does not exist after the failed add")
+
+        # An invalid range is rejected.
+        proc = run_tnpkg(vproj, "add", vrepo, "--as", "lib7", "--version", "not-a-version", allow_local=True)
+        check(proc.returncode == 1, f"add with an invalid range fails (rc={proc.returncode})")
+        check(not os.path.exists(os.path.join(vproj, "deps", "lib7")),
+              "deps/lib7 does not exist after the rejected range")
+
+        # --version and --ref cannot be mixed.
+        proc = run_tnpkg(vproj, "add", vrepo, "--as", "lib8", "--version", "^1.0.0", "--ref", "main", allow_local=True)
+        check(proc.returncode == 1, "add with --version and --ref fails")
+
+        # update re-resolves the package inside the locked range.
+        proc = run_tnpkg(vproj, "update", "lib", "--version", "~1.0.0", allow_local=True)
+        check(proc.returncode == 0, f"update exits 0 (err={proc.stderr.decode()[:200]})")
+        vlock = read_lock(vproj).get("packages", {}).get("lib", {})
+        check(vlock.get("version") == "1.0.0", f"update takes 1.0.0 (got {vlock.get('version')})")
+        check(vlock.get("range") == "~1.0.0", "update records the new range")
+        with open(os.path.join(vproj, "deps", "lib", "util.tnax"), encoding="utf-8") as fh:
+            copied = fh.read()
+        check("// 1.5.0" not in copied, "deps/lib/util.tnax is the content of the new tag")
+
+        # update without a range keeps the one of the lock.
+        proc = run_tnpkg(vproj, "update", "lib", allow_local=True)
+        check(proc.returncode == 0, f"update without --version exits 0 (err={proc.stderr.decode()[:200]})")
+        vlock = read_lock(vproj).get("packages", {}).get("lib", {})
+        check(vlock.get("version") == "1.0.0", "update without --version keeps the locked range")
+        check(vlock.get("range") == "~1.0.0", "update without --version keeps the range")
+
+        # update of a package that is not in the lock fails.
+        proc = run_tnpkg(vproj, "update", "noexiste", allow_local=True)
+        check(proc.returncode == 1, "update of an unknown package fails")
+
+        # verify is still OK after all of that.
+        proc = run_tnpkg(vproj, "verify")
+        check(proc.returncode == 0, f"verify exits 0 (err={proc.stderr.decode()[:200]})")
+        check(proc.stdout.decode().strip() == "OK", "verify prints OK after the version updates")
 
         # --- help ----------------------------------------------------------
         print("[help]")
