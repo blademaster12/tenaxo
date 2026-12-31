@@ -159,6 +159,7 @@ class Parser:
         self.in_test = False        # (H8) dentro del cuerpo directo de un `test fn`: assert / assert_eq
         self.fn_body_next = False   # (v0.9) el próximo bloque es el cuerpo de una fn: admite requires(...)/ensures(...) al principio
         self.contract_ok = False    # (v0.9) la instrucción que se lee ahora puede ser un contrato
+        self.depre_seen = False     # (v0.11) ya se leyó un deprecated(...) en el cuerpo de la fn actual
         self.stmt_i = -1
         self.last_close = 0
         self.entered_blocks = 0
@@ -564,12 +565,15 @@ class Parser:
         return None
 
     def fn_block(self):
-        """(v0.9) cuerpo de una fn con nombre: sus primeras instrucciones pueden ser requires(cond) / ensures(cond)."""
+        """(v0.9) cuerpo de una fn con nombre: sus primeras instrucciones pueden ser requires(cond) / ensures(cond).
+        (v0.11) también deprecated("texto"): el aviso de deprecación de la fn (una sola vez)."""
         self.fn_body_next = True
+        sv_depre, self.depre_seen = self.depre_seen, False
         try:
             return self.block()
         finally:
             self.fn_body_next = False
+            self.depre_seen = sv_depre
 
     def block(self):
         allow, self.fn_body_next = self.fn_body_next, False
@@ -913,18 +917,30 @@ class Parser:
                 if self.at("("):
                     opn = self.next()
                     a = self.args(")")
-                    return node(k="call", name=internal, args=a, tok=ntok, kids=a, ol=opn.line, cl=self.last_close)
+                    return node(k="call", name=internal, args=a, tok=ntok, kids=a, ol=opn.line, cl=self.last_close, qual=tok.val)
                 if (kind == "struct" or (kind == "any" and self.fmt_struct_ahead(ntok))) and self.at("{"):
                     return self.struct_lit(internal, ntok)
-                return node(k="var", name=internal, tok=ntok)
+                return node(k="var", name=internal, tok=ntok, qual=tok.val)
             if tok.val == "main" and self.ctx is not None and self.ctx.idx != 0:
                 raise TenaxoError("K085", "`main` solo existe en el módulo principal: un módulo no puede referirse a él", tok.line, tok.col)
-            if self.contract_ok and tok.val in ("requires", "ensures") and self.at("(") and self.i - 1 == self.stmt_i:
+            if self.contract_ok and tok.val in ("requires", "ensures", "deprecated") and self.at("(") and self.i - 1 == self.stmt_i:
                 # (v0.9) contrato: requires(cond) / ensures(cond), solo como primeras instrucciones del cuerpo de una fn
+                # (v0.11) aviso de deprecación: deprecated("texto"), igual que un contrato pero en una fn con nombre
                 self.contract_ok = False
                 opn = self.next()
                 i0 = self.i
                 a = self.args(")")
+                if tok.val == "deprecated":
+                    # (v0.11) el texto del aviso es un literal sin interpolación: el aviso sale al compilar, no al ejecutar
+                    if len(a) != 1 or a[0]["k"] != "str":
+                        raise TenaxoError("K038", "deprecated() necesita un texto literal (sin interpolación)", tok.line, tok.col,
+                                        'pon un solo texto entre comillas: deprecated("usa nueva(); se quita en 0.13")')
+                    if self.depre_seen:
+                        raise TenaxoError("K038", "deprecated() aparece dos veces en el mismo cuerpo", tok.line, tok.col,
+                                        "una fn solo puede tener un aviso de deprecación")
+                    self.depre_seen = True
+                    return node(k="call", name=tok.val, args=a, tok=tok, kids=a, ol=opn.line, cl=self.last_close, contract_="deprecated",
+                                depre_txt=a[0]["v"].decode("utf-8", "replace"), **({} if self.fmt else {"src": src_text(self.t[i0:self.i - 1])}))
                 return node(k="call", name=tok.val, args=a, tok=tok, kids=a, ol=opn.line, cl=self.last_close, contract_=tok.val,
                             **({} if self.fmt else {"src": src_text(self.t[i0:self.i - 1])}))
             if self.in_test and tok.val in ("assert", "assert_eq") and self.at("("):

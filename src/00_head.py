@@ -15,6 +15,7 @@ Uso:
 Opciones: --sanitize (ASan+UBSan, para pruebas), --mem-limit=MB (16..1024, por defecto 1024; solo run, build y test),
           --debug (con run, build y test: muestra la salida de gcc si falla el C generado y los avisos de gcc que no son error), --json (todos los subcomandos),
           --fast (run, build y test: compila sin optimizar, para ir más rápido mientras se desarrolla),
+          --deny-warnings (run, build, check y test: si hay avisos del compilador, se escriben y el código de salida es 1),
           --wasm (build: WebAssembly WASI con clang, p. ej. node tools/run-wasm.mjs o wasmtime; con `use io`, sin http),
           --lang=en|es (idioma de los mensajes; por defecto TENAXO_LANG o, si no, el locale: español con es_*, inglés con los demás)
 Entorno: TENAXO_CC=gcc|clang (compilador de C; gcc por defecto), TENAXO_NO_CACHE=1 (no usar la caché de binarios de ~/.cache/tenaxo),
@@ -80,7 +81,9 @@ MAX_CHAIN = 500
 MAX_AST_DEPTH = 1500
 MAX_TOKENS = 120_000
 RESERVED = {"None", "Some", "Ok", "Err", "print", "read_line", "text", "dec", "int", "len", "get",
-            "push", "set", "parse_int", "parse_dec", "round", "main"}
+            "push", "set", "parse_int", "parse_dec", "round", "main",
+            # (v0.11) deprecated("texto"): el aviso de que una fn está obsoleta (como requires/ensures, al principio del cuerpo)
+            "deprecated"}
 
 
 class TenaxoError(Exception):

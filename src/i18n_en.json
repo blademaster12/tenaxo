@@ -902,6 +902,14 @@
   "¿querías asignar? '==' compara y su resultado se pierde: para asignar usa un solo '=' (nombre = valor). ": "Did you mean to assign? '==' compares and its result is lost: to assign use a single '=' (name = value). ",
   "¿quisiste comparar con '=='? '=' solo asigna a una variable y no se usa dentro de una condición": "did you mean to compare with '=='? '=' only assigns to a variable and is not used inside a condition",
   "¿quisiste decir ": "did you mean ",
-  "índice": "index"
+  "índice": "index",
+  "aviso {0}": "warning {0}",
+  "'{0}' está obsoleta: {1}": "'{0}' is deprecated: {1}",
+  "deprecated() necesita un texto literal (sin interpolación)": "deprecated() needs a literal text (no interpolation)",
+  "deprecated() aparece dos veces en el mismo cuerpo": "deprecated() appears twice in the same body",
+  "pon un solo texto entre comillas: deprecated(\"usa nueva(); se quita en 0.13\")": "put a single text in quotes: deprecated(\"use new(); removed in 0.13\")",
+  "una fn solo puede tener un aviso de deprecación": "a fn can only have one deprecation warning",
+  "pon los requires(...), ensures(...) y deprecated(...) en las primeras líneas de la función": "put the requires(...), ensures(...) and deprecated(...) in the first lines of the function",
+  "tenaxo: la opción '{0}' no tiene efecto con `{1}` (solo `run`, `build`, `check` y `test`)": "tenaxo: the option '{0}' has no effect with `{1}` (only `run`, `build`, `check` and `test`)"
  }
 }

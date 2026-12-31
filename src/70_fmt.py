@@ -658,6 +658,9 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
     items, mods = link_program(src, path, root, key)
     global LAST_TESTS
     LAST_MODULES = [m.path for m in mods] if len(mods) > 1 else []
+    # (v0.11) los avisos se ponen a cero antes de compilar: si esta compilación falla, no quedan avisos viejos
+    global LAST_WARNINGS
+    LAST_WARNINGS = []
     if tests == "ignore":
         items = [it for it in items if it["k"] != "test"]
     g = Gen(items, files=[m.key for m in mods] if len(mods) > 1 else None,   # (la clave del principal no llega al C: ver Gen.gen)
@@ -665,6 +668,8 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
             line_files=[_dbg_rel(m.path, path) for m in mods] if DEBUG_INFO else None)
     csrc = tr_c(g.gen())
     LAST_IO = g.io
+    # (v0.11) avisos del compilador (W001: llamada a una fn obsoleta): los escribe el driver
+    LAST_WARNINGS = list(g.warnings)
     LAST_TESTS = [(t["name"], t["tok"].line) for t in g.tests]
     # (v0.6) tipos de los valores que genera `tenaxo test` para cada test por propiedades ([] si no tiene)
     global LAST_TEST_PROPS
@@ -673,6 +678,7 @@ def compile_src(src_bytes, path=None, tests="ignore", root=None, key=None):
 
 
 LAST_IO = False     # ¿el último programa compilado declara `use io`?
+LAST_WARNINGS = []  # (v0.11) avisos del último programa compilado: [{"code","line","col","message"}]
 def _dbg_rel(p, main):
     """(v0.8) --debug-info: la ruta de cada .tnax relativa a la carpeta del archivo principal, como el `trim-paths` de Cargo: el
     binario no lleva la ruta absoluta del host (ni el nombre de usuario). gdb/lldb la resuelven desde la carpeta donde se lanzan

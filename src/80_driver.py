@@ -634,6 +634,37 @@ def report(e, path, as_json):
             print(f"  {'ayuda' if lang() == 'es' else 'help'}: {safe(hint)}", file=sys.stderr)
 
 
+def report_warnings(warnings, path):
+    """(v0.11) Los avisos del compilador en stderr: `ARCHIVO:LINEA:COL: aviso W001: mensaje` (un aviso por sitio de llamada).
+    La compilación sigue: el programa funciona igual (solo cambia el código de salida si se pide --deny-warnings)."""
+    for w in warnings:
+        line = w["line"]
+        p = path
+        if line >> 24 and (line >> 24) < len(MODPATHS):     # H7: la línea lleva el índice del módulo
+            p, line = MODPATHS[line >> 24], line & 0xFFFFFF
+        msg = show(tr(w["message"]))
+        if len(MODPATHS) > 1:
+            msg = clip_quotes(clip_idents(msg))
+        else:
+            msg = clip_idents(msg, IDENT_MAX)
+        msg = clip_quotes(msg, IDENT_MAX)
+        # (v0.11) «aviso» es «warning» en inglés (tr) y el mensaje va ya traducido
+        print(f"{safe_path(p)}:{line}:{w['col']}: {tr('aviso ' + w['code'])}: {safe(msg)}", file=sys.stderr)
+
+
+def warnings_json(warnings):
+    """(v0.11) Los avisos en JSON: [{"code","file","line","col","message"}] (la línea lleva el módulo si lo hay)."""
+    out = []
+    for w in warnings:
+        line = w["line"]
+        p = MODPATHS[0] if MODPATHS else ""
+        if line >> 24 and (line >> 24) < len(MODPATHS):
+            p, line = MODPATHS[line >> 24], line & 0xFFFFFF
+        out.append({"code": w["code"], "file": raw_path(p), "line": line, "col": w["col"],
+                    "message": show(tr(w["message"]))})
+    return out
+
+
 def report_fault(code, msg, path, as_json, **extra):
     """Fallo que no es del programa (K900 y K901: error de Tenaxo; K903: del equipo): con --json también sale una línea JSON (o6)."""
     if as_json:
@@ -950,13 +981,21 @@ def doc_markdown(text, title):
         kind = {"pure fn": "fn", "fn": "fn", "struct": "struct", "enum": "enum"}[m.group(1)]
         k = j
         sig = [ln]
+        depre = ""           # (v0.11) el texto del aviso de deprecación de la fn (si lo tiene)
         if kind == "fn":
             # fmt deja la cabecera en una línea y el `{` del cuerpo en ella (también `{}` o `{  // comentario`); en una firma
             # no hay llaves, así que la firma es lo que hay antes de la primera (árbitro r1)
             sig = [ln[:ln.index("{")].rstrip() if "{" in ln else ln]
             # (v0.9) los contratos del principio del cuerpo van con la firma: son parte de lo que promete la función
+            # (v0.11) también deprecated("texto"): la fn está obsoleta
             q = j + 1
-            while "{" in ln and not ln.rstrip().endswith("}") and q < n and re.match(r"    (requires|ensures)\(", lines[q]):
+            while "{" in ln and not ln.rstrip().endswith("}") and q < n and re.match(r"    (requires|ensures|deprecated)\(", lines[q]):
+                if lines[q].startswith("    deprecated("):
+                    # (v0.11) el texto del aviso: lo que va entre comillas
+                    txt = lines[q].split("//", 1)[0].strip()[len("deprecated("):].rstrip().rstrip(")").strip()
+                    if txt.startswith('"') and txt.endswith('"') and len(txt) >= 2:
+                        txt = txt[1:-1]
+                    depre = txt
                 sig.append(lines[q])
                 q += 1
         else:
@@ -973,20 +1012,23 @@ def doc_markdown(text, title):
         while c >= 0 and lines[c].startswith("//"):
             cm.insert(0, lines[c][3:] if lines[c].startswith("// ") else lines[c][2:])
             c -= 1
-        entries.append((m.group(2), kind, sig, cm))
+        entries.append((m.group(2), kind, sig, cm, depre))
     if not entries:
         out += ["(sin declaraciones `pub`)" if lang() == "es" else "(no `pub` declarations)", ""]
     else:
         out += ["## " + ("Índice" if lang() == "es" else "Index"), ""]
         seen = {}
         anchors = []
-        for nm, _, _, _ in entries:     # nombres repetidos (el archivo no compila: K011) con anclas distintas, como GitHub
+        for nm, _, _, _, _ in entries:     # nombres repetidos (el archivo no compila: K011) con anclas distintas, como GitHub
             c_ = seen.get(nm.lower(), 0)
             seen[nm.lower()] = c_ + 1
             anchors.append(nm.lower() + (f"-{c_}" if c_ else ""))
-        out += [f"- [`{nm}`](#{a}) ({kd})" for (nm, kd, _, _), a in zip(entries, anchors)] + [""]
-    for nm, kd, sig, cm in entries:
+        out += [f"- [`{nm}`](#{a}) ({kd})" for (nm, kd, _, _, _), a in zip(entries, anchors)] + [""]
+    for nm, kd, sig, cm, depre in entries:
         out += [f"## {nm}", "", "```tenaxo"] + sig + ["```", ""]
+        # (v0.11) la fn está obsoleta: se avisa bajo la firma
+        if depre:
+            out += [f"**{'Obsoleta' if lang() == 'es' else 'Deprecated'}:** {depre}", ""]
         if cm:
             out += [x.rstrip() for x in cm] + [""]
     return "\n".join(out).rstrip("\n") + "\n"
@@ -1631,7 +1673,7 @@ def main(argv):
             return 2
     # (m5) nada desconocido se ignora: una errata como --alow=write no puede dar un programa «sin permisos» en silencio
     for f in flag_list:
-        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
+        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi", "--deny-warnings") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
                 or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and (f == "--sandbox" or f.startswith(("--filter=", "--jobs=", "--seed=", "--cases=", "--clock=", "--fixtures="))))):
             print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
             return 2
@@ -1681,6 +1723,11 @@ def main(argv):
                 return 2
             continue
         if opt in ("--check", "--write", "--filter"):
+            continue
+        if opt == "--deny-warnings":     # (v0.11) los avisos del compilador hacen salir con 1
+            if args[0] not in ("run", "build", "check", "test"):
+                print(f"tenaxo: la opción '{opt}' no tiene efecto con `{args[0]}` (solo `run`, `build`, `check` y `test`)", file=sys.stderr)
+                return 2
             continue
         if opt != "--json" and args[0] not in ("run", "build", "test"):
             print(f"tenaxo: la opción '{opt}' no tiene efecto con `{args[0]}` (solo `run`, `build` y `test` compilan el binario)", file=sys.stderr)
@@ -1765,6 +1812,15 @@ def main(argv):
     except Exception as e:  # nunca mostrar trazas internas
         report_k900(e, path, as_json)
         return 3
+    # (v0.11) avisos del compilador (W001: llamada a una fn obsoleta): se escriben en stderr y la compilación sigue.
+    # Con --deny-warnings el programa no se ejecuta ni se escribe nada y el código de salida es 1.
+    warns = LAST_WARNINGS
+    if warns:
+        report_warnings(warns, path)
+    if warns and "--deny-warnings" in flags:
+        if cmd == "check" and as_json:
+            print_json({"ok": False, "file": raw_path(path), "warnings": warnings_json(warns)})
+        return 1
     if cmd == "build":
         for mp in LAST_MODULES:      # H7: el binario tampoco puede pisar el fuente de un módulo
             try:
@@ -1775,7 +1831,8 @@ def main(argv):
                 pass
     if cmd == "check":
         if as_json:
-            print_json({"ok": True, "file": raw_path(path), **({"modules": [raw_path(m) for m in LAST_MODULES]} if LAST_MODULES else {})})
+            print_json({"ok": True, "file": raw_path(path), **({"modules": [raw_path(m) for m in LAST_MODULES]} if LAST_MODULES else {}),
+                        **({"warnings": warnings_json(warns)} if warns else {})})
         else:
             print(f"{safe_path(path)}: OK" + (f" ({len(LAST_MODULES)} módulos)" if LAST_MODULES else ""))
         return 0
