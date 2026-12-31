@@ -7368,33 +7368,37 @@ exec {real} "$@"
             return r, warns
 
         # 1. con una versión con problema conocido: avisa una vez, el programa corre igual y el código no cambia
-        r1, w1 = go("13.2.0")
+        r1, w1 = go("10.2.0")
         check("v11/ccissues/avisa-primera-vez",
-              len(w1) == 1 and "gcc 13.2.0" in w1[0] and "(arreglado en gcc 16)" in w1[0],
+              len(w1) == 1 and "gcc 10.2.0" in w1[0] and "(arreglado en gcc 11)" in w1[0],
               f"{r1.returncode} {w1!r} {r1.stderr[:200]!r}")
         check("v11/ccissues/programa-igual", r1.returncode == 0 and r1.stdout == b"hola\n", f"{r1.returncode} {r1.stdout!r}")
-        # 2. la segunda vez, con la misma caché, ya no avisa (marcador ccwarn-gcc-13.2.0)
-        r2, w2 = go("13.2.0")
+        # 1b. (v0.11) un problema que solo importa en casos concretos (gcc 13: recursión mutua con structs) no avisa al
+        # compilar: sale en `tenaxo doctor`
+        _, w1b = go("13.2.0", no_cache=True)
+        check("v11/ccissues/gcc13-no-avisa-al-compilar", not w1b, f"{w1b!r}")
+        # 2. la segunda vez, con la misma caché, ya no avisa (marcador ccwarn-gcc-10.2.0)
+        r2, w2 = go("10.2.0")
         check("v11/ccissues/no-avisa-segunda-vez", not w2 and r2.returncode == 0 and r2.stdout == b"hola\n",
               f"{r2.returncode} {w2!r} {r2.stderr[:200]!r}")
-        mark = os.path.join(cache, "tenaxo", "ccwarn-gcc-13.2.0")
+        mark = os.path.join(cache, "tenaxo", "ccwarn-gcc-10.2.0")
         check("v11/ccissues/marcador-en-la-cache", os.path.exists(mark), mark)
         # 3. con TENAXO_NO_CACHE=1 avisa siempre (no hay dónde marcar)
-        _, w3 = go("13.2.0", no_cache=True)
-        _, w4 = go("13.2.0", no_cache=True)
+        _, w3 = go("10.2.0", no_cache=True)
+        _, w4 = go("10.2.0", no_cache=True)
         check("v11/ccissues/no-cache-avisa-siempre", len(w3) == 1 and len(w4) == 1, f"{w3!r} {w4!r}")
         # 4. con una versión sin problema conocido no avisa (gcc 16 ya lo arregla)
         _, w5 = go("16.2.0")
         check("v11/ccissues/version-nueva-no-avisa", not w5, f"{w5!r}")
         # 5. el aviso no cambia el código de salida: el mismo programa da 0 y la misma salida con y sin aviso
-        _, w6 = go("13.2.0", no_cache=True)
+        _, w6 = go("10.2.0", no_cache=True)
         check("v11/ccissues/codigo-de-salida-igual", bool(w6) and r1.returncode == 0 and r1.stdout == b"hola\n",
               f"{r1.returncode} {r1.stdout!r} {w6!r}")
         # 6. en inglés el aviso sale traducido
-        r7, w7 = go("13.2.0", no_cache=True, lang="en")
-        check("v11/ccissues/aviso-traducido", len(w7) == 1 and w7[0].startswith("warning: gcc 13.2.0"), f"{w7!r} ERR={r7.stderr[:300]!r}")
+        r7, w7 = go("10.2.0", no_cache=True, lang="en")
+        check("v11/ccissues/aviso-traducido", len(w7) == 1 and w7[0].startswith("warning: gcc 10.2.0"), f"{w7!r} ERR={r7.stderr[:300]!r}")
         # 7. el aviso sale también en `build` y en `test` (los tres compilan)
-        fake_gcc("13.2.0")
+        fake_gcc("10.2.0")
         env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), XDG_CACHE_HOME=cache,
                    TENAXO_NO_CACHE="1")
         rb = subprocess.run([*TENAXO, "build", src, "-o", os.path.join(tmp, "out")], capture_output=True, env=env, timeout=300)
@@ -7417,13 +7421,25 @@ exec {real} "$@"
             "tenaxo_ccissues", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tenaxo.py"))
         tm = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(tm)
-        os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
-        os.environ["TENAXO_NO_CACHE"] = "1"
-        fake_gcc("13.2.0")
-        docs = tm.cc_doctor_checks()
-        ok = bool(docs) and all(d.get("checkId") == "cc/known-issues" and d.get("severity") in ("error", "warn", "info")
+        saved = {k: os.environ.get(k) for k in ("PATH", "TENAXO_NO_CACHE")}
+        try:
+            os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
+            os.environ["TENAXO_NO_CACHE"] = "1"
+            fake_gcc("13.2.0")
+            docs = tm.cc_doctor_checks()
+            fake_gcc("16.2.0")
+            tm._CC_VER_CACHE.clear()        # la versión se recuerda por proceso: otro gcc en la misma ruta = otro proceso
+            docs16 = tm.cc_doctor_checks()
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        ok = bool(docs) and all(d.get("checkId") == "cc/known-issues" and d.get("severity") == "warning"
                                 and d.get("message") and d.get("fix") for d in docs)
         check("v11/ccissues/doctor-check", ok, f"{docs!r}")
+        check("v11/ccissues/doctor-gcc16-ok", [d.get("severity") for d in docs16] == ["ok"], f"{docs16!r}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

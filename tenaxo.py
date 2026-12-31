@@ -8631,7 +8631,7 @@ def tr_c(csrc):
 #   - src/30_checker_codegen.py:2454 — «es una llamada de cola real con gcc 11-16 y clang»: gcc 11 es la más vieja documentada.
 CC_ISSUES = [
     {"cc": "gcc", "below": (11, 0, 0), "risk": "este proyecto solo admite gcc 11 o posterior",
-     "fixedIn": (11, 0, 0),
+     "fixedIn": (11, 0, 0), "build": True,     # (v0.11) el único que avisa al compilar; los demás, solo en `tenaxo doctor`
      "src": "docs/PLATFORMS.md:3"},
     {"cc": "gcc", "below": (15, 0, 0), "arch": "arm64",
      "risk": "en arm64 la recursión mutua (con structs cedidos a la llamada) no es llamada de cola: con 10^6 niveles la pila "
@@ -8775,13 +8775,52 @@ def cc_warn_once(name, ver, issues):
     return True
 
 
+def _cc_version_cached(path):
+    """cc_version(path) recordada en la caché (`ccver-<huella>`, huella = ruta real + tamaño + fecha del ejecutable): así cada
+    compilación no lanza un proceso más para preguntar la versión. Sin caché (TENAXO_NO_CACHE=1 o no se puede escribir), se
+    pregunta cada vez."""
+    import hashlib
+    try:
+        real = os.path.realpath(path)
+        st = os.stat(real)
+        key = hashlib.sha256(f"{real}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_ino}".encode()).hexdigest()[:24]
+    except (OSError, TypeError, ValueError):
+        return cc_version(path)
+    cdir = _cache_dir()
+    f = os.path.join(cdir, "ccver-" + key) if cdir else None
+    if f:
+        try:
+            fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                txt = os.read(fd, 64).decode("ascii")
+            finally:
+                os.close(fd)
+            if re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", txt):
+                return tuple(int(x) for x in txt.split("."))
+        except (OSError, UnicodeDecodeError):
+            pass
+    ver = cc_version(path)
+    if f and ver:
+        try:
+            tmp = f + ".%d" % os.getpid()
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.write(fd, ".".join(str(x) for x in ver).encode())
+            finally:
+                os.close(fd)
+            os.replace(tmp, f)
+        except OSError:
+            pass
+    return ver
+
+
 def cc_warn_now(path=None):
     """Avisa de los problemas conocidos del compilador que se va a usar (si los hay). Nunca falla."""
     try:
         name = cc_name()
         path = path or find_gcc()
-        ver = cc_version(path)
-        issues = cc_known_issues(name, ver)
+        ver = _cc_version_cached(path)
+        issues = [i for i in cc_known_issues(name, ver) if i.get("build")]
         if issues:
             cc_warn_once(name, ver, issues)
     except (EnvProblem, OSError):
@@ -8803,14 +8842,19 @@ def cc_doctor_checks():
         return out
     ver = cc_version(path)
     if ver is None:
-        out.append({"checkId": "cc/known-issues", "severity": "info",
+        out.append({"checkId": "cc/known-issues", "severity": "warning",
                     "message": f"no se ha podido saber la versión de {name}",
                     "fix": f"comprueba la versión a mano: {name} --version"})
         return out
     for iss in cc_known_issues(name, ver):
-        out.append({"checkId": "cc/known-issues", "severity": "warn",
+        fixed = iss.get("fixedIn")
+        out.append({"checkId": "cc/known-issues", "severity": "warning",
                     "message": cc_issue_text(name, ver, iss),
-                    "fix": iss.get("src", "")})
+                    "fix": (f"actualiza a {name} {_cc_ver_text(fixed, full=False)} o posterior" if fixed
+                            else "usa otra versión del compilador")})
+    if not out:
+        out.append({"checkId": "cc/known-issues", "severity": "ok",
+                    "message": f"{name} {_cc_ver_text(ver)}: sin problemas conocidos", "fix": ""})
     return out
 class EnvProblem(Exception):
     """(auditoría global M4) El programa es correcto pero el equipo no permite compilarlo o ejecutarlo: K903, código 69."""
