@@ -8621,6 +8621,51 @@ def v11_fnv1a64():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def v11_roadmap():
+    """El Roadmap del README no anuncia características que ya existen y no esconde las que faltan:
+    cada punto se comprueba contra el código; si la característica llega a existir, la prueba falla
+    y hay que quitar el punto del README."""
+    import re as _re
+    texto = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+    m = _re.search(r"(?m)^## Roadmap\s*\n(.*?)(?=^## )", texto, _re.S)
+    check("v11/roadmap/existe", bool(m), "no se encontró la sección «## Roadmap» en README.md")
+    if not m:
+        return
+    seccion = m.group(1)
+    puntos = [p.strip() for p in _re.findall(r"(?m)^[-*] (.+)$", seccion)]
+    check("v11/roadmap/tiene-puntos", len(puntos) >= 1, repr(puntos))
+
+    def _fuente(rel):
+        return open(os.path.join(ROOT, rel), encoding="utf-8").read()
+
+    # clave -> (frase del punto del Roadmap, ¿está la característica ya implementada?)
+    # La implementación se mira en el código: si algún día se hace, esta prueba avisa para quitar el punto.
+    PENDIENTES = [
+        ("macos", "Native macOS support",
+         lambda: "__APPLE__" in _fuente(os.path.join("src", "40_c_runtime.py"))),
+        ("tnpkg-rangos", "Version ranges in `tnpkg`",
+         lambda: '"--version"' in _fuente(os.path.join("tools", "tnpkg.py"))),
+    ]
+    for clave, frase, implementada in PENDIENTES:
+        en_readme = any(frase in p for p in puntos)
+        hecha = implementada()
+        check(f"v11/roadmap/{clave}-coherente", en_readme != hecha,
+              f"«{frase}» {'está' if en_readme else 'no está'} en el Roadmap y la característica "
+              f"{'ya está hecha' if hecha else 'todavía no está hecha'}")
+    # Lo que sí está hecho (los rangos de versiones de tnpkg, PR #20) no debe quedar anunciado.
+    check("v11/roadmap/sin-caracteristicas-ya-hechas",
+          not any("Version ranges in `tnpkg`" in p for p in puntos), repr(puntos))
+    # Y la característica quitada existe de verdad: `tnpkg add --version` está en la ayuda.
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "tnpkg.py"), "add", "--help"],
+                       capture_output=True, timeout=60)
+    check("v11/roadmap/tnpkg-tiene-rangos-de-versiones",
+          r.returncode == 0 and "--version" in r.stdout.decode(), repr(r.stdout[-200:]))
+
+
+# Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
+# (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -8742,6 +8787,7 @@ SUITE = [
     ("v11_selfupdate_rollback", v11_selfupdate_rollback),
     ("v11_doctor_en", v11_doctor_en),
     ("v11_fnv1a64", v11_fnv1a64),
+    ("v11_roadmap", v11_roadmap),
 ]
 
 

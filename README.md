@@ -219,9 +219,15 @@ python3 tests/run_tests.py --fuzz 300     # everything: fuzzers, ASan and UBSan;
 python3 tests/run_tests.py --shard 2/6    # one sixth of it (CI runs the six shards in parallel)
 ```
 
+## Roadmap
+
+Ideas, not promises. Open an issue if you want to take one:
+
+- Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
+
 ## Contributing
 
-Bug reports, small programs that break the compiler, documentation and features are all welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). For security problems, please follow [SECURITY.md](SECURITY.md) instead of opening an issue. Ideas not taken yet: native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`).
+Bug reports, small programs that break the compiler, documentation and features are all welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). For security problems, please follow [SECURITY.md](SECURITY.md) instead of opening an issue.
 
 ## License
 
