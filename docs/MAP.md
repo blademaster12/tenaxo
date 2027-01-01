@@ -101,7 +101,8 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
   - 3. Rules that surprise other languages' habits
   - 4. Tests
   - 5. Libraries
-  - 6. Don't
+  - 6. What Tenaxo is for (tell the user before you start)
+  - 7. Don't
 
 ## `docs/BENCHMARKS.md`
 
@@ -113,6 +114,7 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
   - Windows: WSL
   - macOS (and Windows without WSL): Docker
   - VS Code: dev container
+  - Android and iOS
   - WebAssembly
 
 ## `docs/SPEC.en.md`

@@ -73,6 +73,8 @@ sha256sum -c SHA256SUMS && python3 tenaxo.py self-update   # instala ~/.local/bi
 
 Opciones útiles: `--lang=es|en`, `--timings` (tiempo de cada fase), `--debug-info` (gdb/lldb en líneas `.tnax`), `--sanitize` (ASan + UBSan), `--fast`, `--deny-warnings`. Biblioteca estándar en [`std/`](std) (json, csv, kv, strings, regex, math, money, stats, http, url, html, template, time, path), cada módulo comprobado contra Python. Ejemplos que funcionan en [`ejemplos/`](ejemplos), incluidas dos apps web completas ([`notas`](ejemplos/notas/main.tnax) y [`tienda`](ejemplos/tienda/main.tnax)). Lo que cambia en cada versión: [CHANGELOG.md](CHANGELOG.md). Diseño y estudio: [`DISENO.md`](DISENO.md).
 
+**Para qué sirve.** Programas de línea de órdenes, procesar datos con dinero exacto, servicios web pequeños en Linux y código cuya E/S quieres limitar. **Para qué no:** apps de móvil (no hay destino Android ni iOS ni acceso a sus APIs: usa Kotlin o Swift), interfaces gráficas y, de momento, nada en lo que un compilador sin auditar sea un riesgo. Plataformas: Linux; macOS y Windows con Docker o WSL; Android e iOS no ([docs/PLATFORMS.md](docs/PLATFORMS.md)).
+
 Requisitos exactos: `./tenaxo.py` usa `env -S` (coreutils 8.30 o posterior); `python3 tenaxo.py` no lo necesita. Si falta algo en el equipo, Tenaxo lo dice con K903 y código 69 (y `tenaxo doctor` explica cómo arreglarlo); los códigos de salida están en `SPEC.md` §6. Los datos de ejemplo están en `ejemplos/datos/`.
 
 <a id="tutorial-corto"></a>

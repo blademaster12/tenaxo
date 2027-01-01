@@ -8558,7 +8558,26 @@ def v11_doctor_en():
         subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, timeout=120,
                        env=dict(os.environ, PATH=cdir + os.pathsep + os.environ.get("PATH", "")))
         calls = open(clog).read().splitlines() if os.path.exists(clog) else []
-        check("v11/doctor-en/clang-una-pregunta", calls == ["--version"], repr(calls))
+        # la versión se pregunta una vez; la otra llamada es la compilación de prueba a WebAssembly (wasm/clang)
+        check("v11/doctor-en/clang-una-pregunta", calls.count("--version") == 1
+              and all(c == "--version" or c.startswith("--target=wasm32-wasi") for c in calls) and len(calls) <= 2, repr(calls))
+        # (v0.11, informe de un usuario) wasm/clang compila de verdad: un clang sin wasi-libc da aviso con el paquete que falta
+        wdir = tempfile.mkdtemp(dir=tmp)
+        open(os.path.join(wdir, "clang"), "w").write('#!/bin/sh\nfor a in "$@"; do case "$a" in --version) echo "clang version 21.1.8"; exit 0;; '
+                                                    "--target=wasm32-wasi) echo \"p.c:1:10: fatal error: 'stdio.h' file not found\" >&2; exit 1;; esac; done\nexit 1\n")
+        os.chmod(os.path.join(wdir, "clang"), 0o755)
+        for lg in ("es", "en"):
+            r = subprocess.run([*TENAXO, "doctor", "--json", f"--lang={lg}"], capture_output=True, timeout=120,
+                               env=dict(os.environ, PATH=wdir + os.pathsep + os.environ.get("PATH", "")))
+            w = [c for c in json.loads(r.stdout or b"{}").get("checks", []) if c["checkId"] == "wasm/clang"]
+            check(f"v11/doctor-en/wasm-sin-wasi-libc-{lg}", r.returncode == 0 and w and w[0]["severity"] == "warning"
+                  and "wasi-libc" in w[0]["fix"], repr(w))
+        if shutil.which("clang"):
+            r = subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, timeout=120)
+            w = [c for c in json.loads(r.stdout or b"{}").get("checks", []) if c["checkId"] == "wasm/clang"]
+            ok_wasm = subprocess.run([*TENAXO, "build", os.path.join(ROOT, "ejemplos", "hola.tnax"), "--wasm", "-o",
+                                      os.path.join(tmp, "h.wasm")], capture_output=True, timeout=300).returncode == 0
+            check("v11/doctor-en/wasm-coincide-con-build", bool(w) and (w[0]["severity"] == "ok") == ok_wasm, f"{w!r} build={ok_wasm}")
         scen = {"normal": {}, "sin-gcc": {"PATH": os.path.join(tmp, "nada")}, "tenaxo-cc-ruta": {"TENAXO_CC": "/usr/bin/gcc"},
                 "gcc-basura": {"PATH": fake("echo basura\n") + os.pathsep + "/usr/bin"},
                 "gcc10": {"PATH": fake('[ "$1" = "-dumpfullversion" ] && echo 10.2.0\n') + os.pathsep + "/usr/bin"},

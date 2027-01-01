@@ -29,7 +29,17 @@ The image runs as an unprivileged user. Programs built inside it are Linux binar
 
 The repository has a `.devcontainer/` folder: "Reopen in Container" gives a Linux environment with gcc, clang and gdb.
 
+## Android and iOS
+
+Not supported. There is no Android or iOS target, and Tenaxo has no access to what a mobile app needs (installed apps, permissions,
+USB, the keystore, the UI): write the app in Kotlin or Swift. Tenaxo can still help around it, for example a program on a server
+that prepares the data the app downloads. A `.wasm` built with `--wasm` could run inside an app through a WASI runtime, but it only
+sees files, arguments and the clock, so it is rarely worth the extra moving part.
+
 ## WebAssembly
+
+`./tenaxo.py doctor` checks that this works on your machine: it compiles a tiny program to `wasm32-wasi` and, if that fails, says
+which package is missing (`wasi-libc`, `lld` or `libclang-rt-dev-wasm32` on Debian and Ubuntu).
 
 `tenaxo.py build --wasm` produces a `.wasm` (WASI) that runs anywhere: node, wasmtime or the browser. That is the portable
 output today. Programs with `use io` work too (files, arguments, clock; not http): `node tools/run-wasm.mjs prog.wasm --allow read:DIR …` turns each `read:DIR` / `write:DIR` into a WASI preopen.

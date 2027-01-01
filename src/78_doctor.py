@@ -123,14 +123,49 @@ def _doctor_check_cc_clang():
     return _doctor_ver_finding("clang", clang)
 
 
+DOCTOR_WASM_TIMEOUT = 20      # segundos para compilar el programa mínimo a WebAssembly
+
+
 def _doctor_check_wasm_clang():
-    """wasm/clang: para `build --wasm` hace falta clang con el destino wasm32-wasi y wasi-libc."""
+    """wasm/clang: para `build --wasm` hace falta clang con el destino wasm32-wasi, wasi-libc, los builtins de wasm32 y wasm-ld.
+    (v0.11, informe de un usuario) No basta con que clang esté: se compila de verdad un programa mínimo en una carpeta temporal
+    privada (que se borra) y, si falla, se dice qué paquete falta con las mismas pistas que `build --wasm` (GCC_ENV_ERRORS)."""
     import shutil
     clang = shutil.which("clang", path=_safe_path_var())
     if clang is None:
         return ("warning", "no se encuentra clang",
                 "para `build --wasm` hace falta clang: instálalo (apt install clang lld wasi-libc libclang-rt-dev-wasm32)")
-    return _doctor_ver_finding("clang", clang)
+    ver = _doctor_ver_finding("clang", clang)
+    if ver[0] != "ok":
+        return ver
+    d = tempfile.mkdtemp(prefix="tenaxo-doctor-")
+    try:
+        os.chmod(d, 0o700)
+        with open(os.path.join(d, "p.c"), "w") as fh:
+            fh.write("#include <stdio.h>\nint main(void) { puts(\"ok\"); return 0; }\n")
+        try:
+            p = subprocess.Popen([clang, *WASM_FLAGS, "-O1", "p.c", "-o", "p.wasm"], cwd=d, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=_c_env(), start_new_session=True)
+        except OSError as e:
+            return ("warning", f"no se pudo ejecutar clang: {e.strerror or e}", "comprueba la instalación de clang")
+        try:
+            _, err = p.communicate(timeout=DOCTOR_WASM_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.communicate()
+            return ("warning", f"clang no termina de compilar a WebAssembly ({DOCTOR_WASM_TIMEOUT} s)",
+                    "comprueba la instalación de clang y wasi-libc")
+        if p.returncode == 0 and os.path.isfile(os.path.join(d, "p.wasm")):
+            return ("ok", f"{ver[1]}: compila a WebAssembly (wasm32-wasi)", "")
+        text = (err or b"").decode("utf-8", "replace")
+        hint = next((h for pat, h in GCC_ENV_ERRORS if pat in text), None)
+        return ("warning", "clang no puede compilar a WebAssembly: `build --wasm` fallará",
+                hint or "instala lo que falta para wasm32-wasi (p. ej. apt install lld wasi-libc libclang-rt-dev-wasm32)")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def _doctor_check_cache():

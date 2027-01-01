@@ -203,7 +203,8 @@ Written in Tenaxo, each module checked against Python. Copy one into your projec
 
 ## Good to know
 
-- **Platforms.** Linux with glibc: x86-64 (gcc 11, 12, 13, 14, 16 and clang) and ARM64 (gcc 13). The full test battery runs in CI with gcc 16. macOS and Windows: through Docker or WSL ([docs/PLATFORMS.md](docs/PLATFORMS.md)).
+- **Platforms.** Linux with glibc: x86-64 (gcc 11, 12, 13, 14, 16 and clang) and ARM64 (gcc 13). The full test battery runs in CI with gcc 16. macOS and Windows: through Docker or WSL. Android and iOS: not supported ([docs/PLATFORMS.md](docs/PLATFORMS.md)).
+- **What it is for.** Command-line tools, data processing with exact money, small web services, and code whose I/O you want to limit. Not for mobile apps (no Android/iOS target or platform APIs) or GUIs, and not yet for anything where an unaudited compiler is a risk.
 - **Messages in English or Spanish.** They follow `--lang`, `TENAXO_LANG` or your locale. The specification and the code comments are in Spanish; error codes are stable.
 - **How it is checked.** Every feature goes through rounds of independent AI reviewers that try to break it, until they find nothing left to fix, plus a battery of about 4,700 tests with fuzzers, ASan and UBSan.
 - **Known limits** are listed in `SPEC.md`, section 5 («Límites»). What changed in each version: [CHANGELOG.md](CHANGELOG.md).
