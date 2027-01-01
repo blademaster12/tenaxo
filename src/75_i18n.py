@@ -28,12 +28,18 @@ Usage:
   tenaxo.py fmt   file.tnax [--check] [--write]   format (stdout; --check: exit 1 if it would change; --write: atomic)
   tenaxo.py test  file.tnax [--allow CAP]... [--filter=TEXT] [--jobs=N]   run the `test fn`s (one process per test; N at a time)
   tenaxo.py doc   file.tnax [--json]     Markdown reference of the module's `pub` items (signatures and comments)
+  tenaxo.py explain KNNN [--json]       what an error code means, a wrong and a right example, and how to fix it
+  tenaxo.py doctor [--json]     check the machine: what is missing to compile and how to fix it (compiles nothing)
   tenaxo.py new   NAME   create the folder NAME with a minimal project (main.tnax, lib.tnax, tests.tnax, README.md, .gitignore)
+  tenaxo.py self-update [--version vX.Y.Z] [--rollback] [--list] [--json]   install the latest published version (or the given one) in
+                                       $TENAXO_HOME (or ~/.local/share/tenaxo) and point current at it; --rollback goes back to the previous one
   tenaxo.py check|test DIR/lib/m.tnax --root DIR   the file is a module of project DIR: its `import`s are looked up from DIR
 Options: --sanitize (ASan+UBSan, for testing), --mem-limit=MB (16..1024, default 1024; only run, build and test),
           --debug (with run, build and test: show gcc's output if the generated C fails, and gcc warnings that are not errors), --json (all subcommands),
           --fast (run, build and test: compile without optimizing, faster while developing),
+          --deny-warnings (run, build, check and test: if there are compiler warnings, they are printed and the exit code is 1),
           --wasm (build: WebAssembly WASI with clang, e.g. node tools/run-wasm.mjs or wasmtime; `use io` works, http does not),
+          --timings (check, c, run, build and test: measures the time of each phase and writes it at the end to stderr: "timings: lex 1.2 ms · ..."),
           --lang=en|es (language of the messages; default: TENAXO_LANG, else the locale: Spanish for es_*, English otherwise)
 Environment: TENAXO_CC=gcc|clang (C compiler; gcc by default), TENAXO_NO_CACHE=1 (do not use the binary cache in ~/.cache/tenaxo),
           TENAXO_LANG=en|es

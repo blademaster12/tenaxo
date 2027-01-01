@@ -350,7 +350,17 @@ WASM_FLAGS = ["--target=wasm32-wasi", "-mtail-call", "-Wno-unknown-warning-optio
 
 def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False, links=()):
     """Compila `csrc` en la carpeta temporal privada `d`: prog.c -> prog. Ninguna ruta del usuario llega a gcc: su carpeta actual es `d`
-    y sus argumentos son fijos (opciones de CFLAGS, `prog.c`, `prog`). Lanza EnvProblem si el fallo es del equipo."""
+    y sus argumentos son fijos (opciones de CFLAGS, `prog.c`, `prog`). Lanza EnvProblem si el fallo es del equipo.
+    (v0.11) --timings: la fase es `cc` (gcc/clang) o `cache` (el binario salió de la caché)."""
+    _cc_t0 = time.perf_counter() if TIMINGS_ON else 0.0
+    try:
+        return _build_c(csrc, d, _cc_t0, sanitize=sanitize, mem_mb=mem_mb, fast=fast, wasm=wasm, debug_info=debug_info, links=links)
+    finally:
+        if TIMINGS_ON and "cc" not in TIMINGS and "cache" not in TIMINGS:
+            timings_add("cc", (time.perf_counter() - _cc_t0) * 1000.0)
+
+
+def _build_c(csrc, d, _cc_t0, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_info=False, links=()):
     gcc = find_gcc() if not wasm else find_clang_wasm()
     flags = list(CFLAGS)
     if not STRICT_C:
@@ -386,6 +396,9 @@ def build_c(csrc, d, sanitize=False, mem_mb=None, fast=False, wasm=False, debug_
         except OSError:
             cdir = None
     if cdir and _cache_get(cdir, key, os.path.join(d, "prog")):
+        # (v0.11) --timings: el binario salió de la caché: la fase es `cache`, no `cc`
+        if TIMINGS_ON:
+            timings_add("cache", (time.perf_counter() - _cc_t0) * 1000.0)
         return subprocess.CompletedProcess([], 0, "", "")
 
     def limits():
@@ -591,9 +604,18 @@ def safe_path(p):
     return vis(raw_path(p))
 
 
+JSON_SCHEMA_VERSION = 1
+
 def print_json(obj):
     """Una línea JSON en stdout, en UTF-8. Los controles que JSON permite sin escapar (C1, bidi...) salen como \\uNNNN: mismo valor, sin
-    llegar a la terminal."""
+    llegar a la terminal.
+    (v0.11) Cada objeto lleva "schemaVersion": JSON_SCHEMA_VERSION al final (SPEC §5f): sube solo si cambia o desaparece un campo
+    que ya existía; añadir campos nuevos no lo cambia.
+    (v0.11) Con `--timings` el objeto lleva además "timings": los milisegundos de cada fase."""
+    if isinstance(obj, dict) and "schemaVersion" not in obj:
+        obj = {**obj, "schemaVersion": JSON_SCHEMA_VERSION}
+    if TIMINGS_ON and isinstance(obj, dict):
+        obj = {**obj, "timings": timings_json()}
     text = json.dumps(obj, ensure_ascii=False)
     print(_CTL_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", text))
 
@@ -621,11 +643,52 @@ def report(e, path, as_json):
     if as_json:
         plain = lambda t: t.encode("utf-8", "backslashreplace").decode("utf-8") if t else t
         print_json({"ok": False, "file": raw_path(path), "line": line, "col": e.col,
-                    "code": e.code, "message": plain(msg), "hint": plain(hint)})
+                    "code": e.code, "message": plain(msg), "hint": plain(hint),
+                    **({"explain": f"tenaxo explain {e.code}"} if e.code in explain_table() else {})})
     else:
         print(f"{safe_path(path)}:{line}:{e.col}: error {e.code}: {safe(msg)}", file=sys.stderr)
         if hint:
             print(f"  {'ayuda' if lang() == 'es' else 'help'}: {safe(hint)}", file=sys.stderr)
+
+
+def _warn_text(msg):
+    """(v0.11) Texto de un aviso en el idioma elegido SIN traducir lo que escribió el usuario: en W001 el texto de
+    deprecated("...") va tal cual (tr() traduciría trozos que coincidan con mensajes del compilador)."""
+    m = re.fullmatch(r"('[^']*') está obsoleta: (.*)", msg, re.S)
+    if m:
+        return msg if lang() == "es" else f"{m.group(1)} is deprecated: {m.group(2)}"
+    return tr(msg)
+
+
+def report_warnings(warnings, path):
+    """(v0.11) Los avisos del compilador en stderr: `ARCHIVO:LINEA:COL: aviso W001: mensaje` (un aviso por sitio de llamada).
+    La compilación sigue: el programa funciona igual (solo cambia el código de salida si se pide --deny-warnings)."""
+    for w in warnings:
+        line = w["line"]
+        p = path
+        if line >> 24 and (line >> 24) < len(MODPATHS):     # H7: la línea lleva el índice del módulo
+            p, line = MODPATHS[line >> 24], line & 0xFFFFFF
+        msg = show(_warn_text(w["message"]))
+        if len(MODPATHS) > 1:
+            msg = clip_quotes(clip_idents(msg))
+        else:
+            msg = clip_idents(msg, IDENT_MAX)
+        msg = clip_quotes(msg, IDENT_MAX)
+        # (v0.11) «aviso» es «warning» en inglés (tr) y el mensaje va ya traducido
+        print(f"{safe_path(p)}:{line}:{w['col']}: {tr('aviso ' + w['code'])}: {safe(msg)}", file=sys.stderr)
+
+
+def warnings_json(warnings):
+    """(v0.11) Los avisos en JSON: [{"code","file","line","col","message"}] (la línea lleva el módulo si lo hay)."""
+    out = []
+    for w in warnings:
+        line = w["line"]
+        p = MODPATHS[0] if MODPATHS else ""
+        if line >> 24 and (line >> 24) < len(MODPATHS):
+            p, line = MODPATHS[line >> 24], line & 0xFFFFFF
+        out.append({"code": w["code"], "file": raw_path(p), "line": line, "col": w["col"],
+                    "message": show(_warn_text(w["message"]))})
+    return out
 
 
 def report_fault(code, msg, path, as_json, **extra):
@@ -944,15 +1007,46 @@ def doc_markdown(text, title):
         kind = {"pure fn": "fn", "fn": "fn", "struct": "struct", "enum": "enum"}[m.group(1)]
         k = j
         sig = [ln]
+        depre = ""           # (v0.11) el texto del aviso de deprecación de la fn (si lo tiene)
         if kind == "fn":
             # fmt deja la cabecera en una línea y el `{` del cuerpo en ella (también `{}` o `{  // comentario`); en una firma
             # no hay llaves, así que la firma es lo que hay antes de la primera (árbitro r1)
             sig = [ln[:ln.index("{")].rstrip() if "{" in ln else ln]
             # (v0.9) los contratos del principio del cuerpo van con la firma: son parte de lo que promete la función
+            # (v0.11) también deprecated("texto"): la fn está obsoleta
             q = j + 1
-            while "{" in ln and not ln.rstrip().endswith("}") and q < n and re.match(r"    (requires|ensures)\(", lines[q]):
-                sig.append(lines[q])
-                q += 1
+            def _parens_ok(t):
+                """¿Están equilibrados los paréntesis de la sentencia `t`? (con el lexer: los de textos y comentarios no cuentan)"""
+                try:
+                    ks = [x.val for x in lex(t) if x.kind == "op" and x.val in ("(", ")")]
+                except TenaxoError:
+                    return False
+                return ks.count("(") == ks.count(")")
+            while "{" in ln and not ln.rstrip().endswith("}") and q < n:
+                if lines[q].strip().startswith("//"):     # (árbitro v11-B r2 m1) un comentario entre `{` y los contratos
+                    if len(sig) > 1:                       # (árbitro v11-B r3 m1) entre dos contratos se muestra con ellos
+                        sig.append(lines[q])
+                    q += 1
+                    continue
+                if not re.match(r"    (requires|ensures|deprecated)\(", lines[q]):
+                    break
+                # (árbitro v11-B r2 M1) fmt reparte una sentencia larga en varias líneas: se toma entera
+                stmt, k2 = [lines[q]], q
+                while not _parens_ok("\n".join(stmt)) and k2 + 1 < n and len(stmt) < 64:
+                    k2 += 1
+                    stmt.append(lines[k2])
+                if lines[q].startswith("    deprecated("):
+                    # (v0.11) el texto del aviso: lo que va entre comillas
+                    # (árbitro v11-B M1) con el lexer: un `//` dentro del texto (una URL) no es un comentario y los
+                    # escapes (\" \\ \n…) se decodifican; en Markdown se escapan los caracteres con significado
+                    try:
+                        st = next((t for t in lex("\n".join(x.strip() for x in stmt)) if t.kind == "str"), None)
+                        txt = decode_string(st).decode("utf-8", "replace") if st is not None else ""
+                    except TenaxoError:
+                        txt = ""
+                    depre = re.sub(r"([\\`*_\[\]<>|])", r"\\\1", " ".join(txt.split()))
+                sig.extend(stmt)
+                q = k2 + 1
         else:
             # (árbitro r2) hasta que cierran las llaves (sin contar las de los comentarios): `pub struct S {}` es una línea
             def _br(t):
@@ -967,20 +1061,23 @@ def doc_markdown(text, title):
         while c >= 0 and lines[c].startswith("//"):
             cm.insert(0, lines[c][3:] if lines[c].startswith("// ") else lines[c][2:])
             c -= 1
-        entries.append((m.group(2), kind, sig, cm))
+        entries.append((m.group(2), kind, sig, cm, depre))
     if not entries:
         out += ["(sin declaraciones `pub`)" if lang() == "es" else "(no `pub` declarations)", ""]
     else:
         out += ["## " + ("Índice" if lang() == "es" else "Index"), ""]
         seen = {}
         anchors = []
-        for nm, _, _, _ in entries:     # nombres repetidos (el archivo no compila: K011) con anclas distintas, como GitHub
+        for nm, _, _, _, _ in entries:     # nombres repetidos (el archivo no compila: K011) con anclas distintas, como GitHub
             c_ = seen.get(nm.lower(), 0)
             seen[nm.lower()] = c_ + 1
             anchors.append(nm.lower() + (f"-{c_}" if c_ else ""))
-        out += [f"- [`{nm}`](#{a}) ({kd})" for (nm, kd, _, _), a in zip(entries, anchors)] + [""]
-    for nm, kd, sig, cm in entries:
+        out += [f"- [`{nm}`](#{a}) ({kd})" for (nm, kd, _, _, _), a in zip(entries, anchors)] + [""]
+    for nm, kd, sig, cm, depre in entries:
         out += [f"## {nm}", "", "```tenaxo"] + sig + ["```", ""]
+        # (v0.11) la fn está obsoleta: se avisa bajo la firma
+        if depre:
+            out += [f"**{'Obsoleta' if lang() == 'es' else 'Deprecated'}:** {depre}", ""]
         if cm:
             out += [x.rstrip() for x in cm] + [""]
     return "\n".join(out).rstrip("\n") + "\n"
@@ -1025,7 +1122,7 @@ def run_doc(path, flags, allows, prog_args):
             os.close(dfd)
     md = doc_markdown(text, os.path.basename(path))
     if as_json:
-        print(json.dumps({"ok": True, "file": safe_path(path), "markdown": md}, ensure_ascii=False))
+        print_json({"ok": True, "file": safe_path(path), "markdown": md})
     else:
         sys.stdout.write(md)
     return 0
@@ -1558,6 +1655,27 @@ def run_tests(binary, path, allows, filt, jobs=1, seed=0, cases=PROP_CASES, sand
 
 
 def main(argv):
+    """(v0.11) --timings: arranca el reloj de las fases, llama a `_main` y, al terminar, escribe la línea de tiempos en stderr.
+    Sin la opción no se mide nada (ni se nota: el registro está apagado)."""
+    cut = argv.index("--") if "--" in argv else len(argv)
+    if "--timings" not in argv[:cut]:
+        return _main(argv)
+    timings_start()
+    timings_patch()      # (v0.11) los cronómetros del lexer, el parser, los módulos y el codegen
+    try:
+        return _main(argv)
+    finally:
+        try:
+            sys.stdout.flush()
+        except StdoutError:
+            pass
+        if TIMINGS:         # sin ninguna fase medida (error de uso, opción no válida) no hay línea de tiempos
+            with _Hold():       # una señal no corta la línea de tiempos a medias
+                print(timings_line(), file=sys.stderr)
+        timings_stop()      # (árbitro v11-B F1) otra llamada a main() en el mismo proceso sin --timings no mide nada
+
+
+def _main(argv):
     # (v0.5) --lang=en|es (antes de `--`): idioma de los mensajes; gana a TENAXO_LANG y al locale
     global LANG
     cut = argv.index("--") if "--" in argv else len(argv)
@@ -1568,6 +1686,16 @@ def main(argv):
             return 2
         LANG = langs[0][7:]
         argv = [a for k, a in enumerate(argv) if not (k < cut and a.startswith("--lang"))]
+    # (v0.11) tenaxo self-update: instala versiones publicadas y puede volver atrás. No compila nada y no necesita
+    # argumentos: sus opciones (--version, --rollback, --list, --json) las lee él mismo (--version lleva su valor pegado
+    # o en el argumento siguiente).
+    if len(argv) > 1 and argv[1] == "self-update":
+        raw = argv[2:]
+        if "--" in raw or any(a == "--allow" or a.startswith("--allow=") or a == "--root" or a.startswith("--root=")
+                              for a in raw):
+            print(tr("tenaxo: `self-update` no admite --allow, --root ni `--`"), file=sys.stderr)
+            return 2
+        return run_selfupdate(raw)
     # --allow CAP / --allow=CAP (se repite): capacidades de E/S del programa (solo con `run`; ver SPEC §5b)
     rest, allows, roots, i, prog_args = [], [], [], 1, None
     while i < len(argv):
@@ -1599,12 +1727,20 @@ def main(argv):
     args = [a for a in rest if not a.startswith("--")]
     flag_list = [a for a in rest if a.startswith("--")]
     flags = set(flag_list)
-    if len(args) < 2 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc"):
+    if len(args) < 1 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc", "explain", "doctor"):
+        print(__doc__ if lang() == "es" else HELP_EN)
+        return 2
+    if len(args) < 2 and args[0] not in ("doctor", "explain"):     # (v0.11) doctor no lleva archivo; explain sin código explica su uso
         print(__doc__ if lang() == "es" else HELP_EN)
         return 2
     if any("\0" in a for a in argv):        # (imposible desde un shell; sí desde quien llame a main() como biblioteca)
         print("tenaxo: un argumento contiene un byte nulo", file=sys.stderr)
         return 2
+    if args[0] == "explain":   # (v0.11) explica un código de error: no compila nada
+        if roots or allows or prog_args is not None:
+            print(tr("tenaxo: `explain` no admite --allow, --root ni `--`"), file=sys.stderr)
+            return 2
+        return run_explain(args[1:], flag_list)
     if args[0] == "new":       # (v0.6) crea un proyecto: no compila nada, solo escribe archivos
         if len(args) != 2:
             print("tenaxo: `new` admite un solo nombre de proyecto", file=sys.stderr)
@@ -1613,6 +1749,22 @@ def main(argv):
             print("tenaxo: `new` no admite opciones (solo el nombre del proyecto)", file=sys.stderr)
             return 2
         return run_new(args[1], flags, flag_list, allows, prog_args)
+    if args[0] == "doctor":     # (v0.11) revisa el equipo: no compila, no crea nada
+        if len(args) != 1:
+            print("tenaxo: `doctor` no admite argumentos", file=sys.stderr)
+            return 2
+        if roots or allows or prog_args is not None:
+            print("tenaxo: la opción '--root' no tiene efecto con `doctor`" if roots else tr("tenaxo: `doctor` no admite --allow ni `--`"),
+                  file=sys.stderr)
+            return 2
+        for f in flag_list:      # (m5) ni una errata se ignora: solo --json vale aquí
+            if f != "--json":
+                print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
+                return 2
+        if flag_list.count("--json") > 1:      # (r2) una opción repetida no se acepta en silencio
+            print(f"tenaxo: opción repetida '{safe_path('--json')}'", file=sys.stderr)
+            return 2
+        return run_doctor(flags, flag_list, allows, prog_args)
     cmd, path = args[0], args[1]
     root = key = None
     if roots:
@@ -1625,7 +1777,7 @@ def main(argv):
             return 2
     # (m5) nada desconocido se ignora: una errata como --alow=write no puede dar un programa «sin permisos» en silencio
     for f in flag_list:
-        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
+        if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi", "--timings", "--deny-warnings") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
                 or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and (f == "--sandbox" or f.startswith(("--filter=", "--jobs=", "--seed=", "--cases=", "--clock=", "--fixtures="))))):
             print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
             return 2
@@ -1675,6 +1827,16 @@ def main(argv):
                 return 2
             continue
         if opt in ("--check", "--write", "--filter"):
+            continue
+        if opt == "--timings":       # (v0.11) los tiempos de las fases: vale en check, c, run, build y test
+            if args[0] not in ("run", "build", "test", "check", "c"):
+                print(f"tenaxo: la opción '{opt}' no tiene efecto con `{args[0]}` (solo `check`, `c`, `run`, `build` y `test` compilan algo)", file=sys.stderr)
+                return 2
+            continue
+        if opt == "--deny-warnings":     # (v0.11) los avisos del compilador hacen salir con 1
+            if args[0] not in ("run", "build", "check", "test"):
+                print(f"tenaxo: la opción '{opt}' no tiene efecto con `{args[0]}` (solo `run`, `build`, `check` y `test`)", file=sys.stderr)
+                return 2
             continue
         if opt != "--json" and args[0] not in ("run", "build", "test"):
             print(f"tenaxo: la opción '{opt}' no tiene efecto con `{args[0]}` (solo `run`, `build` y `test` compilan el binario)", file=sys.stderr)
@@ -1759,6 +1921,15 @@ def main(argv):
     except Exception as e:  # nunca mostrar trazas internas
         report_k900(e, path, as_json)
         return 3
+    # (v0.11) avisos del compilador (W001: llamada a una fn obsoleta): se escriben en stderr y la compilación sigue.
+    # Con --deny-warnings el programa no se ejecuta ni se escribe nada y el código de salida es 1.
+    warns = LAST_WARNINGS
+    if warns:
+        report_warnings(warns, path)
+    if warns and "--deny-warnings" in flags:
+        if cmd == "check" and as_json:
+            print_json({"ok": False, "file": raw_path(path), "warnings": warnings_json(warns)})
+        return 1
     if cmd == "build":
         for mp in LAST_MODULES:      # H7: el binario tampoco puede pisar el fuente de un módulo
             try:
@@ -1769,7 +1940,8 @@ def main(argv):
                 pass
     if cmd == "check":
         if as_json:
-            print_json({"ok": True, "file": raw_path(path), **({"modules": [raw_path(m) for m in LAST_MODULES]} if LAST_MODULES else {})})
+            print_json({"ok": True, "file": raw_path(path), **({"modules": [raw_path(m) for m in LAST_MODULES]} if LAST_MODULES else {}),
+                        **({"warnings": warnings_json(warns)} if warns else {})})
         else:
             print(f"{safe_path(path)}: OK" + (f" ({len(LAST_MODULES)} módulos)" if LAST_MODULES else ""))
         return 0
@@ -1861,29 +2033,32 @@ def build_and_go(cmd, path, csrc, out, flags, allows, prog_args, mem_mb, as_json
             print(vis(r.stderr, keep="\n\t"), file=sys.stderr)       # avisos de gcc que no son errores (FLOW_WARNINGS)
         if cmd == "build":
             try:
-                install_binary(binary, out)
+                with Phase("install"):      # (v0.11) --timings: la colocación del binario en su sitio
+                    install_binary(binary, out)
             except OSError as e:
                 print(f"tenaxo: no se puede escribir el binario en {safe_path(out)}: {e.strerror or e}", file=sys.stderr)
                 return 2
             print(tr_line(f"binario: {safe_path(out)}"))
             return 0
         if cmd == "test":
-            return run_tests(binary, path, allows, [f.split("=", 1)[1] for f in flags if f.startswith("--filter=")],
-                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--jobs=")), 1),
-                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--seed=")), 0),
-                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--cases=")), PROP_CASES),
-                             "--sandbox" in flags,
-                             next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--clock=")), TEST_CLOCK),
-                             next((f.split("=", 1)[1] for f in flags if f.startswith("--fixtures=")), None))
+            with Phase("tests"):        # (v0.11) --timings: la ejecución de los tests
+                return run_tests(binary, path, allows, [f.split("=", 1)[1] for f in flags if f.startswith("--filter=")],
+                                 next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--jobs=")), 1),
+                                 next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--seed=")), 0),
+                                 next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--cases=")), PROP_CASES),
+                                 "--sandbox" in flags,
+                                 next((int(f.split("=", 1)[1]) for f in flags if f.startswith("--clock=")), TEST_CLOCK),
+                                 next((f.split("=", 1)[1] for f in flags if f.startswith("--fixtures=")), None))
         sys.stdout.flush()
-        try:
-            p = spawn([binary] + [x for a in allows for x in ("--allow", a)] + (["--"] + prog_args if prog_args is not None else []), False)
-        except OSError as e:
-            raise cannot_exec(e, binary) from None
-        try:
-            rc = p.wait()
-        finally:
-            kill_child(p)
+        with Phase("run"):      # (v0.11) --timings: la ejecución del programa
+            try:
+                p = spawn([binary] + [x for a in allows for x in ("--allow", a)] + (["--"] + prog_args if prog_args is not None else []), False)
+            except OSError as e:
+                raise cannot_exec(e, binary) from None
+            try:
+                rc = p.wait()
+            finally:
+                kill_child(p)
         if rc < 0:
             print(f"tenaxo: el programa terminó por la señal {-rc}", file=sys.stderr)
             return 75

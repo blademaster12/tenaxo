@@ -10,35 +10,50 @@ Uso:
   tenaxo.py fmt   archivo.tnax [--check] [--write]   formatea (stdout; --check: código 1 si cambiaría; --write: atómico)
   tenaxo.py test  archivo.tnax [--allow CAP]... [--filter=TEXTO] [--jobs=N]   ejecuta los `test fn` (un proceso por test; N a la vez)
   tenaxo.py doc   archivo.tnax [--json]  referencia en Markdown de lo `pub` del módulo (firmas y comentarios)
+  tenaxo.py explain KNNN [--json]       qué significa un código de error, un ejemplo mal y bien, y cómo arreglarlo
+  tenaxo.py doctor [--json]   revisa el equipo: qué falta para compilar y cómo arreglarlo (no compila nada)
   tenaxo.py new   NOMBRE   crea la carpeta NOMBRE con un proyecto mínimo (main.tnax, lib.tnax, tests.tnax, README.md, .gitignore)
+  tenaxo.py self-update [--version vX.Y.Z] [--rollback] [--list] [--json]   instala la última versión publicada (o la indicada) en
+                                       $TENAXO_HOME (o ~/.local/share/tenaxo) y deja current apuntando a ella; --rollback vuelve a la anterior
   tenaxo.py check|test DIR/lib/m.tnax --root DIR   el archivo es un módulo del proyecto DIR: sus `import` se buscan desde DIR
 Opciones: --sanitize (ASan+UBSan, para pruebas), --mem-limit=MB (16..1024, por defecto 1024; solo run, build y test),
           --debug (con run, build y test: muestra la salida de gcc si falla el C generado y los avisos de gcc que no son error), --json (todos los subcomandos),
           --fast (run, build y test: compila sin optimizar, para ir más rápido mientras se desarrolla),
+          --deny-warnings (run, build, check y test: si hay avisos del compilador, se escriben y el código de salida es 1),
           --wasm (build: WebAssembly WASI con clang, p. ej. node tools/run-wasm.mjs o wasmtime; con `use io`, sin http),
+          --timings (check, c, run, build y test: mide el tiempo de cada fase y lo escribe al final en stderr: «tiempos: lex 1.2 ms · ...»),
           --lang=en|es (idioma de los mensajes; por defecto TENAXO_LANG o, si no, el locale: español con es_*, inglés con los demás)
 Entorno: TENAXO_CC=gcc|clang (compilador de C; gcc por defecto), TENAXO_NO_CACHE=1 (no usar la caché de binarios de ~/.cache/tenaxo),
           TENAXO_LANG=en|es
 Códigos de salida: 0 bien; 1 error de compilación o test fallido; 2 uso incorrecto; 3 fallo interno de Tenaxo; 69 falta algo en el equipo (K903: gcc,
           carpeta temporal); 70 error de ejecución; 74 no se pudo escribir la salida; 75 programa muerto por una señal; 128+N señal N a tenaxo.py. SPEC §6.
 """
-import _signal, posix, sys
+try:        # (v0.11, batería g2/m6) un Ctrl-C mientras se ponen los manejadores (antes de `_signal.signal(SIGINT, …)`) también
+    # sale con 130 y el aviso, no con una traza de KeyboardInterrupt
+    import _signal, posix, sys
 
 
-def _early(sig, _frame):
-    """(m6 de la auditoría global r2) Señal mientras aún se cargan los módulos: no hay hijos ni temporales, se sale sin más."""
+    def _early(sig, _frame):
+        """(m6 de la auditoría global r2) Señal mientras aún se cargan los módulos: no hay hijos ni temporales, se sale sin más."""
+        try:
+            posix.write(2, f"tenaxo: interrumpido por la señal {sig}\n".encode())
+        except OSError:
+            pass
+        posix._exit(128 + sig)
+
+
+    if __name__ == "__main__":      # lo primero que se ejecuta: ni una importación antes (cada una es una ocasión para un KeyboardInterrupt)
+        for _s in (_signal.SIGINT, _signal.SIGTERM, _signal.SIGHUP, _signal.SIGQUIT):
+            if _signal.getsignal(_s) != _signal.SIG_IGN:        # (nohup: una señal ignorada se sigue ignorando)
+                _signal.signal(_s, _early)
+
+except KeyboardInterrupt:
+    import posix as _posix
     try:
-        posix.write(2, f"tenaxo: interrumpido por la señal {sig}\n".encode())
+        _posix.write(2, "tenaxo: interrumpido por la señal 2\n".encode())
     except OSError:
         pass
-    posix._exit(128 + sig)
-
-
-if __name__ == "__main__":      # lo primero que se ejecuta: ni una importación antes (cada una es una ocasión para un KeyboardInterrupt)
-    for _s in (_signal.SIGINT, _signal.SIGTERM, _signal.SIGHUP, _signal.SIGQUIT):
-        if _signal.getsignal(_s) != _signal.SIG_IGN:        # (nohup: una señal ignorada se sigue ignorando)
-            _signal.signal(_s, _early)
-
+    _posix._exit(130)
 
 def _std_only():
     """(r5) Solo se importa de la biblioteca estándar: ni de la carpeta de tenaxo.py, ni de PYTHONPATH (una entrada vacía o relativa es la
@@ -64,7 +79,7 @@ if __name__ == "__main__":      # antes de la primera importación que no es int
 # ----8<---- (v0.5) tools/bundle.py: lo que sigue va dentro de _TENAXO_SRC (ver _boot) ----8<----
 import json, os, re, subprocess, tempfile
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 DEC_SCALE = 10 ** 12
 DEC_DIGITS = 12
 INT_MAX = 2 ** 63 - 1
@@ -80,7 +95,9 @@ MAX_CHAIN = 500
 MAX_AST_DEPTH = 1500
 MAX_TOKENS = 120_000
 RESERVED = {"None", "Some", "Ok", "Err", "print", "read_line", "text", "dec", "int", "len", "get",
-            "push", "set", "parse_int", "parse_dec", "round", "main"}
+            "push", "set", "parse_int", "parse_dec", "round", "main",
+            # (v0.11) deprecated("texto"): el aviso de que una fn está obsoleta (como requires/ensures, al principio del cuerpo)
+            "deprecated"}
 
 
 class TenaxoError(Exception):

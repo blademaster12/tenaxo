@@ -7,7 +7,7 @@
 5) fuzzing del compilador: nunca traza interna, nunca C inválido
 Uso: python3 tests/run_tests.py [--fuzz N] [--shard K/N] [--skip a,b] [--only a,b] [--list]
 """
-import atexit, json, os, random, shutil, signal, subprocess, sys, tempfile, time
+import atexit, json, os, random, re, shutil, signal, subprocess, sys, tempfile, time
 
 # Todo lo temporal de la batería (y de los tenaxo.py que lanza, vía TMPDIR) va a una sola carpeta que se borra
 # al salir, pase lo que pase: fallo de una prueba, excepción, Ctrl-C, SIGTERM, SIGHUP o SIGQUIT.
@@ -5713,7 +5713,14 @@ def g2_start_signals():
         _, err = p.communicate(timeout=60)
         # (mientras Python lee tenaxo.py, antes de ejecutar su primera línea, el proceso muere por la propia señal: la shell ve 128+N)
         # y antes aún, mientras arranca el propio intérprete, es Python quien falla («Fatal Python error: init…»): SPEC §6
-        good = (p.returncode in (0, 128 + sig, -sig) and b"Traceback" not in err) or b"Fatal Python error: init" in err
+        # (v0.11) y si Ctrl-C llega mientras Python aún analiza tenaxo.py (antes de su línea 1: «line 0, in <module>»), Python escribe
+        # KeyboardInterrupt y muere por la señal: es lo que documenta SPEC §5 («Durante el arranque»); solo eso, y solo con SIGINT
+        # (también mientras arranca el propio intérprete: marcos «<frozen …>»). Ningún marco puede ser código de Tenaxo ya en marcha.
+        marcos = re.findall(rb'File "([^"]+)", line (\d+)', err)
+        pre = (sig == signal.SIGINT and p.returncode == -sig and err.rstrip().endswith(b"KeyboardInterrupt")
+               and err.count(b"Traceback") == 1 and marcos
+               and all(f.startswith(b"<frozen ") or (f.endswith(b"tenaxo.py") and n == b"0") for f, n in marcos))
+        good = (p.returncode in (0, 128 + sig, -sig) and b"Traceback" not in err) or b"Fatal Python error: init" in err or pre
         seen.setdefault((p.returncode, good), []).append((i, err[-100:]))
     check("g2/m6/barrido de instantes", all(g for _, g in seen), repr({k: v[:2] for k, v in seen.items() if not k[1]}))
     prog = f"""
@@ -7292,6 +7299,1328 @@ def v10_random_token():
     check("v10/random_token/sin-use-io", r.returncode == 1 and b"K043" in r.stdout, repr(r.stdout[-200:]))
 
 
+def v11_kv():
+    """v0.11: std/kv.tnax con sello de integridad: la cabecera `tenaxo-kv 2 <suma>` lleva el FNV-1a de 64 bits
+    de lo que va detrás; un byte cambiado dentro de un valor se detecta, el formato viejo (sin sello) sigue
+    cargando y una versión desconocida da error. La suma se comprueba contra un oráculo en Python."""
+    M64 = (1 << 64) - 1
+
+    def fnv1a64(b):
+        """El FNV-1a de 64 bits de los bytes b (el mismo que calcula std/kv.tnax)."""
+        h = 0xcbf29ce484222325
+        for x in b:
+            h ^= x
+            h = (h * 0x100000001b3) & M64
+        return "%016x" % h
+
+    def cabecera(cuerpo):
+        """La cabecera con sello del cuerpo (que va detrás de la cabecera)."""
+        return "tenaxo-kv 2 " + fnv1a64(cuerpo.encode("utf-8")) + "\n"
+
+    def cabecera_lit(cuerpo):
+        """La cabecera con sello, con el salto de línea escrito como `\\n` (para un literal de Tenaxo)."""
+        return "tenaxo-kv 2 " + fnv1a64(cuerpo.encode("utf-8")) + "\\n"
+
+    def esc(t):
+        """El escape del formato de kv (el mismo que hace std/kv.tnax)."""
+        return t.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+
+    def una_linea(t):
+        """El texto en una línea: los saltos de línea se escriben como `\\n` (para comparar)."""
+        return t.replace("\r", "\\r").replace("\n", "\\n")
+
+    tmp = tempfile.mkdtemp(prefix="v11kv")
+    try:
+        os.makedirs(os.path.join(tmp, "lib"))
+        shutil.copyfile(os.path.join(ROOT, "std", "kv.tnax"), os.path.join(tmp, "lib", "kv.tnax"))
+        # los archivos de datos que prueba el programa
+        cuerpo_ok = "a\t1\nb\tdos\n"
+        archivos = {
+            "nuevo.kv": cabecera(cuerpo_ok) + cuerpo_ok,
+            "viejo.kv": "#tenaxo-kv 1\na\t1\nb\tdos\n",
+            "danado.kv": cabecera(cuerpo_ok) + "a\t1\nb\tdosX\n",   # un byte cambiado DENTRO de un valor
+            "truncado.kv": cabecera(cuerpo_ok) + "a\t1\n",           # archivo truncado
+            "v9.kv": "tenaxo-kv 9 " + fnv1a64(cuerpo_ok.encode("utf-8")) + "\n" + cuerpo_ok,
+        }
+        for nombre, contenido in archivos.items():
+            with open(os.path.join(tmp, nombre), "w", encoding="utf-8") as fh:
+                fh.write(contenido)
+        prog = "\n".join([
+            "use io",
+            'import "lib/kv.tnax" as kv',
+            "",
+            "// esc(t): el texto en una línea (los saltos de línea como \\n), para poder compararlo",
+            "fn esc(t: Text) -> Text {",
+            "    return replace(replace(t, \"\\r\", \"\\\\r\"), \"\\n\", \"\\\\n\")",
+            "}",
+            "",
+            "fn linea(ctx: Ctx, s: Text) {",
+            "    match write_line(ctx, s) { Ok(_) => { } Err(_) => { } }",
+            "}",
+            "",
+            "fn probar(ctx: Ctx, nombre: Text, t: Text) {",
+            "    match kv.decode(t) {",
+            "        Ok(m) => { linea(ctx, nombre + \"|OK|\" + esc(text(m))) }",
+            "        Err(e) => { linea(ctx, nombre + \"|ERR|\" + e) }",
+            "    }",
+            "}",
+            "",
+            "fn cargar(ctx: Ctx, nombre: Text, ruta: Text) {",
+            "    match kv.load(ctx, ruta) {",
+            "        Ok(m) => { linea(ctx, nombre + \"|OK|\" + esc(text(m))) }",
+            "        Err(e) => { linea(ctx, nombre + \"|ERR|\" + e) }",
+            "    }",
+            "}",
+            "",
+            "fn main(ctx: Ctx) {",
+            "    // (1) ida y vuelta: encode/decode",
+            "    let m = {\"a\": \"1\", \"b\\t\": \"x\\ny\", \"\": \"z\\\\w\", \"ñ\": \"€\"}",
+            "    linea(ctx, \"encode|OK|\" + esc(kv.encode(m)))",
+            "    match kv.decode(kv.encode(m)) {",
+            "        Ok(d) => { linea(ctx, \"vuelta|OK|\" + esc(text(sort(keys(d))))) }",
+            "        Err(e) => { linea(ctx, \"vuelta|ERR|\" + e) }",
+            "    }",
+            "    linea(ctx, \"vacio|OK|\" + esc(kv.encode({})))",
+            "    // (2) el formato viejo carga",
+            "    probar(ctx, \"viejo\", \"#tenaxo-kv 1\\na\\t1\\nb\\tdos\\n\")",
+            "    // (3) un byte cambiado dentro de un valor",
+            "    probar(ctx, \"danado\", \"" + cabecera_lit(cuerpo_ok) + "a\\t1\\nb\\tdosX\\n\")",
+            "    // (4) un archivo truncado",
+            "    probar(ctx, \"truncado\", \"" + cabecera_lit(cuerpo_ok) + "a\\t1\\n\")",
+            "    // (5) una versión desconocida",
+            "    probar(ctx, \"v9\", \"tenaxo-kv 9 " + fnv1a64(cuerpo_ok.encode("utf-8")) + "\\na\\t1\\nb\\tdos\\n\")",
+            "    // y los mismos casos desde el disco",
+            "    cargar(ctx, \"f-nuevo\", \"nuevo.kv\")",
+            "    cargar(ctx, \"f-viejo\", \"viejo.kv\")",
+            "    cargar(ctx, \"f-danado\", \"danado.kv\")",
+            "    cargar(ctx, \"f-truncado\", \"truncado.kv\")",
+            "    cargar(ctx, \"f-v9\", \"v9.kv\")",
+            "    cargar(ctx, \"f-no-existe\", \"no-existe.kv\")",
+            "}",
+            "",
+        ])
+        with open(os.path.join(tmp, "main.tnax"), "w", encoding="utf-8") as fh:
+            fh.write(prog)
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tenaxo.py"), "run", "main.tnax",
+                            "--allow", "read:" + tmp, "--allow", "write:" + tmp,
+                            "--allow", "write", "--allow", "stderr"],
+                           cwd=tmp, capture_output=True, text=True, timeout=600)
+        check("v11/kv/run", r.returncode == 0, repr((r.returncode, r.stderr[-400:])))
+        if r.returncode != 0:
+            return
+        got = {}
+        for l in [x for x in r.stdout.split("\n") if x != ""]:
+            partes = l.split("|", 2)
+            if len(partes) == 3:
+                got[partes[0]] = (partes[1], partes[2])
+
+        # (1) ida y vuelta: el encode lleva la cabecera con la suma, y decode(encode(m)) es m
+        mapa = {"a": "1", "b\t": "x\ny", "": "z\\w", "ñ": "€"}
+        cuerpo_m = "".join(esc(k) + "\t" + esc(mapa[k]) + "\n"
+                           for k in sorted(mapa, key=lambda x: x.encode("utf-8")))
+        esperado_encode = una_linea(cabecera(cuerpo_m) + cuerpo_m)
+        check("v11/kv/ida-y-vuelta/encode", got.get("encode") == ("OK", esperado_encode),
+              repr((got.get("encode"), esperado_encode)))
+        claves = sorted(mapa, key=lambda x: x.encode("utf-8"))
+        # text() imprime el texto entre comillas y escapa los saltos de línea y los tabuladores
+        esperado_claves = "'[" + ", ".join('"%s"' % k.replace("\t", "\\t") for k in claves) + "]'"
+        check("v11/kv/ida-y-vuelta/decode", got.get("vuelta", ("", "")) == ("OK", esperado_claves),
+              repr((got.get("vuelta"), esperado_claves)))
+        check("v11/kv/ida-y-vuelta/vacio", got.get("vacio") == ("OK", una_linea(cabecera(""))),
+              repr(got.get("vacio")))
+        # (2) el formato viejo (sin sello) carga igual
+        check("v11/kv/formato-viejo", got.get("viejo") == ("OK", "'{\"a\": \"1\", \"b\": \"dos\"}'"),
+              repr(got.get("viejo")))
+        # (3) un byte cambiado dentro de un valor
+        check("v11/kv/danado", got.get("danado", ("", "")) == ("ERR", "kv: archivo dañado (la suma no coincide)"), repr(got.get("danado")))
+        # (4) un archivo truncado
+        check("v11/kv/truncado", got.get("truncado", ("", ""))[0] == "ERR", repr(got.get("truncado")))
+        # (5) una versión desconocida
+        check("v11/kv/version-desconocida", got.get("v9", ("", "")) == ("ERR", "kv: versión de formato desconocida"), repr(got.get("v9")))
+        # los mismos casos leídos del disco
+        check("v11/kv/disco/nuevo", got.get("f-nuevo", ("", ""))[0] == "OK", repr(got.get("f-nuevo")))
+        check("v11/kv/disco/viejo", got.get("f-viejo", ("", ""))[0] == "OK", repr(got.get("f-viejo")))
+        check("v11/kv/disco/danado", got.get("f-danado", ("", "")) == ("ERR", "kv: archivo dañado (la suma no coincide)"), repr(got.get("f-danado")))
+        check("v11/kv/disco/truncado", got.get("f-truncado", ("", ""))[0] == "ERR", repr(got.get("f-truncado")))
+        check("v11/kv/disco/v9", got.get("f-v9", ("", "")) == ("ERR", "kv: versión de formato desconocida"), repr(got.get("f-v9")))
+        check("v11/kv/disco/no-existe", got.get("f-no-existe", ("", ""))[0] == "OK", repr(got.get("f-no-existe")))
+        # el sello que escribe Tenaxo es el que calcula Python: la cabecera del archivo nuevo es la del oráculo
+        check("v11/kv/sello-coincide", archivos["nuevo.kv"].startswith(cabecera(cuerpo_ok)), repr(archivos["nuevo.kv"]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
+# (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
+def v11_schema():
+    """(v0.11) Toda salida --json lleva "schemaVersion": 1 (SPEC §5f): check ok y con error, fmt, doc y fallo de lectura."""
+    tmp = tempfile.mkdtemp(prefix="v11s")
+    ok_f = os.path.join(tmp, "ok.tnax")
+    open(ok_f, "w").write('fn main() {\n    print("hola")\n}\n')
+    bad_f = os.path.join(tmp, "mal.tnax")
+    open(bad_f, "w").write("fn main() {\n    print(x)\n}\n")
+    for name, args in (("check-ok", ["check", ok_f, "--json"]), ("check-error", ["check", bad_f, "--json"]),
+                       ("fmt", ["fmt", ok_f, "--check", "--json"]), ("doc", ["doc", ok_f, "--json"]),
+                       ("no-existe", ["check", os.path.join(tmp, "no.tnax"), "--json"])):
+        r = run(args)
+        try:
+            j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+        except Exception:
+            j = {}
+        check(f"v11/schema/{name}", j.get("schemaVersion") == 1 and "ok" in j, r.stdout[:200])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _re_sin_comentario(l):
+    """Una línea de Tenaxo sin su comentario `//` (los `//` dentro de un texto entre comillas no cuentan)."""
+    i = l.find("//")
+    while i >= 0 and l[:i].count('"') % 2:
+        i = l.find("//", i + 2)
+    return (l[:i] if i >= 0 else l).rstrip()
+
+
+def v11_explain():
+    """(v0.11) tenaxo explain KNNN: todo código K que aparece en src/ tiene explicación en es y en; los ejemplos con
+    "check": true dan ese código (bad) y compilan (good); código desconocido = exit 2; --json; check --json lleva "explain"."""
+    import glob as _g, re
+    src = "".join(open(f, encoding="utf-8").read() for f in _g.glob(os.path.join(ROOT, "src", "*.py")))
+    codes = sorted(set(re.findall(r"K\d{3}", src)))
+    table = json.load(open(os.path.join(ROOT, "src", "explain.json"), encoding="utf-8"))
+    missing = [c for c in codes if c not in table or any(not table[c].get(l, {}).get(k) for l in ("es", "en")
+               for k in ("title", "meaning", "fix")) or not table[c].get("bad") or not table[c].get("good")]
+    check("v11/explain/todos-los-codigos", not missing and len(codes) > 90, f"faltan: {missing}")
+    extra = sorted(set(table) - set(codes))
+    check("v11/explain/sin-codigos-de-sobra", not extra, f"de sobra: {extra}")
+    tmp = tempfile.mkdtemp(prefix="v11e")
+    wrong = []
+    nocheck = []
+    for c in codes:
+        e = table.get(c)
+        if not e:
+            continue
+        if not e.get("check", True):
+            nocheck.append(c)
+            # (árbitro v11-C1 6) aunque el error sea de ejecución o del equipo, el ejemplo «bien» compila
+            if c not in ("K000", "K024", "K025", "K028", "K029", "K036", "K077", "K078", "K079") and not c.startswith("K9"):   # K077-K079: necesitan un módulo importado
+                f = os.path.join(tmp, f"{c}_good.tnax")
+                open(f, "w", encoding="utf-8").write(e["good"])
+                r = run(["check", f, "--json"])
+                try:
+                    j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+                except Exception:
+                    j = {}
+                if j.get("ok") is not True:
+                    wrong.append(f"{c}/good(check:false)->{j.get('code')}")
+                # (árbitro v11-C1 r2 R2-1) los de ejecución: el «mal» también compila (el error sale al ejecutar)
+                if c != "K085":
+                    f = os.path.join(tmp, f"{c}_bad.tnax")
+                    open(f, "w", encoding="utf-8").write(e["bad"])
+                    r = run(["check", f, "--json"])
+                    try:
+                        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+                    except Exception:
+                        j = {}
+                    if j.get("ok") is not True:
+                        wrong.append(f"{c}/bad(check:false)->{j.get('code')}")
+            continue
+        for kind, want in (("bad", c), ("good", None)):
+            f = os.path.join(tmp, f"{c}_{kind}.tnax")
+            open(f, "w", encoding="utf-8").write(e[kind])
+            r = run(["check", f, "--json"])
+            try:
+                j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+            except Exception:
+                j = {}
+            if (want and j.get("code") != want) or (not want and j.get("ok") is not True):
+                wrong.append(f"{c}/{kind}->{j.get('code') or j.get('ok')}")
+    check("v11/explain/ejemplos-verificados", not wrong, ", ".join(wrong[:20]))
+    check("v11/explain/pocos-sin-comprobar", len(nocheck) <= 25, f"{len(nocheck)}: {nocheck}")
+    # (árbitro v11-C1 r3 R3-1) los ejemplos en español son el mismo programa con los comentarios traducidos
+    sin_com = lambda t: "\n".join(_re_sin_comentario(l) for l in t.split("\n"))
+    dif = [f"{c}/{k}" for c, e in table.items() for k in ("bad", "good") if e["es"].get(k) and sin_com(e["es"][k]) != sin_com(e[k])]
+    check("v11/explain/ejemplos-es-mismo-codigo", not dif and any(e["es"].get("bad") for e in table.values()), ", ".join(dif[:10]))
+    r = run(["explain", "K096", "--lang=es"])
+    check("v11/explain/ejemplos-es-se-muestran", "el puerto ya está en uso" in r.stdout.decode(), r.stdout[-300:])
+    r = run(["explain", "K020"])
+    check("v11/explain/humano", r.returncode == 0 and b"K020" in r.stdout and r.stdout.count(b"fn main") >= 2, r.stdout[:200])
+    r = run(["explain", "K020", "--json", "--lang=en"])
+    j = json.loads(r.stdout or b"{}")
+    check("v11/explain/json", r.returncode == 0 and j.get("code") == "K020" and j.get("schemaVersion") == 1
+          and j.get("title") == table["K020"]["en"]["title"], r.stdout[:200])
+    r = run(["explain", "K999"])
+    check("v11/explain/desconocido", r.returncode == 2 and not r.stdout, r.stderr[:200])
+    r = run(["explain", "20", "--lang=es"])
+    check("v11/explain/sugerencia", r.returncode == 2 and b"K020" in r.stderr, r.stderr[:200])
+    r = run(["explain"])
+    check("v11/explain/sin-codigo", r.returncode == 2)
+    r = run(["explain", "K020", "--sanitize"])
+    check("v11/explain/opcion-rechazada", r.returncode == 2, r.stderr[:200])
+    f = os.path.join(tmp, "mal.tnax")
+    open(f, "w").write("fn main() {\n    print(x)\n}\n")
+    r = run(["check", f, "--json"])
+    j = json.loads(r.stdout or b"{}")
+    check("v11/explain/check-json-lo-cita", j.get("explain") == "tenaxo explain K020", r.stdout[:200])
+def v11_drain():
+    """(v0.11) serve(): apagado ordenado. La primera señal (SIGINT/SIGTERM) cierra el socket de escucha y drena 5 s: las
+    respuestas a medio enviar terminan, una petición a medias puede acabarse y se responde con Connection: close, y las
+    conexiones abiertas sin bytes se cierran ya. La segunda señal sale al instante. Sin señal, nada cambia."""
+    import socket
+    f = os.path.join(ROOT, "tests", "v11", "drenaje.tnax")
+    tmp = tempfile.mkdtemp(prefix="v11drain")
+    PUERTO = 18113
+
+    def arrancar(exe):
+        p = subprocess.Popen([exe, "--allow", "serve:%d" % PUERTO, "--allow", "write"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        for _ in range(200):
+            try:
+                socket.create_connection(("127.0.0.1", PUERTO), timeout=0.2).close()
+                return p
+            except OSError:
+                time.sleep(0.05)
+        p.kill()
+        p.communicate()
+        return None
+
+    def parar(p, timeout=30):
+        """Espera a que termine y devuelve (rc, stdout, stderr)."""
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, err = p.communicate()
+        return p.returncode, out, err
+
+    def leer(s):
+        out = b""
+        s.settimeout(10)
+        try:
+            while True:
+                d = s.recv(65536)
+                if not d:
+                    break
+                out += d
+        except OSError:
+            pass
+        return out
+
+    exe = os.path.join(tmp, "srv")
+    r = run(["build", f, "-o", exe], timeout=300)
+    check("v11/drain/build", r.returncode == 0, repr(r.stderr[-300:]))
+    if r.returncode:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return
+
+    # (1) petición POST a medias (cabecera con Content-Length sin el cuerpo) -> SIGTERM -> llega el resto:
+    #     la respuesta completa 200 y el proceso sale con 0
+    p = arrancar(exe)
+    if p is None:
+        check("v11/drain/arranca", False, "el servidor no arrancó")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return
+    check("v11/drain/arranca", True)
+    s = socket.create_connection(("127.0.0.1", PUERTO), timeout=5)
+    s.sendall(b"POST /eco HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n")
+    time.sleep(0.2)
+    p.send_signal(signal.SIGTERM)
+    time.sleep(0.2)
+    s.sendall(b"x=y")
+    o = leer(s)
+    s.close()
+    rc, so, se = parar(p)
+    check("v11/drain/media-peticion", o.startswith(b"HTTP/1.1 200 OK\r\n") and b"Connection: close\r\n" in o and o.endswith(b"ok x=y"), repr(o[:200]))
+    check("v11/drain/media-peticion-exit", rc == 0 and so.startswith(b"atendidas: "), repr((rc, so, se[-300:])))
+
+    # (2) tras SIGTERM no se aceptan conexiones nuevas: se rechazan o se cierran sin respuesta
+    p = arrancar(exe)
+    p.send_signal(signal.SIGTERM)
+    time.sleep(0.3)
+    try:
+        s2 = socket.create_connection(("127.0.0.1", PUERTO), timeout=2)
+        s2.settimeout(2)
+        d = s2.recv(4096)
+        s2.close()
+        check("v11/drain/nueva-rechazada", d == b"", repr(d[:80]))
+    except OSError:
+        check("v11/drain/nueva-rechazada", True)
+    rc, so, se = parar(p)
+    check("v11/drain/nueva-exit", rc == 0 and so.startswith(b"atendidas: "), repr((rc, so, se[-300:])))
+
+    # (3) una conexión abierta sin bytes no retrasa la salida más de 1 s
+    p = arrancar(exe)
+    s3 = socket.create_connection(("127.0.0.1", PUERTO), timeout=5)
+    time.sleep(0.2)
+    t0 = time.monotonic()
+    p.send_signal(signal.SIGTERM)
+    rc, so, se = parar(p)
+    dt = time.monotonic() - t0
+    s3.close()
+    check("v11/drain/vacia-rapida", rc == 0 and dt < 1.0, "%.2fs %r" % (dt, (rc, so)))
+
+    # (4) un cliente con media petición que nunca termina: se sale como mucho en ~5,5 s
+    p = arrancar(exe)
+    s4 = socket.create_connection(("127.0.0.1", PUERTO), timeout=5)
+    s4.sendall(b"POST /eco HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n")
+    time.sleep(0.2)
+    t0 = time.monotonic()
+    p.send_signal(signal.SIGTERM)
+    rc, so, se = parar(p, timeout=20)
+    dt = time.monotonic() - t0
+    s4.close()
+    check("v11/drain/plazo", rc == 0 and 4.0 <= dt <= 6.5, "%.2fs %r" % (dt, (rc, so)))
+
+    # (5) dos SIGTERM seguidos: se sale en menos de 1 s
+    p = arrancar(exe)
+    s5 = socket.create_connection(("127.0.0.1", PUERTO), timeout=5)
+    time.sleep(0.2)
+    t0 = time.monotonic()
+    p.send_signal(signal.SIGTERM)
+    p.send_signal(signal.SIGTERM)
+    rc, so, se = parar(p, timeout=20)
+    dt = time.monotonic() - t0
+    s5.close()
+    check("v11/drain/dos-senales", rc == 0 and dt < 1.0, "%.2fs %r" % (dt, (rc, so)))
+
+    # con --sanitize: el mismo caso (1) sin fugas ni errores de memoria
+    exe_s = os.path.join(tmp, "srvs")
+    r = run(["build", "--sanitize", f, "-o", exe_s], timeout=600)
+    check("v11/drain/build-sanitize", r.returncode == 0, repr(r.stderr[-300:]))
+    if r.returncode == 0:
+        p = arrancar(exe_s)
+        if p:
+            s6 = socket.create_connection(("127.0.0.1", PUERTO), timeout=5)
+            s6.sendall(b"POST /eco HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n")
+            time.sleep(0.2)
+            p.send_signal(signal.SIGTERM)
+            time.sleep(0.2)
+            s6.sendall(b"x=y")
+            o = leer(s6)
+            s6.close()
+            rc, so, se = parar(p)
+            check("v11/drain/media-peticion-sanitize",
+                  o.startswith(b"HTTP/1.1 200 OK\r\n") and o.endswith(b"ok x=y") and rc == 0 and b"ERROR" not in se and b"LeakSanitizer" not in se,
+                  repr((o[:120], rc, se[-400:])))
+def v11_docsmap():
+    """(v0.11) tools/docs_map.py: docs/MAP.md y site/llms.txt al día (--check da 0), --check detecta un cambio (da 1)
+    y cada enlace de llms.txt apunta a un archivo que existe en el repo."""
+    script = os.path.join(ROOT, "tools", "docs_map.py")
+    r = subprocess.run([sys.executable, script, "--check"], capture_output=True, text=True, timeout=60)
+    check("v11/docsmap/check-al-dia", r.returncode == 0, r.stdout[-300:] + r.stderr[-300:])
+    mapa = os.path.join(ROOT, "docs", "MAP.md")
+    llms = os.path.join(ROOT, "site", "llms.txt")
+    check("v11/docsmap/mapa-existe", os.path.isfile(mapa) and os.path.isfile(llms), "faltan MAP.md o llms.txt")
+    if not (os.path.isfile(mapa) and os.path.isfile(llms)):
+        return
+    txt_mapa = open(mapa, encoding="utf-8").read()
+    txt_llms = open(llms, encoding="utf-8").read()
+    check("v11/docsmap/aviso", "no editar a mano" in txt_mapa, txt_mapa[:120])
+    for seccion in ("# Tenaxo", "## Docs", "## Standard library", "## Examples"):
+        check(f"v11/docsmap/seccion/{seccion}", seccion in txt_llms, txt_llms[:120])
+    check("v11/docsmap/resumen", any(l.startswith("> ") for l in txt_llms.splitlines() if l), "falta la línea > resumen")
+    check("v11/docsmap/sin-rutas-locales", "/root" not in txt_llms + txt_mapa and "/home/" not in txt_llms + txt_mapa,
+          "hay una ruta local en lo generado")
+    # cada enlace de llms.txt apunta a un archivo del repo
+    enlaces = re.findall(r"\]\((https://github\.com/blademaster12/tenaxo/blob/main/[^)]+)\)", txt_llms)
+    check("v11/docsmap/hay-enlaces", len(enlaces) > 20, f"solo {len(enlaces)} enlaces")
+    faltan = [u for u in enlaces if not os.path.isfile(os.path.join(ROOT, u.split("/main/", 1)[1]))]
+    check("v11/docsmap/enlaces-existen", not faltan, f"no existen: {faltan[:5]}")
+    # --check con otra raíz: al copiar los archivos y añadir un título, debe fallar
+    tmp = tempfile.mkdtemp(prefix="v11docsmap")
+    for rel in ("README.md", "README.es.md", "SPEC.md", "DISENO.md", "CONTRIBUTING.md", "SECURITY.md",
+                "CHANGELOG.md", "AGENTS.md"):
+        shutil.copy(os.path.join(ROOT, rel), os.path.join(tmp, rel))
+    for prefijo in ("skills", "docs", "std", "ejemplos"):
+        shutil.copytree(os.path.join(ROOT, prefijo), os.path.join(tmp, prefijo))
+    os.makedirs(os.path.join(tmp, "site"), exist_ok=True)
+    shutil.copy(llms, os.path.join(tmp, "site", "llms.txt"))
+    shutil.copy(mapa, os.path.join(tmp, "docs", "MAP.md"))
+    r = subprocess.run([sys.executable, script, "--check", "--root", tmp], capture_output=True, text=True, timeout=60)
+    check("v11/docsmap/check-raiz-copia", r.returncode == 0, r.stdout[-300:] + r.stderr[-300:])
+    with open(os.path.join(tmp, "README.md"), "a", encoding="utf-8") as f:
+        f.write("\n## Un título nuevo\n")
+    r = subprocess.run([sys.executable, script, "--check", "--root", tmp], capture_output=True, text=True, timeout=60)
+    check("v11/docsmap/check-detecta-cambio", r.returncode == 1 and "MAP.md" in r.stdout, r.stdout[-300:])
+def v11_doctor():
+    """(v0.11) `tenaxo doctor` revisa el equipo: JSON con schemaVersion 1 y los checkId de siempre; sin gcc en el PATH da
+    error (salida 1); una caché de binarios abierta a otros da error; --lang=en sale en inglés."""
+    ids = ("cc/gcc", "cc/known-issues", "cc/clang", "wasm/clang", "cache/dir", "tmp/ram", "tmp/space", "locale", "python")  # (v0.11) cc/known-issues: una línea o más
+    tmp = tempfile.mkdtemp(prefix="v11doctor")
+    r = run(["doctor", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    check("v11/doctor/json", r.returncode == 0 and j.get("schemaVersion") == 1 and isinstance(j.get("checks"), list)
+          and list(dict.fromkeys(c.get("checkId") for c in j.get("checks", []))) == list(ids)
+          and j.get("summary", {}).get("ok", -1) == sum(1 for c in j.get("checks", []) if c.get("severity") == "ok")
+          and j.get("summary", {}).get("warning", -1) == sum(1 for c in j.get("checks", []) if c.get("severity") == "warning")
+          and j.get("summary", {}).get("error", -1) == sum(1 for c in j.get("checks", []) if c.get("severity") == "error")
+          and j.get("ok") is True, (r.returncode, r.stdout[:300], r.stderr[:200]))
+    rh = run(["doctor"])
+    out_h = rh.stdout.decode().splitlines()
+    check("v11/doctor/humano", rh.returncode == 0 and len(out_h) >= len(ids)
+          and all(l.startswith(("[ok]", "[aviso]", "[error] ")) for l in out_h)
+          and all(l.split(":")[0].split("] ")[-1] in ids for l in out_h), rh.stdout.decode()[:400])
+    # (1) sin gcc en el PATH: solo python3 (un enlace). El doctor sale con 1 y avisa de que falta.
+    solo = os.path.join(tmp, "solo")
+    os.makedirs(solo)
+    os.symlink(sys.executable, os.path.join(solo, "python3"))
+    env = dict(os.environ, PATH=solo)
+    env.pop("TENAXO_NO_CACHE", None)
+    r = subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, timeout=60, env=env)
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    gcc = next((c for c in j.get("checks", []) if c.get("checkId") == "cc/gcc"), {})
+    check("v11/doctor/sin-gcc", r.returncode == 1 and gcc.get("severity") == "error" and j.get("ok") is False
+          and "apt install" in (gcc.get("fix") or ""), (r.returncode, r.stdout[:300]))
+    # (2) la caché de binarios abierta a otros (0777): error con el arreglo
+    cache = os.path.join(tmp, "cache")
+    os.makedirs(os.path.join(cache, "tenaxo"))
+    os.chmod(os.path.join(cache, "tenaxo"), 0o777)
+    env = dict(os.environ, XDG_CACHE_HOME=cache)
+    env.pop("TENAXO_NO_CACHE", None)
+    r = subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, timeout=60, env=env)
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    cd_ = next((c for c in j.get("checks", []) if c.get("checkId") == "cache/dir"), {})
+    check("v11/doctor/cache-abierta", r.returncode == 1 and cd_.get("severity") == "error" and "chmod 700" in (cd_.get("fix") or ""),
+          (r.returncode, r.stdout[:300]))
+    # (3) --lang=en: los mensajes salen en inglés
+    r = run(["doctor", "--lang=en"])
+    out = r.stdout.decode()
+    check("v11/doctor/en", r.returncode == 0 and "the language of the messages is en" in out
+          and "idioma de los mensajes" not in out, out[:400])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_timings():
+    """(v0.11) --timings: mide el tiempo de cada fase (lex, parse, modules, check+codegen, cc/cache, install, run, tests, total).
+    La línea `tiempos:` va a stderr al final; con --json el objeto final lleva "timings". Sin la opción no cambia nada."""
+    tmp = tempfile.mkdtemp(prefix="v11t")
+    f = os.path.join(tmp, "p.tnax")
+    open(f, "w").write('fn main() {\n    print("hola")\n}\n')
+    # (1) check --timings --json: las fases y el total, y la suma de las fases no pasa del total
+    r = run(["check", f, "--timings", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    tm = j.get("timings") or {}
+    fases = ("lex", "parse", "check+codegen", "total")
+    check("v11/timings/check-json", r.returncode == 0 and all(k in tm for k in fases),
+          repr((r.returncode, tm, r.stderr[-200:])))
+    if all(k in tm for k in fases):
+        suma = sum(v for k, v in tm.items() if k != "total")
+        check("v11/timings/suma", suma <= tm["total"] + 5.0, repr((suma, tm["total"])))
+    check("v11/timings/linea-json", b"tiempos:" in r.stderr, r.stderr[-200:])
+    # (2) run --timings: la salida del programa es la misma, la línea va a stderr y el código de salida no cambia
+    r0 = run(["run", f])
+    r1 = run(["run", f, "--timings"])
+    check("v11/timings/run", r0.stdout == r1.stdout == b"hola\n" and r0.returncode == r1.returncode == 0
+          and b"tiempos:" in r1.stderr and r1.stderr.startswith(b"tiempos:"), repr((r0, r1)))
+    # (3) build dos veces: la segunda sale de la caché (`cache` en vez de `cc`)
+    cache = os.path.join(tmp, "xdg")
+    env = dict(os.environ, XDG_CACHE_HOME=cache)
+    env.pop("TENAXO_NO_CACHE", None)
+    exe = os.path.join(tmp, "prog")
+
+    def go(*a):
+        return subprocess.run([*TENAXO, *a], capture_output=True, env=env, timeout=300)
+
+    b1 = go("build", f, "-o", exe, "--timings")
+    b2 = go("build", f, "-o", exe, "--timings")
+    check("v11/timings/build-cc", b1.returncode == 0 and b"cc " in b1.stderr and b"cache " not in b1.stderr, repr(b1.stderr[-200:]))
+    check("v11/timings/build-cache", b2.returncode == 0 and b"cache " in b2.stderr and b" cc " not in b2.stderr, repr(b2.stderr[-200:]))
+    # (4) sin --timings, stderr idéntico
+    s0 = run(["check", f])
+    s1 = run(["check", f, "--timings"])
+    check("v11/timings/sin-opcion", s0.stderr == b"" and s1.stderr.startswith(b"tiempos:") and s0.stdout == s1.stdout,
+          repr((s0.stderr, s1.stderr)))
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_ccissues():
+    """(v0.11) Compiladores con problemas conocidos (src/79_ccissues.py): solo en `tenaxo doctor` (cc/known-issues). Al
+    compilar NO se lanza gcc una vez más (la batería g1/B2, g1/m4 y h7m exigen que cada gcc salga del camino de build_c)."""
+    tmp = tempfile.mkdtemp(prefix="v11cc")
+    try:
+        bindir = os.path.join(tmp, "bin")
+        os.makedirs(bindir)
+        log = os.path.join(tmp, "calls.log")
+        real = shutil.which("gcc") or "/usr/bin/gcc"
+
+        def fake_gcc(ver):
+            f = os.path.join(bindir, "gcc")
+            open(f, "w").write("#!/bin/sh\n"
+                               f'echo "$*" >> "{log}"\n'
+                               f'if [ "$1" = "-dumpfullversion" ]; then echo {ver}; exit 0; fi\n'
+                               f'exec "{real}" "$@"\n')
+            os.chmod(f, 0o755)
+
+        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), TENAXO_NO_CACHE="1", TENAXO_CC="gcc")
+        src = os.path.join(tmp, "p.tnax")
+        open(src, "w").write('fn main() {\n    print("hola")\n}\n')
+
+        def doctor(ver, lang="es"):
+            fake_gcc(ver)
+            r = subprocess.run([*TENAXO, "doctor", "--json", f"--lang={lang}"], capture_output=True, env=env, timeout=120)
+            try:
+                return r, [c for c in json.loads(r.stdout).get("checks", []) if c.get("checkId") == "cc/known-issues"]
+            except Exception:
+                return r, []
+        r, c13 = doctor("13.2.0")
+        check("v11/ccissues/gcc13-x86-ok", r.returncode == 0 and [c["severity"] for c in c13] == (["warning"] if os.uname().machine in ("aarch64", "arm64") else ["ok"]), f"{r.returncode} {c13!r}")
+        r, c10 = doctor("10.2.0")
+        check("v11/ccissues/gcc10-minimo", len(c10) == 1 and c10[0]["severity"] == "warning" and "gcc 11" in c10[0]["message"]
+              and c10[0]["fix"], f"{c10!r}")
+        r, c10en = doctor("10.2.0", "en")
+        check("v11/ccissues/en", c10en and "(fixed in gcc 11)" in c10en[0]["message"] and "upgrade" in c10en[0]["fix"], f"{c10en!r}")
+        r, c16 = doctor("16.2.0")
+        check("v11/ccissues/gcc16-ok", [c["severity"] for c in c16] == ["ok"], f"{c16!r}")
+        # (árbitro v11-C2 F6/F7) un gcc colgado o que no dice su versión: aviso (no un «ok» falso), sin colgar doctor ni dejar huérfanos
+        for nm, body, most in (("colgado", "sleep 1000\n", 15), ("basura", "echo basura sin version\n", 10)):
+            f = os.path.join(bindir, "gcc")
+            open(f, "w").write("#!/bin/sh\n" + body)
+            os.chmod(f, 0o755)
+            t0 = time.time()
+            r = subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, env=env, timeout=120)
+            dt = time.time() - t0
+            try:
+                cs = json.loads(r.stdout)["checks"]
+            except Exception:
+                cs = []
+            g = [c for c in cs if c["checkId"] == "cc/gcc"]
+            left = subprocess.run(["pgrep", "-f", "sleep 1000"], capture_output=True).stdout
+            check(f"v11/ccissues/gcc-{nm}", g and g[0]["severity"] == "warning" and dt < most and not left
+                  and not [c for c in cs if c["checkId"] == "cc/known-issues"], f"{dt:.1f}s {g!r} {left!r}")
+        # al compilar: una sola llamada a gcc (la de build_c), sin -dumpfullversion, y la salida igual que siempre
+        fake_gcc("10.2.0")
+        open(log, "w").close()
+        r = subprocess.run([*TENAXO, "run", src], capture_output=True, env=env, timeout=300)
+        calls = open(log).read().splitlines()
+        check("v11/ccissues/build-sin-consulta", r.returncode == 0 and r.stdout == b"hola\n" and not r.stderr
+              and len(calls) == 1 and "-dumpfullversion" not in calls[0], f"{r.returncode} {r.stderr[:200]!r} {calls!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_selfupdate():
+    """(v0.11) `tenaxo self-update`: instala versiones publicadas (carpeta releases/ + enlace current), deja el lanzador
+    en ~/.local/bin/tenaxo, puede volver atrás (--rollback) y avisa si el lanzador no es suyo. Servidor local con file://."""
+    import hashlib
+    tmp = tempfile.mkdtemp(prefix="v11su")
+    start_time = time.time()          # para comprobar que el HOME real no se toca
+    home = os.path.join(tmp, "home")                 # HOME temporal (el lanzador va aquí)
+    tnx = os.path.join(tmp, "tenaxo-home")           # TENAXO_HOME temporal
+    srv = os.path.join(tmp, "srv")                   # el "servidor" de releases (file://)
+    for d in (home, tnx, srv):
+        os.makedirs(d)
+    env = {**os.environ, "HOME": home, "TENAXO_HOME": tnx,
+           "TENAXO_RELEASES_URL": "file://" + srv, "TENAXO_LATEST_URL": "file://" + os.path.join(srv, "latest.json"),
+           "TENAXO_LANG": "es"}
+
+    def release(tag, source=None, sum_hex=None):
+        """Crea srv/<tag>/{tenaxo.py,SHA256SUMS} (file://)."""
+        d = os.path.join(srv, tag)
+        os.makedirs(d, exist_ok=True)
+        data = source if source is not None else open(os.path.join(ROOT, "tenaxo.py"), "rb").read()
+        with open(os.path.join(d, "tenaxo.py"), "wb") as fh:
+            fh.write(data)
+        h = sum_hex if sum_hex is not None else hashlib.sha256(data).hexdigest()
+        with open(os.path.join(d, "SHA256SUMS"), "w") as fh:
+            fh.write(f"{h}  tenaxo.py\n")
+        return d
+
+    def su(args, extra_env=None):
+        e = dict(env)
+        if extra_env:
+            e.update(extra_env)
+        return subprocess.run(TENAXO + ["self-update"] + args, capture_output=True, env=e, timeout=120)
+
+    # el servidor: v0.11.0 y v0.11.1 (cada una con una copia del tenaxo.py del worktree y su SHA256SUMS) y latest.json
+    release("v0.11.0")
+    release("v0.11.1")
+    with open(os.path.join(srv, "latest.json"), "w") as fh:
+        fh.write(json.dumps({"tag_name": "v0.11.1", "name": "v0.11.1"}))
+
+    # (1) instala v0.11.0: current apunta a releases/v0.11.0 y el lanzador funciona
+    r = su(["--version", "v0.11.0"])
+    check("v11/selfupdate/instalar", r.returncode == 0, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    cur = os.path.join(tnx, "current")
+    check("v11/selfupdate/current", os.path.islink(cur) and os.readlink(cur) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(cur)) if os.path.islink(cur) else "no es un enlace")
+    check("v11/selfupdate/tenaxo-py", os.path.isfile(os.path.join(tnx, "releases", "v0.11.0", "tenaxo.py")))
+    launcher = os.path.join(home, ".local", "bin", "tenaxo")
+    check("v11/selfupdate/lanzador", os.path.isfile(launcher) and os.access(launcher, os.X_OK))
+    lr = subprocess.run([launcher, "--help"], capture_output=True, timeout=60)
+    check("v11/selfupdate/lanzador-funciona", lr.returncode == 2 and b"Tenaxo" in lr.stdout,
+          f"código {lr.returncode}, stdout {lr.stdout[:120]!r}")
+    # el lanzador apunta a la ruta absoluta de current
+    check("v11/selfupdate/lanzador-ruta", os.path.join(tnx, "current", "tenaxo.py") in open(launcher).read())
+
+    # (2) actualiza a la última: current = v0.11.1 y previous = v0.11.0
+    r = su([])
+    check("v11/selfupdate/actualizar", r.returncode == 0, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/current-nueva", os.readlink(cur) == os.path.join("releases", "v0.11.1"),
+          repr(os.readlink(cur)))
+    prev = os.path.join(tnx, "previous")
+    check("v11/selfupdate/previous", os.path.isfile(prev) and open(prev).read().strip() == "v0.11.0",
+          open(prev).read()[:40] if os.path.isfile(prev) else "no existe")
+
+    # (3) --rollback vuelve a v0.11.0
+    r = su(["--rollback"])
+    check("v11/selfupdate/rollback", r.returncode == 0, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/rollback-current", os.readlink(cur) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(cur)))
+    # y --rollback no se combina con --version (error de uso)
+    r = su(["--rollback", "--version", "v0.11.1"])
+    check("v11/selfupdate/rollback-uso", r.returncode == 2, f"código {r.returncode}")
+    check("v11/selfupdate/rollback-uso-current", os.readlink(cur) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(cur)))
+    # --version pegado con '=' también vale; --allow y `--` no se admiten
+    r = su(["--version=v0.11.1"])
+    check("v11/selfupdate/version-igual", r.returncode == 0 and os.readlink(cur) == os.path.join("releases", "v0.11.1"),
+          f"código {r.returncode}, {os.readlink(cur)!r}")
+    r = su(["--allow", "read"])
+    check("v11/selfupdate/allow-rechazado", r.returncode == 2, f"código {r.returncode}")
+    su(["--rollback"])   # vuelve a v0.11.0 para las comprobaciones siguientes
+
+    # (4) SHA256SUMS incorrecto: no se instala nada y current no cambia
+    bad_sum = hashlib.sha256(b"otra cosa").hexdigest()
+    release("v0.11.2", sum_hex=bad_sum)
+    r = su(["--version", "v0.11.2"])
+    check("v11/selfupdate/sha-malo", r.returncode == 1, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/sha-malo-current", os.readlink(cur) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(cur)))
+    check("v11/selfupdate/sha-malo-no-instala", not os.path.exists(os.path.join(tnx, "releases", "v0.11.2")))
+
+    # (5) tenaxo.py roto (no pasa la prueba de humo): no se instala nada y current no cambia
+    release("v0.11.3", source=b"esto no es python\n")
+    r = su(["--version", "v0.11.3"])
+    check("v11/selfupdate/roto", r.returncode == 1, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/roto-current", os.readlink(cur) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(cur)))
+    check("v11/selfupdate/roto-no-instala", not os.path.exists(os.path.join(tnx, "releases", "v0.11.3")))
+
+    # (6) --list y --json: salida válida
+    r = su(["--list"])
+    check("v11/selfupdate/list", r.returncode == 0 and b"v0.11.0" in r.stdout and b"v0.11.1" in r.stdout,
+          f"código {r.returncode}, stdout {r.stdout[:200]!r}")
+    r = su(["--list", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    check("v11/selfupdate/list-json", r.returncode == 0 and j.get("schemaVersion") == 1 and j.get("current") == "v0.11.0"
+          and "v0.11.1" in j.get("versions", []), f"código {r.returncode}, stdout {r.stdout[:300]!r}")
+    r = su(["--version", "v0.11.1", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    check("v11/selfupdate/install-json", r.returncode == 0 and j.get("schemaVersion") == 1 and j.get("version") == "v0.11.1",
+          f"código {r.returncode}, stdout {r.stdout[:300]!r}")
+    # un error de uso con --json también sale en JSON
+    r = su(["--no-existe", "--json"])
+    try:
+        j = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    except Exception:
+        j = {}
+    check("v11/selfupdate/uso-json", r.returncode == 2 and j.get("schemaVersion") == 1 and j.get("ok") is False,
+          f"código {r.returncode}, stdout {r.stdout[:300]!r}")
+
+    # (7) nada escrito fuera de TENAXO_HOME y HOME temporales
+    stray = []
+    for base in (tmp,):
+        for d, dirs, files in os.walk(base):
+            rel = os.path.relpath(d, tmp)
+            if rel.split(os.sep)[0] in ("home", "tenaxo-home", "srv"):
+                continue
+            for f in files:
+                stray.append(os.path.join(rel, f))
+    check("v11/selfupdate/nada-fuera", not stray, repr(stray[:10]))
+    # el HOME temporal solo tiene .local/bin/tenaxo
+    hfiles = []
+    for d, dirs, files in os.walk(home):
+        for f in files:
+            hfiles.append(os.path.relpath(os.path.join(d, f), home))
+    check("v11/selfupdate/home-minimo", sorted(hfiles) == [os.path.join(".local", "bin", "tenaxo")], repr(sorted(hfiles)))
+    # con TENAXO_HOME y HOME puestos, el HOME real del usuario no se toca
+    real_launcher = os.path.join(os.path.expanduser("~"), ".local", "bin", "tenaxo")
+    if real_launcher != launcher and os.path.exists(real_launcher):
+        check("v11/selfupdate/no-toca-el-real", os.stat(real_launcher).st_mtime < start_time,
+              f"el lanzador real cambió: {real_launcher}")
+    else:
+        check("v11/selfupdate/no-toca-el-real", True)
+
+    # (8) un lanzador ajeno no se pisa: se avisa y se deja como estaba
+    other = os.path.join(home, ".local", "bin")
+    os.makedirs(other, exist_ok=True)
+    alien = os.path.join(other, "tenaxo")
+    with open(alien, "w") as fh:
+        fh.write("#!/bin/sh\necho hola\n")
+    os.chmod(alien, 0o755)
+    before = open(alien).read()
+    r = su(["--version", "v0.11.1"])
+    check("v11/selfupdate/ajeno-no-pisado", open(alien).read() == before and r.returncode == 0,
+          f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/ajeno-aviso", "self-update" in r.stderr.decode(), repr(r.stderr[:200]))
+
+    # (9) (árbitro C2 F2) una versión ya instalada se vuelve a comprobar: si su sha256 no coincide con SHA256SUMS,
+    # se reinstala (no se activa el fichero manipulado)
+    tam = os.path.join(tmp, "tamper")
+    os.makedirs(os.path.join(tam, "home"))
+    os.makedirs(os.path.join(tam, "th"))
+    release_dir = os.path.join(tam, "srv")
+    os.makedirs(os.path.join(release_dir, "v0.11.0"))
+    good = open(os.path.join(ROOT, "tenaxo.py"), "rb").read()
+    with open(os.path.join(release_dir, "v0.11.0", "tenaxo.py"), "wb") as fh:
+        fh.write(good)
+    with open(os.path.join(release_dir, "v0.11.0", "SHA256SUMS"), "w") as fh:
+        fh.write(f"{hashlib.sha256(good).hexdigest()}  tenaxo.py\n")
+    tenv = {**env, "HOME": os.path.join(tam, "home"), "TENAXO_HOME": os.path.join(tam, "th"),
+            "TENAXO_RELEASES_URL": "file://" + release_dir,
+            "TENAXO_LATEST_URL": "file://" + os.path.join(release_dir, "latest.json")}
+
+    def su2(args, extra_env=None):
+        e = dict(tenv)
+        if extra_env:
+            e.update(extra_env)
+        return subprocess.run(TENAXO + ["self-update"] + args, capture_output=True, env=e, timeout=120)
+
+    r = su2(["--version", "v0.11.0"])
+    check("v11/selfupdate/reinstall-instalar", r.returncode == 0, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    inst = os.path.join(tam, "th", "releases", "v0.11.0", "tenaxo.py")
+    with open(inst, "w") as fh:
+        fh.write("TAMPERED EVIL PAYLOAD\n")
+    r = su2(["--version", "v0.11.0"])
+    check("v11/selfupdate/reinstall-tampero", r.returncode == 0, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/reinstall-sumado", open(inst, "rb").read() == good,
+          "el fichero manipulado sigue puesto")
+    check("v11/selfupdate/reinstall-current",
+          os.readlink(os.path.join(tam, "th", "current")) == os.path.join("releases", "v0.11.0"),
+          repr(os.readlink(os.path.join(tam, "th", "current"))))
+
+    # (10) (árbitro C2 F3) una URL malformada es un error limpio (código 1), nunca un K900 (código 3)
+    for var, bad in (("TENAXO_RELEASES_URL", ""), ("TENAXO_LATEST_URL", ""), ("TENAXO_RELEASES_URL", "not a url"),
+                     ("TENAXO_RELEASES_URL", "://x")):
+        r = su2(["--version", "v0.11.0"], {var: bad})
+        check(f"v11/selfupdate/url-mala-{var}-{bad.replace(' ', '_') or 'vacia'}",
+              r.returncode == 1 and b"K900" not in r.stderr, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+
+    # (11) (árbitro C2 F8) HOME o TENAXO_HOME relativos: error limpio y nada escrito en el directorio actual
+    cwd = os.path.join(tmp, "cwd")
+    os.makedirs(cwd)
+    try:
+        os.chdir(cwd)
+        r = su2(["--version", "v0.11.0"], {"HOME": "relhome"})
+        check("v11/selfupdate/home-relativo", r.returncode == 1, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+        r = su2(["--version", "v0.11.0"], {"TENAXO_HOME": "relth"})
+        check("v11/selfupdate/tenaxo-home-relativo", r.returncode == 1,
+              f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+        check("v11/selfupdate/relativo-no-escribe", os.listdir(cwd) == [], repr(os.listdir(cwd)))
+    finally:
+        os.chdir(ROOT)
+
+    # (12) (árbitro C2 F9) como mucho 3 versiones guardadas, contando current y previous
+    many = os.path.join(tmp, "many")
+    os.makedirs(os.path.join(many, "home"))
+    os.makedirs(os.path.join(many, "th"))
+    msrv = os.path.join(many, "srv")
+    for v in ("v0.11.0", "v0.11.1", "v0.11.2", "v0.11.3", "v0.11.4", "v0.12.0"):
+        d = os.path.join(msrv, v)
+        os.makedirs(d)
+        with open(os.path.join(d, "tenaxo.py"), "wb") as fh:
+            fh.write(good)
+        with open(os.path.join(d, "SHA256SUMS"), "w") as fh:
+            fh.write(f"{hashlib.sha256(good).hexdigest()}  tenaxo.py\n")
+    menv = {**env, "HOME": os.path.join(many, "home"), "TENAXO_HOME": os.path.join(many, "th"),
+            "TENAXO_RELEASES_URL": "file://" + msrv,
+            "TENAXO_LATEST_URL": "file://" + os.path.join(msrv, "latest.json")}
+
+    def su3(args):
+        return subprocess.run(TENAXO + ["self-update"] + args, capture_output=True, env=menv, timeout=120)
+
+    for v in ("v0.11.0", "v0.11.1", "v0.11.2", "v0.11.3", "v0.11.4", "v0.12.0"):
+        su3(["--version", v])
+    kept = sorted(os.listdir(os.path.join(many, "th", "releases")))
+    check("v11/selfupdate/poda-tres", len(kept) <= 3, repr(kept))
+    su3(["--version", "v0.11.0"])          # se instala una vieja: current y previous cuentan dentro de las 3
+    kept = sorted(os.listdir(os.path.join(many, "th", "releases")))
+    check("v11/selfupdate/poda-tres-old", len(kept) <= 3, repr(kept))
+    check("v11/selfupdate/poda-current-vivo", os.path.isdir(os.path.join(many, "th", "releases", "v0.11.0")),
+          repr(kept))
+    check("v11/selfupdate/poda-previous-vivo",
+          os.path.isdir(os.path.join(many, "th", "releases", open(os.path.join(many, "th", "previous")).read().strip())),
+          repr(kept))
+
+    # (13) (árbitro C2 F11) TENAXO_HOME/releases como enlace simbólico: error y nada escrito fuera
+    esc = os.path.join(tmp, "esc")
+    os.makedirs(os.path.join(esc, "home"))
+    os.makedirs(os.path.join(esc, "th"))
+    outside = os.path.join(esc, "OUTSIDE")
+    os.makedirs(outside)
+    os.symlink(outside, os.path.join(esc, "th", "releases"))
+    eenv = {**env, "HOME": os.path.join(esc, "home"), "TENAXO_HOME": os.path.join(esc, "th"),
+            "TENAXO_RELEASES_URL": "file://" + release_dir,
+            "TENAXO_LATEST_URL": "file://" + os.path.join(release_dir, "latest.json")}
+    r = subprocess.run(TENAXO + ["self-update", "--version", "v0.11.0"], capture_output=True, env=eenv, timeout=120)
+    check("v11/selfupdate/releases-enlace", r.returncode == 1, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+    check("v11/selfupdate/releases-enlace-fuera", os.listdir(outside) == [], repr(os.listdir(outside)))
+    check("v11/selfupdate/releases-enlace-current",
+          not os.path.lexists(os.path.join(esc, "th", "current")), "current se creó")
+
+    # (14) (árbitro C2 F11) current o previous como enlace simbólico: error y no se toca nada
+    for name in ("current", "previous"):
+        link_home = os.path.join(tmp, "link-" + name)
+        os.makedirs(os.path.join(link_home, "th", "releases"))
+        os.makedirs(os.path.join(link_home, "home"))
+        target = os.path.join(link_home, "OUTSIDE")
+        os.makedirs(target)
+        os.symlink(target, os.path.join(link_home, "th", name))
+        l2env = {**env, "HOME": os.path.join(link_home, "home"), "TENAXO_HOME": os.path.join(link_home, "th"),
+                 "TENAXO_RELEASES_URL": "file://" + release_dir,
+                 "TENAXO_LATEST_URL": "file://" + os.path.join(release_dir, "latest.json")}
+        r = subprocess.run(TENAXO + ["self-update", "--version", "v0.11.0"], capture_output=True, env=l2env, timeout=120)
+        check(f"v11/selfupdate/{name}-enlace", r.returncode == 1, f"código {r.returncode}, stderr {r.stderr[:300]!r}")
+        check(f"v11/selfupdate/{name}-enlace-intacto",
+              os.path.islink(os.path.join(link_home, "th", name)) and os.listdir(target) == [],
+              "el enlace se cambió o se escribió fuera")
+
+    # (15) (árbitro C2 F11) ~/.local/bin como enlace simbólico: el lanzador no se escribe fuera de HOME
+    lb = os.path.join(tmp, "lb")
+    os.makedirs(os.path.join(lb, "home", ".local"))
+    os.makedirs(os.path.join(lb, "OUTSIDE"))
+    os.symlink(os.path.join(lb, "OUTSIDE"), os.path.join(lb, "home", ".local", "bin"))
+    lenv = {**env, "HOME": os.path.join(lb, "home"), "TENAXO_HOME": os.path.join(tam, "th"),
+            "TENAXO_RELEASES_URL": "file://" + release_dir,
+            "TENAXO_LATEST_URL": "file://" + os.path.join(release_dir, "latest.json")}
+    r = subprocess.run(TENAXO + ["self-update", "--version", "v0.11.0"], capture_output=True, env=lenv, timeout=120)
+    check("v11/selfupdate/lanzador-enlace-fuera", os.listdir(os.path.join(lb, "OUTSIDE")) == [],
+          repr(os.listdir(os.path.join(lb, "OUTSIDE"))))
+
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_deprecated():
+    """(v0.11) deprecated("texto") en el cuerpo de una fn: cada llamada avisa (W001) en stderr, el programa sigue
+    igual (el C es idéntico) y con --deny-warnings el código de salida es 1 (sin ejecutar ni escribir nada)."""
+    tmp = tempfile.mkdtemp(prefix="v11dep")
+    dep = os.path.join(tmp, "dep.tnax")
+    # la fn obsoleta y dos sitios de llamada (línea 7 y línea 9)
+    open(dep, "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa nueva(); se quita en 0.13")\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() {\n'
+        '    let a = vieja(1)\n'
+        '    print(a)\n'
+        '    print(vieja(2))\n'
+        '}\n')
+    r = run(["check", dep])
+    err = r.stderr.decode()
+    check("v11/deprecated/aviso", r.returncode == 0 and "W001" in err, repr(err[:300]))
+    check("v11/deprecated/linea-y-columna", f"{dep}:7:13: aviso W001" in err, repr(err[:300]))
+    check("v11/deprecated/texto", "'vieja' está obsoleta: usa nueva(); se quita en 0.13" in err, repr(err[:300]))
+    check("v11/deprecated/varios-sitios", err.count("aviso W001") == 2 and f"{dep}:9:11: aviso W001" in err, repr(err[:300]))
+    # --deny-warnings: sale con 1 y no ejecuta nada
+    r = run(["run", "--deny-warnings", dep])
+    check("v11/deprecated/deny-run", r.returncode == 1 and r.stdout == b"" and "W001" in r.stderr.decode(), repr(r.stdout[:200]))
+    r = run(["check", "--deny-warnings", dep])
+    check("v11/deprecated/deny-check", r.returncode == 1 and "W001" in r.stderr.decode(), repr(r.stderr[:200]))
+    # sin la opción: el programa se ejecuta igual (su salida no cambia) y sale con 0
+    r = run(["run", dep])
+    check("v11/deprecated/run-ok", r.returncode == 0 and r.stdout == b"2\n3\n", repr(r.stdout[:200]))
+    # la misma fn sin la sentencia deprecated: el programa se comporta igual
+    open(os.path.join(tmp, "plain.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() {\n'
+        '    let a = vieja(1)\n'
+        '    print(a)\n'
+        '    print(vieja(2))\n'
+        '}\n')
+    r2 = run(["run", os.path.join(tmp, "plain.tnax")])
+    check("v11/deprecated/salida-igual", r2.returncode == 0 and r2.stdout == r.stdout, repr(r2.stdout[:200]))
+    # el C generado es idéntico: la sentencia deprecated("...") no genera nada
+    # (el archivo sin la sentencia lleva un comentario en su lugar: las líneas del código no cambian y el C tampoco)
+    open(os.path.join(tmp, "c.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa nueva(); se quita en 0.13")\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() {\n'
+        '    let a = vieja(1)\n'
+        '    print(a)\n'
+        '    print(vieja(2))\n'
+        '}\n')
+    open(os.path.join(tmp, "c2.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    // (sin aviso de deprecación)\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() {\n'
+        '    let a = vieja(1)\n'
+        '    print(a)\n'
+        '    print(vieja(2))\n'
+        '}\n')
+    c1 = run(["c", os.path.join(tmp, "c.tnax")]).stdout
+    c2 = run(["c", os.path.join(tmp, "c2.tnax")]).stdout
+    check("v11/deprecated/c-identico", c1 == c2 and len(c1) > 0, f"{len(c1)} vs {len(c2)}")
+    # --json: el campo warnings aparece solo si hay avisos
+    j = json.loads(run(["check", dep, "--json"]).stdout.decode().strip().splitlines()[-1])
+    check("v11/deprecated/json-warnings", j.get("ok") is True and len(j.get("warnings", [])) == 2
+          and j["warnings"][0]["code"] == "W001" and j["warnings"][0]["line"] == 7 and j["warnings"][0]["col"] == 13
+          and j["warnings"][0]["file"] == dep and j["warnings"][0]["message"], repr(j)[:400])
+    j = json.loads(run(["check", os.path.join(tmp, "plain.tnax"), "--json"]).stdout.decode().strip().splitlines()[-1])
+    check("v11/deprecated/json-sin-warnings", j.get("ok") is True and "warnings" not in j, repr(j)[:200])
+    # desde otro módulo (con import): el aviso sale en el sitio de la llamada, con el alias del módulo
+    os.makedirs(os.path.join(tmp, "proy"), exist_ok=True)
+    open(os.path.join(tmp, "proy", "lib.tnax"), "w").write(
+        'pub fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa nueva(); se quita en 0.13")\n'
+        '    return x + 1\n'
+        '}\n')
+    open(os.path.join(tmp, "proy", "main.tnax"), "w").write(
+        'import "lib.tnax"\n'
+        '\n'
+        'fn main() {\n'
+        '    print(lib.vieja(1))\n'
+        '}\n')
+    r = run(["check", os.path.join(tmp, "proy", "main.tnax"), "--root", os.path.join(tmp, "proy")])
+    err = r.stderr.decode()
+    check("v11/deprecated/modulo", r.returncode == 0 and err.count("aviso W001") == 1
+          and "'lib.vieja' está obsoleta" in err and "main.tnax:4:15: aviso W001" in err, repr(err[:300]))
+    # como valor (a map/filter): también avisa
+    open(os.path.join(tmp, "valor.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa nueva(); se quita en 0.13")\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() {\n'
+        '    print(map([1, 2], vieja))\n'
+        '}\n')
+    r = run(["check", os.path.join(tmp, "valor.tnax")])
+    check("v11/deprecated/como-valor", r.returncode == 0 and r.stderr.decode().count("aviso W001") == 1
+          and "'vieja' está obsoleta" in r.stderr.decode(), repr(r.stderr[:300]))
+    # K038: el texto tiene que ser un literal sin interpolación
+    open(os.path.join(tmp, "k38.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa " + text(x))\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() { print(vieja(1)) }\n')
+    r = run(["check", os.path.join(tmp, "k38.tnax")])
+    check("v11/deprecated/k038", r.returncode == 1 and b"K038" in r.stderr, repr(r.stderr[:300]))
+    # K038: dos deprecated() en el mismo cuerpo
+    open(os.path.join(tmp, "k38b.tnax"), "w").write(
+        'fn vieja(x: Int) -> Int {\n'
+        '    deprecated("a")\n'
+        '    deprecated("b")\n'
+        '    return x + 1\n'
+        '}\n'
+        '\n'
+        'fn main() { print(vieja(1)) }\n')
+    r = run(["check", os.path.join(tmp, "k38b.tnax")])
+    check("v11/deprecated/k038-dos", r.returncode == 1 and b"K038" in r.stderr, repr(r.stderr[:300]))
+    # doc: la fn obsoleta lo dice bajo la firma
+    open(os.path.join(tmp, "doc.tnax"), "w").write(
+        '// Una fn vieja.\n'
+        'pub fn vieja(x: Int) -> Int {\n'
+        '    deprecated("usa nueva(); se quita en 0.13")\n'
+        '    return x + 1\n'
+        '}\n')
+    md = run(["doc", os.path.join(tmp, "doc.tnax")]).stdout.decode()
+    check("v11/deprecated/doc", "**Obsoleta:** usa nueva(); se quita en 0.13" in md and 'deprecated("usa nueva(); se quita en 0.13")' in md, repr(md[:400]))
+    # fmt: la sentencia se conserva
+    r = run(["fmt", os.path.join(tmp, "doc.tnax")])
+    check("v11/deprecated/fmt", r.returncode == 0 and 'deprecated("usa nueva(); se quita en 0.13")' in r.stdout.decode(), repr(r.stdout[:300]))
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_deprec_text():
+    """(v0.11) El texto de deprecated("...") sale tal cual en inglés: no se traduce aunque coincida con un mensaje."""
+    tmp = tempfile.mkdtemp(prefix="v11dt")
+    f = os.path.join(tmp, "c.tnax")
+    open(f, "w").write('fn v(x: Int) -> Int {\n    deprecated("el archivo o una carpeta de la ruta no existe")\n    return x\n}\n'
+                       'fn main() {\n    print(v(1))\n}\n')
+    r = run(["check", f, "--lang=en"])
+    check("v11/deprec-text/en", b"warning W001: 'v' is deprecated: el archivo o una carpeta de la ruta no existe" in r.stderr, r.stderr[:300])
+    r = run(["check", f, "--json", "--lang=en"])
+    j = json.loads(r.stdout or b"{}")
+    check("v11/deprec-text/json", [w.get("message") for w in j.get("warnings", [])] ==
+          ["'v' is deprecated: el archivo o una carpeta de la ruta no existe"], r.stdout[:300])
+    # (árbitro v11-B M1/m1) `tenaxo doc`: un `//` dentro del texto no lo corta, los escapes se decodifican y el Markdown se escapa
+    g = os.path.join(tmp, "d.tnax")
+    open(g, "w").write('pub fn vieja(x: Int) -> Int {\n    deprecated("ver https://x.com/a, usa \\"nueva\\" *ya*")\n    return x\n}\n'
+                       'fn main() {\n    print(vieja(1))\n}\n')
+    r = run(["doc", g, "--lang=es"])
+    check("v11/deprec-text/doc", '**Obsoleta:** ver https://x.com/a, usa "nueva" \\*ya\\*' in r.stdout.decode(), r.stdout[-300:])
+    # (árbitro v11-B r2 M1/m1) deprecated(...) repartido en varias líneas (como lo deja fmt) y un comentario antes
+    h = os.path.join(tmp, "m.tnax")
+    open(h, "w").write('pub fn vieja(x: Int) -> Int {\n    // nota\n    deprecated(\n        "usa nueva",\n    )\n    return x\n}\n'
+                       'fn main() {\n    print(vieja(1))\n}\n')
+    r = run(["doc", h, "--lang=es"])
+    out = r.stdout.decode()
+    check("v11/deprec-text/doc-varias-lineas", "**Obsoleta:** usa nueva" in out and out.count("```") % 2 == 0, out[-300:])
+    # (árbitro v11-B F1) en el mismo proceso, main() con --timings y luego sin él: la segunda no mide nada
+    code = ("import importlib.util, io, contextlib, sys\n"
+            "s = importlib.util.spec_from_file_location('tx', sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+            "for extra in (['--timings'], [], ['--timings']):\n"
+            "    o, e = io.StringIO(), io.StringIO()\n"
+            "    with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):\n"
+            "        m.main(['tenaxo', 'check', sys.argv[2], '--json'] + extra)\n"
+            "    print(int('timings' in o.getvalue()), e.getvalue().count('lex '))\n")
+    r = subprocess.run([sys.executable, "-c", code, TENAXO[-1], g], capture_output=True, timeout=120)
+    check("v11/deprec-text/timings-en-proceso", r.stdout.split() == [b"1", b"1", b"0", b"0", b"1", b"1"], r.stdout + r.stderr[-300:])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_docsmap_setext():
+    """(árbitro v11-C1 7/8) tools/docs_map.py: títulos setext (`===`/`---` debajo) cuentan como H1/H2; una lista con `---`
+    debajo no; el resumen de llms.txt no es una línea que termina en «:»."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("docs_map_t", os.path.join(ROOT, "tools", "docs_map.py"))
+    dm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dm)
+    got = dm.titulos("Hola\n====\n\nTexto.\n\nSub\n---\n\n- a\n---\n# Uno #\n```\nNo\n===\n```\n")
+    check("v11/docsmap/setext", got == [(1, "Hola"), (2, "Sub"), (1, "Uno")], repr(got))
+    try:
+        dm.resumen_readme("# T\n\nYou need Linux.\n")
+        falta = False
+    except SystemExit:
+        falta = True
+    check("v11/docsmap/sin-marca-falla", falta)
+    for malo in ("[![CI](https://x/badge.svg)](https://x)", "# Título", "- uno dos tres cuatro", "```"):
+        try:
+            dm.resumen_readme("# T\n\n<!-- llms-summary -->\n" + malo + "\n")
+            ok_malo = False
+        except SystemExit:
+            ok_malo = True
+        check(f"v11/docsmap/marca-no-frase/{malo[:6]}", ok_malo)
+    check("v11/docsmap/marca", dm.resumen_readme("# T\n\n<!-- llms-summary -->\nTenaxo is small.\nAnd safe.\n\nOther.\n")
+          == "Tenaxo is small. And safe.")
+    got = dm.titulos("---\nname: x\n---\n# Skill\n\nuna\ndos\n---\n")
+    check("v11/docsmap/frontmatter-y-parrafo", got == [(1, "Skill")], repr(got))
+    check("v11/docsmap/resumen-sin-dos-puntos", dm.primer_parrafo("# T\n\nUsing an agent? Paste this:\n\nTenaxo is small.\n")
+          == "Tenaxo is small.", dm.primer_parrafo("# T\n\nUsing an agent? Paste this:\n\nTenaxo is small.\n"))
+
+
+def v11_drain_deadline():
+    """(árbitro v11-A M1/M2) El plazo del drenaje cuenta desde la señal aunque haya un manejador en curso; una segunda señal
+    sale en cuanto vuelve el manejador. tests/v11/lento.tnax: /lento tarda 3 s."""
+    import socket
+    tmp = tempfile.mkdtemp(prefix="v11dd")
+    try:
+        exe = os.path.join(tmp, "lento")
+        r = run(["build", os.path.join(ROOT, "tests", "v11", "lento.tnax"), "-o", exe], timeout=300)
+        check("v11/drain-deadline/build", r.returncode == 0, r.stderr[-300:])
+        if r.returncode:
+            return
+
+        def start():
+            p = subprocess.Popen([exe, "--allow", "serve:18117", "--allow", "clock", "--allow", "write"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+            for _ in range(300):
+                try:
+                    socket.create_connection(("127.0.0.1", 18117), timeout=0.2).close()
+                    return p
+                except OSError:
+                    time.sleep(0.01)
+            p.kill()
+            return None
+        # 1. manejador de 3 s en curso + otra petición a medias que nunca acaba: sale ~5 s después de la señal (antes: ~8 s)
+        p = start()
+        b = socket.create_connection(("127.0.0.1", 18117), timeout=10)      # primero: el servidor ya la ha leído a medias
+        b.sendall(b"POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nab")
+        time.sleep(0.3)
+        a = socket.create_connection(("127.0.0.1", 18117), timeout=10)
+        a.sendall(b"GET /lento HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.3)
+        p.send_signal(signal.SIGTERM)
+        t1 = time.time()
+        rc = p.wait(timeout=30)
+        dt = time.time() - t1
+        resp = a.recv(4096)
+        check("v11/drain-deadline/plazo-desde-la-senal", rc == 0 and 4.3 <= dt <= 6.0 and resp.startswith(b"HTTP/1.1 200"),
+              f"rc={rc} {dt:.2f}s {resp[:40]!r}")
+        a.close(); b.close()
+        # 2. dos señales con el manejador en curso: sale en cuanto vuelve (≈2,7 s), no a los 5 s
+        p = start()
+        a = socket.create_connection(("127.0.0.1", 18117), timeout=10)
+        a.sendall(b"GET /lento HTTP/1.1\r\nHost: a\r\n\r\n")
+        b = socket.create_connection(("127.0.0.1", 18117), timeout=10)
+        b.sendall(b"POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nab")
+        time.sleep(0.3)
+        p.send_signal(signal.SIGTERM)
+        time.sleep(0.1)
+        p.send_signal(signal.SIGTERM)
+        t1 = time.time()
+        rc = p.wait(timeout=30)
+        dt = time.time() - t1
+        check("v11/drain-deadline/segunda-senal", rc == 0 and dt < 3.6, f"rc={rc} {dt:.2f}s")
+        a.close(); b.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_selfupdate_rollback():
+    """(árbitro v11-C2 r2 N1) --rollback no activa una versión guardada que se ha modificado después de instalarla."""
+    import hashlib
+    tmp = tempfile.mkdtemp(prefix="v11sr")
+    try:
+        srv = os.path.join(tmp, "srv")
+        src = open(TENAXO[-1], "rb").read()
+        for tag in ("v0.11.0", "v0.11.1"):
+            d = os.path.join(srv, tag)
+            os.makedirs(d)
+            open(os.path.join(d, "tenaxo.py"), "wb").write(src)
+            open(os.path.join(d, "SHA256SUMS"), "w").write(hashlib.sha256(src).hexdigest() + "  tenaxo.py\n")
+        home, uhome = os.path.join(tmp, "th"), os.path.join(tmp, "home")
+        os.makedirs(uhome)
+        env = dict(os.environ, TENAXO_HOME=home, HOME=uhome, TENAXO_RELEASES_URL="file://" + srv,
+                   TENAXO_LATEST_URL="file://" + os.path.join(srv, "latest.json"))
+        su = lambda *a: subprocess.run([*TENAXO, "self-update", *a], capture_output=True, env=env, timeout=300)
+        r0, r1 = su("--version", "v0.11.0"), su("--version", "v0.11.1")
+        check("v11/selfupdate-rollback/instala", r0.returncode == 0 and r1.returncode == 0, r0.stderr[-200:] + r1.stderr[-200:])
+        # se modifica la versión anterior ya guardada
+        with open(os.path.join(home, "releases", "v0.11.0", "tenaxo.py"), "ab") as fh:
+            fh.write(b"\n# cambiado\n")
+        before = os.readlink(os.path.join(home, "current"))
+        r = su("--rollback")
+        check("v11/selfupdate-rollback/manipulada-no-se-activa", r.returncode == 1 and os.readlink(os.path.join(home, "current")) == before
+              and b"sha256" in r.stderr, r.stderr[-300:])
+        # (árbitro v11-C2 r3) un tenaxo.py que es un enlace simbólico (aunque apunte a un tenaxo bueno) no se activa
+        su("--version", "v0.11.0"); su("--version", "v0.11.1")
+        tp = os.path.join(home, "releases", "v0.11.0", "tenaxo.py")
+        keep = os.path.join(tmp, "bueno.py")
+        os.replace(tp, keep)
+        os.symlink(keep, tp)
+        before = os.readlink(os.path.join(home, "current"))
+        r = su("--rollback")
+        check("v11/selfupdate-rollback/enlace-no-se-activa", r.returncode == 1 and os.readlink(os.path.join(home, "current")) == before,
+              r.stderr[-300:])
+        os.unlink(tp)
+        # (árbitro v11-C2 r4 m1) una .sha256 correcta en mayúsculas o con el formato de sha256sum vale
+        su("--version", "v0.11.0"); su("--version", "v0.11.1")
+        sf = os.path.join(home, "releases", "v0.11.0", ".sha256")
+        hx = open(sf).read().strip()
+        open(sf, "w").write(hx.upper() + "  tenaxo.py\n")
+        r = su("--rollback")
+        check("v11/selfupdate-rollback/sha256-mayusculas", r.returncode == 0 and os.readlink(os.path.join(home, "current")).endswith("v0.11.0"),
+              r.stderr[-300:])
+        su("--version", "v0.11.1")
+        # reinstalarla la repara y entonces sí se puede volver
+        su("--version", "v0.11.0"); su("--version", "v0.11.1")
+        r = su("--rollback")
+        check("v11/selfupdate-rollback/intacta-si", r.returncode == 0 and os.readlink(os.path.join(home, "current")).endswith("v0.11.0"),
+              r.stderr[-300:])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_doctor_en():
+    """(árbitro v11-C2 r2 N3) `doctor --lang=en` en muchos escenarios: ningún mensaje ni arreglo sale en español."""
+    import re as _re
+    sp = _re.compile(r"[áéíóúñ¿¡]|\b(la|el|de|está|quita|instala|carpeta|caché|usa|comprueba|libres|enlace|permisos|no se)\b")
+    tmp = tempfile.mkdtemp(prefix="v11de")
+    try:
+        def fake(body):
+            d = tempfile.mkdtemp(dir=tmp)
+            f = os.path.join(d, "gcc")
+            open(f, "w").write("#!/bin/sh\n" + body)
+            os.chmod(f, 0o755)
+            return d
+        c777 = os.path.join(tmp, "c777")
+        os.makedirs(os.path.join(c777, "tenaxo"))
+        os.chmod(os.path.join(c777, "tenaxo"), 0o777)
+        cl = os.path.join(tmp, "clink")
+        os.makedirs(cl)
+        os.symlink(tmp, os.path.join(cl, "tenaxo"))
+        # (árbitro v11-C2 r2 N2) a clang se le pregunta la versión una sola vez
+        cdir = tempfile.mkdtemp(dir=tmp)
+        clog = os.path.join(tmp, "clang.log")
+        open(os.path.join(cdir, "clang"), "w").write(f'#!/bin/sh\necho "$*" >> "{clog}"\necho "clang version 21.1.8"\n')
+        os.chmod(os.path.join(cdir, "clang"), 0o755)
+        subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, timeout=120,
+                       env=dict(os.environ, PATH=cdir + os.pathsep + os.environ.get("PATH", "")))
+        calls = open(clog).read().splitlines() if os.path.exists(clog) else []
+        # la versión se pregunta una vez; la otra llamada es la compilación de prueba a WebAssembly (wasm/clang)
+        check("v11/doctor-en/clang-una-pregunta", calls.count("--version") == 1
+              and all(c == "--version" or c.startswith("--target=wasm32-wasi") for c in calls) and len(calls) <= 2, repr(calls))
+        # (v0.11, informe de un usuario) wasm/clang compila de verdad: un clang sin wasi-libc da aviso con el paquete que falta
+        wdir = tempfile.mkdtemp(dir=tmp)
+        open(os.path.join(wdir, "clang"), "w").write('#!/bin/sh\nfor a in "$@"; do case "$a" in --version) echo "clang version 21.1.8"; exit 0;; '
+                                                    "--target=wasm32-wasi) echo \"p.c:1:10: fatal error: 'stdio.h' file not found\" >&2; exit 1;; esac; done\nexit 1\n")
+        os.chmod(os.path.join(wdir, "clang"), 0o755)
+        for lg in ("es", "en"):
+            r = subprocess.run([*TENAXO, "doctor", "--json", f"--lang={lg}"], capture_output=True, timeout=120,
+                               env=dict(os.environ, PATH=wdir + os.pathsep + os.environ.get("PATH", "")))
+            w = [c for c in json.loads(r.stdout or b"{}").get("checks", []) if c["checkId"] == "wasm/clang"]
+            check(f"v11/doctor-en/wasm-sin-wasi-libc-{lg}", r.returncode == 0 and w and w[0]["severity"] == "warning"
+                  and "wasi-libc" in w[0]["fix"], repr(w))
+        if shutil.which("clang"):
+            r = subprocess.run([*TENAXO, "doctor", "--json"], capture_output=True, timeout=120)
+            w = [c for c in json.loads(r.stdout or b"{}").get("checks", []) if c["checkId"] == "wasm/clang"]
+            ok_wasm = subprocess.run([*TENAXO, "build", os.path.join(ROOT, "ejemplos", "hola.tnax"), "--wasm", "-o",
+                                      os.path.join(tmp, "h.wasm")], capture_output=True, timeout=300).returncode == 0
+            check("v11/doctor-en/wasm-coincide-con-build", bool(w) and (w[0]["severity"] == "ok") == ok_wasm, f"{w!r} build={ok_wasm}")
+        scen = {"normal": {}, "sin-gcc": {"PATH": os.path.join(tmp, "nada")}, "tenaxo-cc-ruta": {"TENAXO_CC": "/usr/bin/gcc"},
+                "gcc-basura": {"PATH": fake("echo basura\n") + os.pathsep + "/usr/bin"},
+                "gcc10": {"PATH": fake('[ "$1" = "-dumpfullversion" ] && echo 10.2.0\n') + os.pathsep + "/usr/bin"},
+                "cache-777": {"XDG_CACHE_HOME": c777}, "cache-enlace": {"XDG_CACHE_HOME": cl}}
+        for name, extra in scen.items():
+            r = subprocess.run([*TENAXO, "doctor", "--json", "--lang=en"], capture_output=True, env=dict(os.environ, **extra), timeout=120)
+            try:
+                cs = json.loads(r.stdout)["checks"]
+            except Exception:
+                cs = None
+            bad = [(c["checkId"], x) for c in (cs or []) for x in (c["message"], c["fix"]) if x and sp.search(x)]
+            check(f"v11/doctor-en/{name}", cs is not None and not bad, f"{bad[:3]!r} {r.stdout[:200]!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v11_fnv1a64():
+    """(v0.11) fnv1a64(t): FNV-1a de 64 bits en 16 cifras hex, igual que Python, en nativo y con --sanitize; tipo incorrecto: K042."""
+    tmp = tempfile.mkdtemp(prefix="v11fnv")
+    try:
+        casos = ["", "a", "hola ñ 🙂", "\t\n\\", "x" * 5000]
+        def py(b):
+            h = 0xcbf29ce484222325
+            for x in b:
+                h ^= x
+                h = (h * 0x100000001b3) % 2 ** 64
+            return "%016x" % h
+        src = "fn main() {\n" + "".join(f"    print(fnv1a64({json.dumps(c, ensure_ascii=False)}))\n" for c in casos[:4]) + \
+              '    print(fnv1a64(repeat("x", 5000)))\n}\n'
+        f = os.path.join(tmp, "f.tnax")
+        open(f, "w", encoding="utf-8").write(src)
+        want = "".join(py(c.encode()) + "\n" for c in casos).encode()
+        for extra in ([], ["--sanitize"]):
+            r = run(["run", f, *extra], timeout=300)
+            check(f"v11/fnv1a64/python{''.join(extra)}", r.returncode == 0 and r.stdout == want, r.stdout[:200] + r.stderr[-200:])
+        g = os.path.join(tmp, "g.tnax")
+        open(g, "w").write("fn main() {\n    print(fnv1a64(1))\n}\n")
+        r = run(["check", g, "--json"])
+        check("v11/fnv1a64/tipo", json.loads(r.stdout or b"{}").get("code") == "K042", r.stdout[:200])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def v11_roadmap():
     """El Roadmap del README no anuncia características que ya existen y no esconde las que faltan:
     cada punto se comprueba contra el código; si la característica llega a existir, la prueba falla
@@ -7335,6 +8664,8 @@ def v11_roadmap():
 
 # Orden de la batería completa. --list las muestra; --shard K/N ejecuta solo las secciones de índice ≡ K-1 (mód N)
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -7440,6 +8771,22 @@ SUITE = [
     ("v10_serve_state", v10_serve_state),
     ("v10_tienda", v10_tienda),
     ("v10_random_token", v10_random_token),
+    ("v11_schema", v11_schema),
+    ("v11_explain", v11_explain),
+    ("v11_kv", v11_kv),
+    ("v11_drain", v11_drain),
+    ("v11_docsmap", v11_docsmap),
+    ("v11_doctor", v11_doctor),
+    ("v11_timings", v11_timings),
+    ("v11_ccissues", v11_ccissues),
+    ("v11_selfupdate", v11_selfupdate),
+    ("v11_deprecated", v11_deprecated),
+    ("v11_deprec_text", v11_deprec_text),
+    ("v11_docsmap_setext", v11_docsmap_setext),
+    ("v11_drain_deadline", v11_drain_deadline),
+    ("v11_selfupdate_rollback", v11_selfupdate_rollback),
+    ("v11_doctor_en", v11_doctor_en),
+    ("v11_fnv1a64", v11_fnv1a64),
     ("v11_roadmap", v11_roadmap),
 ]
 

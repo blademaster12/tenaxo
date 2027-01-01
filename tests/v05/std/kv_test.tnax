@@ -9,40 +9,40 @@ import "std/kv.tnax"
 // ---- encode
 
 test fn encode_mapa_vacio() {
-    assert_eq(kv.encode({}), "#tenaxo-kv 1\n")
+    assert_eq(kv.encode({}), "tenaxo-kv 2 cbf29ce484222325\n")
 }
 
 test fn encode_una_entrada() {
-    assert_eq(kv.encode({"a": "1"}), "#tenaxo-kv 1\na\t1\n")
+    assert_eq(kv.encode({"a": "1"}), "tenaxo-kv 2 6f375e81eb6a6700\na\t1\n")
 }
 
 test fn encode_ordena_por_clave() {
     let m = {"zeta": "1", "alfa": "2", "Mu": "3", "mu": "4", "A": "5"}
-    assert_eq(kv.encode(m), "#tenaxo-kv 1\nA\t5\nMu\t3\nalfa\t2\nmu\t4\nzeta\t1\n")
+    assert_eq(kv.encode(m), "tenaxo-kv 2 09674e549a54f394\nA\t5\nMu\t3\nalfa\t2\nmu\t4\nzeta\t1\n")
 }
 
 test fn encode_escapa_barra_tab_salto_cr() {
-    assert_eq(kv.encode({"k\\": "v"}), "#tenaxo-kv 1\nk\\\\\tv\n")
-    assert_eq(kv.encode({"k": "a\tb"}), "#tenaxo-kv 1\nk\ta\\tb\n")
-    assert_eq(kv.encode({"k": "a\nb"}), "#tenaxo-kv 1\nk\ta\\nb\n")
-    assert_eq(kv.encode({"k": "a\rb"}), "#tenaxo-kv 1\nk\ta\\rb\n")
+    assert_eq(kv.encode({"k\\": "v"}), "tenaxo-kv 2 3137edbe51c4a965\nk\\\\\tv\n")
+    assert_eq(kv.encode({"k": "a\tb"}), "tenaxo-kv 2 7bf306e94d36bcac\nk\ta\\tb\n")
+    assert_eq(kv.encode({"k": "a\nb"}), "tenaxo-kv 2 d28440e97e3b2982\nk\ta\\nb\n")
+    assert_eq(kv.encode({"k": "a\rb"}), "tenaxo-kv 2 b19154e96c0cc356\nk\ta\\rb\n")
 }
 
 test fn encode_escapa_en_clave() {
-    assert_eq(kv.encode({"a\tb": "1"}), "#tenaxo-kv 1\na\\tb\t1\n")
-    assert_eq(kv.encode({"a\nb": "1"}), "#tenaxo-kv 1\na\\nb\t1\n")
-    assert_eq(kv.encode({"a\rb": "1"}), "#tenaxo-kv 1\na\\rb\t1\n")
-    assert_eq(kv.encode({"a\\b": "1"}), "#tenaxo-kv 1\na\\\\b\t1\n")
+    assert_eq(kv.encode({"a\tb": "1"}), "tenaxo-kv 2 9e09c574b8b423d6\na\\tb\t1\n")
+    assert_eq(kv.encode({"a\nb": "1"}), "tenaxo-kv 2 6937318e8c7eefc4\na\\nb\t1\n")
+    assert_eq(kv.encode({"a\rb": "1"}), "tenaxo-kv 2 061648e8d7cf31c0\na\\rb\t1\n")
+    assert_eq(kv.encode({"a\\b": "1"}), "tenaxo-kv 2 2461c4189bf92e4e\na\\\\b\t1\n")
 }
 
 test fn encode_clave_vacia_y_valor_vacio() {
-    assert_eq(kv.encode({"": ""}), "#tenaxo-kv 1\n\t\n")
-    assert_eq(kv.encode({"": "v"}), "#tenaxo-kv 1\n\tv\n")
-    assert_eq(kv.encode({"k": ""}), "#tenaxo-kv 1\nk\t\n")
+    assert_eq(kv.encode({"": ""}), "tenaxo-kv 2 084a5c07b4ffb70a\n\t\n")
+    assert_eq(kv.encode({"": "v"}), "tenaxo-kv 2 15b249188e3337b4\n\tv\n")
+    assert_eq(kv.encode({"k": ""}), "tenaxo-kv 2 3c59f5193522b8c9\nk\t\n")
 }
 
 test fn encode_unicode_sin_tocar() {
-    assert_eq(kv.encode({"ñ": "€ 𝄞"}), "#tenaxo-kv 1\nñ\t€ 𝄞\n")
+    assert_eq(kv.encode({"ñ": "€ 𝄞"}), "tenaxo-kv 2 d15cedb2da615abd\nñ\t€ 𝄞\n")
 }
 
 // ---- decode: la forma básica
@@ -196,12 +196,13 @@ test fn decode_err_sin_cabecera_texto_vacio() {
 }
 
 test fn decode_err_cabecera_mala() {
+    // `#tenaxo-kv 2` (estilo viejo con otra versión) es una versión desconocida
     match kv.decode("#tenaxo-kv 2\na\t1\n") {
         Ok(m) => {
             assert_eq("ok", "no")
         }
         Err(e) => {
-            assert_eq(e, "KV: falta la cabecera '#tenaxo-kv 1' (línea 1)")
+            assert_eq(e, "kv: versión de formato desconocida")
         }
     }
     match kv.decode("#tenaxo-kv 1") {
@@ -218,6 +219,54 @@ test fn decode_err_cabecera_mala() {
         }
         Err(e) => {
             assert_eq(e, "KV: falta la cabecera '#tenaxo-kv 1' (línea 1)")
+        }
+    }
+}
+
+// ---- el sello de integridad
+
+test fn decode_cabecera_con_sello() {
+    match kv.decode("tenaxo-kv 2 6f375e81eb6a6700\na\t1\n") {
+        Ok(m) => {
+            assert_eq(text(m), "'{\"a\": \"1\"}'")
+        }
+        Err(e) => {
+            assert_eq(e, "?")
+        }
+    }
+}
+
+test fn decode_err_suma_no_cuadra() {
+    // un byte cambiado DENTRO de un valor: el formato sigue siendo válido, pero el sello no
+    match kv.decode("tenaxo-kv 2 6f375e81eb6a6700\na\t2\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "kv: archivo dañado (la suma no coincide)")
+        }
+    }
+}
+
+test fn decode_err_version_desconocida() {
+    match kv.decode("tenaxo-kv 9 6f375e81eb6a6700\na\t1\n") {
+        Ok(m) => {
+            assert_eq("ok", "no")
+        }
+        Err(e) => {
+            assert_eq(e, "kv: versión de formato desconocida")
+        }
+    }
+}
+
+test fn decode_formato_viejo_sigue_cargando() {
+    // compatibilidad: un archivo guardado con el formato viejo (sin sello) se carga igual
+    match kv.decode("#tenaxo-kv 1\na\t1\nb\t2\n") {
+        Ok(m) => {
+            assert_eq(text(m), "'{\"a\": \"1\", \"b\": \"2\"}'")
+        }
+        Err(e) => {
+            assert_eq(e, "?")
         }
     }
 }
@@ -356,7 +405,7 @@ test fn save_y_load(ctx: Ctx) {
     let m0 = {"a": "1", "b": "dos\nlíneas"}
     match kv.save(ctx, "estado.kv", m0) {
         Ok(n) => {
-            assert_eq(n, 32)
+            assert_eq(n, 48)
         }
         Err(e) => {
             assert_eq(e, "?")
@@ -377,7 +426,7 @@ test fn save_escribe_el_encode(ctx: Ctx) {
         Ok(_) => {
             match read_file(ctx, "estado.kv") {
                 Ok(t) => {
-                    assert_eq(t, "#tenaxo-kv 1\na\t1\nb\t2\n")
+                    assert_eq(t, "tenaxo-kv 2 d795784afa1d9ef5\na\t1\nb\t2\n")
                 }
                 Err(e) => {
                     assert_eq(e, "?")
@@ -393,7 +442,7 @@ test fn save_escribe_el_encode(ctx: Ctx) {
 test fn save_vacio_y_load(ctx: Ctx) {
     match kv.save(ctx, "vacio.kv", {}) {
         Ok(n) => {
-            assert_eq(n, 13)
+            assert_eq(n, 29)
         }
         Err(e) => {
             assert_eq(e, "?")

@@ -1,0 +1,31 @@
+// (v0.11, árbitro v11-A) servidor con un manejador lento (3 s en /lento) para probar el plazo del drenaje
+use io
+fn manejar(ctx: Ctx, req: HttpRequest) -> HttpResponse {
+    if req.path == "/lento" {
+        var t0 = 0
+        var x = 0
+        var seguir = true
+        match now_ms(ctx) { Ok(n) => { t0 = n } Err(_) => {} }
+        while seguir {
+            x = x + 1
+            if x % 10000 == 0 {
+                match now_ms(ctx) { Ok(n) => { if n - t0 > 3000 { seguir = false } } Err(_) => { seguir = false } }
+            }
+        }
+        match write_line(ctx, "fin lento " + text(x)) { Ok(_) => {} Err(_) => {} }
+        return HttpResponse { status: 200, content_type: "text/plain", headers: {}, body: "lento" }
+    }
+    return HttpResponse { status: 200, content_type: "text/plain", headers: {}, body: "ok " + req.body }
+}
+fn main(ctx: Ctx) -> Int {
+    match serve(ctx, 18117, manejar) {
+        Ok(n) => {
+            match write_line(ctx, "atendidas: " + text(n)) { Ok(_) => {} Err(_) => {} }
+            return 0
+        }
+        Err(e) => {
+            match write_line(ctx, e) { Ok(_) => {} Err(_) => {} }
+            return 1
+        }
+    }
+}

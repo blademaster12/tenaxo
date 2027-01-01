@@ -48,6 +48,8 @@ jobs:
           exit $rc
       - name: Every message has its English translation
         run: python3 tools/i18n/check.py
+      - name: The documentation map and llms.txt are up to date
+        run: python3 tools/docs_map.py --check
       - name: Tools (language server, package manager, REPL)
         run: |
           python3 tools/lsp/test_lsp.py

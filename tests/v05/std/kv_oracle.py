@@ -33,7 +33,27 @@ N_CASES = 320
 POR_PROGRAMA = 25
 
 BS = chr(92)
-CAB = "#tenaxo-kv 1\n"
+CAB = "#tenaxo-kv 1\n"          # formato viejo (sin sello): los archivos ya guardados
+CAB_PREFIJO = "tenaxo-kv "      # formato nuevo (con sello): "tenaxo-kv 2 <suma>"
+CAB2 = "tenaxo-kv 2 "           # la cabecera nueva, sin la suma todavia
+
+M64 = (1 << 64) - 1
+FNV_OFF = 0xcbf29ce484222325
+FNV_PRIME = 0x100000001b3
+
+
+def fnv1a64(b):
+    """El FNV-1a de 64 bits de los bytes b: el mismo que calcula std/kv.tnax."""
+    h = FNV_OFF
+    for x in b:
+        h ^= x
+        h = (h * FNV_PRIME) & M64
+    return h
+
+
+def cab_con_sello(cuerpo):
+    """La cabecera nueva con la suma del cuerpo (que va detrás de la cabecera)."""
+    return CAB2 + "%016x" % fnv1a64(cuerpo.encode("utf-8")) + "\n"
 
 # piezas con las que se forman claves y valores aleatorios
 PIEZAS = ["a", "bb", " ", "\\", "\t", "\n", "\r", "ñ", "€", "𝄞", "x", "0", "=", "#", "-", ""]
@@ -112,11 +132,12 @@ def py_escapa(s):
 
 
 def py_encode(m):
-    """El texto de encode: cabecera y una entrada por clave ordenada por bytes."""
-    partes = [CAB]
+    """El texto de encode: cabecera con sello y una entrada por clave ordenada por bytes."""
+    partes = []
     for k in sorted(m, key=lambda s: s.encode("utf-8")):
         partes.append(py_escapa(k) + "\t" + py_escapa(m[k]) + "\n")
-    return "".join(partes)
+    cuerpo = "".join(partes)
+    return cab_con_sello(cuerpo) + cuerpo
 
 
 def py_desescapa(s, linea, que):
@@ -148,12 +169,30 @@ def py_desescapa(s, linea, que):
 
 def py_decode(t):
     """(estado, mapa_o_error): OK con el mapa (lista de pares en orden de inserción) o ERR con el texto."""
-    if not t.startswith(CAB):
+    ns = len(t)
+    fin_cab = t.find("\n")
+    if fin_cab < 0:
+        return "ERR", "KV: falta la cabecera '#tenaxo-kv 1' (línea 1)"
+    cabecera = t[:fin_cab]
+    pos = fin_cab + 1
+    if cabecera.startswith(CAB_PREFIJO):
+        # formato con sello: "tenaxo-kv <versión> <suma>"
+        resto = cabecera[len(CAB2):]
+        version = cabecera[len(CAB_PREFIJO):].split(" ")[0]
+        if version != "2":
+            return "ERR", "kv: versión de formato desconocida"
+        if len(resto) != 16 or any(c not in "0123456789abcdefABCDEF" for c in resto):
+            return "ERR", "kv: archivo dañado (la suma no coincide)"
+        if "%016x" % fnv1a64(t[pos:].encode("utf-8")) != resto.lower():
+            return "ERR", "kv: archivo dañado (la suma no coincide)"
+    elif cabecera.startswith("#tenaxo-kv "):
+        # formato viejo, sin sello: la versión tiene que ser la 1
+        if cabecera != "#tenaxo-kv 1":
+            return "ERR", "kv: versión de formato desconocida"
+    else:
         return "ERR", "KV: falta la cabecera '#tenaxo-kv 1' (línea 1)"
     m = {}
     orden = []
-    pos = len(CAB)
-    ns = len(t)
     linea = 2
     while pos < ns:
         nl = t.find("\n", pos)
@@ -273,6 +312,18 @@ def main():
         CAB + "a\t1\n\n\n", CAB + "a\\tb\t1\n", CAB + "k\t\\\\\n",
         CAB + "k\ta\\tb\n", CAB + "k\ta\\nb\n", CAB + "k\ta\\rb\n",
         CAB + "k\ta\\\\b\n", CAB + "k\ta\\\n", CAB + "k\ta\\",
+    ]
+    # formato nuevo (con sello): bien, con la suma mal, con la version mal y truncado
+    CAB2 = cab_con_sello("")
+    fijos_dec += [
+        CAB2, CAB2 + "a\t1\n", CAB2 + "a\t1\n\n", CAB2 + "\t\n",
+        cab_con_sello("a\t1\n"), cab_con_sello("a\t1\nb\t2\n"),
+        CAB2 + "a\t2\n",                              # la suma no cuadra
+        "tenaxo-kv 9 " + "0" * 16 + "\na\t1\n",      # version desconocida
+        "#tenaxo-kv 2\na\t1\n",                      # version vieja desconocida
+        "tenaxo-kv 2\na\t1\n",                       # cabecera sin suma
+        "tenaxo-kv 2 zzzzzzzzzzzzzzzz\na\t1\n",     # suma que no es hexadecimal
+        cab_con_sello("a\t1\n")[:-20],                # truncada
     ]
     for t in fijos_dec:
         casos.append(("dec", t))
