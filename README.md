@@ -246,7 +246,6 @@ python3 tests/run_tests.py --shard 2/6    # one sixth of it (CI runs the six sha
 Ideas, not promises. Open an issue if you want to take one:
 
 - Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
-- Version ranges in `tnpkg`
 
 ## Contributing
 
