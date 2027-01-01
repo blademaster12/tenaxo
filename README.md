@@ -80,6 +80,7 @@ git clone https://github.com/blademaster12/tenaxo.git
 cd tenaxo
 ./tenaxo.py doctor                        # is this machine ready? says what is missing and how to fix it
 ./tenaxo.py run ejemplos/hola.tnax        # compile and run
+./tenaxo.py build ejemplos/funding.tnax   # native binary (~26 KB): ejemplos/funding
 ./tenaxo.py new demo                      # a new project that runs and passes its tests
 ```
 

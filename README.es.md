@@ -44,6 +44,7 @@ git clone https://github.com/blademaster12/tenaxo.git
 cd tenaxo
 ./tenaxo.py doctor                        # ¿está listo el equipo? dice qué falta y cómo arreglarlo
 ./tenaxo.py run ejemplos/hola.tnax        # compila y ejecuta
+./tenaxo.py build ejemplos/funding.tnax   # binario nativo (~26 KB): ejemplos/funding
 ./tenaxo.py new demo                      # un proyecto nuevo que funciona y pasa sus tests
 ```
 
