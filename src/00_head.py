@@ -28,23 +28,32 @@ Entorno: TENAXO_CC=gcc|clang (compilador de C; gcc por defecto), TENAXO_NO_CACHE
 Códigos de salida: 0 bien; 1 error de compilación o test fallido; 2 uso incorrecto; 3 fallo interno de Tenaxo; 69 falta algo en el equipo (K903: gcc,
           carpeta temporal); 70 error de ejecución; 74 no se pudo escribir la salida; 75 programa muerto por una señal; 128+N señal N a tenaxo.py. SPEC §6.
 """
-import _signal, posix, sys
+try:        # (v0.11, batería g2/m6) un Ctrl-C mientras se ponen los manejadores (antes de `_signal.signal(SIGINT, …)`) también
+    # sale con 130 y el aviso, no con una traza de KeyboardInterrupt
+    import _signal, posix, sys
 
 
-def _early(sig, _frame):
-    """(m6 de la auditoría global r2) Señal mientras aún se cargan los módulos: no hay hijos ni temporales, se sale sin más."""
+    def _early(sig, _frame):
+        """(m6 de la auditoría global r2) Señal mientras aún se cargan los módulos: no hay hijos ni temporales, se sale sin más."""
+        try:
+            posix.write(2, f"tenaxo: interrumpido por la señal {sig}\n".encode())
+        except OSError:
+            pass
+        posix._exit(128 + sig)
+
+
+    if __name__ == "__main__":      # lo primero que se ejecuta: ni una importación antes (cada una es una ocasión para un KeyboardInterrupt)
+        for _s in (_signal.SIGINT, _signal.SIGTERM, _signal.SIGHUP, _signal.SIGQUIT):
+            if _signal.getsignal(_s) != _signal.SIG_IGN:        # (nohup: una señal ignorada se sigue ignorando)
+                _signal.signal(_s, _early)
+
+except KeyboardInterrupt:
+    import posix as _posix
     try:
-        posix.write(2, f"tenaxo: interrumpido por la señal {sig}\n".encode())
+        _posix.write(2, "tenaxo: interrumpido por la señal 2\n".encode())
     except OSError:
         pass
-    posix._exit(128 + sig)
-
-
-if __name__ == "__main__":      # lo primero que se ejecuta: ni una importación antes (cada una es una ocasión para un KeyboardInterrupt)
-    for _s in (_signal.SIGINT, _signal.SIGTERM, _signal.SIGHUP, _signal.SIGQUIT):
-        if _signal.getsignal(_s) != _signal.SIG_IGN:        # (nohup: una señal ignorada se sigue ignorando)
-            _signal.signal(_s, _early)
-
+    _posix._exit(130)
 
 def _std_only():
     """(r5) Solo se importa de la biblioteca estándar: ni de la carpeta de tenaxo.py, ni de PYTHONPATH (una entrada vacía o relativa es la
