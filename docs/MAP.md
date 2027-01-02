@@ -6,19 +6,25 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
 
 ## `README.md`
 
+- Tenaxo: a safe, statically typed programming language that compiles to C and WebAssembly
+  - Contents
+  - Hello, Tenaxo
   - Why Tenaxo
-  - Get started
-  - The toolbox
-  - A quick tour
+  - Install Tenaxo
+  - Commands
+  - Language tour
   - Standard library
-  - Good to know
-  - Tests
+  - Performance
+  - What Tenaxo is for
+  - FAQ
   - Roadmap
+  - Tests
   - Contributing
   - License
 
 ## `README.es.md`
 
+- Tenaxo: lenguaje de programación seguro, con tipos estáticos, que compila a C y WebAssembly
   - Por qué Tenaxo
   - Empezar
   - Las órdenes
