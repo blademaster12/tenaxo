@@ -8666,6 +8666,74 @@ def v11_roadmap():
 # (reparto para CI en paralelo: la unión de los N trozos es exactamente la batería completa, sin el fuzz final).
 
 
+def v11_i18n_huecos():
+    """(v0.11, revisión de código) Los HUECOS de una plantilla de idioma son DATOS DEL USUARIO (el nombre de un test, una
+    ruta, una versión, un alias): al traducirlos se corrompían. Un test llamado `actual` salía como `current` y una ruta
+    con `nada` como `nothing`: en inglés el mensaje ya no hablaba del nombre que el usuario escribió.
+    Aquí se comprueba que los huecos se copian tal cual y que el texto literal de la plantilla sí se traduce."""
+    import re as _re
+    tmp = tempfile.mkdtemp(prefix="v11i18n")
+    try:
+        # (1) un test que se llama como una de las palabras de la tabla de traducciones sale con su nombre intacto
+        d = os.path.join(tmp, "proj")
+        os.makedirs(d)
+        _g1_write(os.path.join(d, "lib.tnax"), 'pub fn greeting() -> Text { return "hola" }\n')
+        # los tests FALLAN a propósito: si pasan, su nombre no sale en la salida y no se comprueba nada
+        _g1_write(os.path.join(d, "tests.tnax"),
+                  'import "lib.tnax" as lib\n\n'
+                  'test fn actual() { assert_eq(lib.greeting(), "no es hola") }\n\n'
+                  'test fn nada() { assert_eq(lib.greeting(), "no es hola") }\n')
+        r = subprocess.run([*TENAXO, "test", os.path.join(d, "tests.tnax"), "--lang=en"],
+                           capture_output=True, text=True, timeout=300)
+        sal = r.stdout + r.stderr
+        check("v11/i18n/huecos/nombre-de-test-intacto", r.returncode != 0
+              and "actual" in sal and "nada" in sal
+              and "current" not in sal and "nothing" not in sal, repr(sal[-600:]))
+
+        # (2) una versión que el usuario escribe no se traduce (antes: 'actual' -> 'current')
+        r = subprocess.run([*TENAXO, "self-update", "--version", "actual", "--lang=en"],
+                           capture_output=True, text=True, timeout=120)
+        sal = r.stdout + r.stderr
+        check("v11/i18n/huecos/version-intacta", "'actual'" in sal and "'current'" not in sal, repr(sal[-400:]))
+
+        # (3) el mensaje anidado SÍ se traduce: el envoltorio 'tenaxo: {0}' con dentro otro mensaje del compilador.
+        # Un error de compilación real sale íntegro en inglés (sin fragments en español).
+        _g1_write(os.path.join(d, "malo.tnax"), "fn main() { let x: Text = 1 }\n")
+        r = subprocess.run([*TENAXO, "run", os.path.join(d, "malo.tnax"), "--lang=en"],
+                           capture_output=True, text=True, timeout=120)
+        sal = r.stdout + r.stderr
+        check("v11/i18n/huecos/mensaje-anidado-traducido",
+              r.returncode != 0 and "error" in sal.lower()
+              and not _re.search(r"[áéíóúñ¿¡]", sal), repr(sal[-400:]))
+
+        # (4) los huecos de todas las plantillas: la palabra del hueco sale tal cual (1800 casos en total)
+        m = json.load(open(os.path.join(ROOT, "src", "i18n_en.json"), encoding="utf-8"))["m"]
+        palabras = ["nada", "actual", "anterior", "vacía", "índice", "bórralo"]
+        sys.path.insert(0, ROOT)
+        import importlib.util as _iu
+        _sp = _iu.spec_from_file_location("tenaxo_i18n_test", os.path.join(ROOT, "tenaxo.py"))
+        _ten = _iu.module_from_spec(_sp)
+        _sp.loader.exec_module(_ten)
+        _ten.LANG = "en"
+        malos = []
+        for es in m:
+            nums = sorted(set(int(x) for x in _re.findall(r"(?<!\{)\{(\d+)\}", es)))
+            if not nums:
+                continue
+            for w in palabras:
+                s2 = es
+                for n in nums:
+                    s2 = s2.replace("{%d}" % n, w)
+                s2 = s2.replace("{{", "{").replace("}}", "}")
+                if w not in _ten.tr(s2):
+                    malos.append((s2, _ten.tr(s2)))
+        check("v11/i18n/huecos/todas-las-plantillas", not malos,
+              f"{len(malos)} plantillas traducen el hueco del usuario: {malos[:3]}")
+        sys.path.pop(0)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -8788,6 +8856,7 @@ SUITE = [
     ("v11_doctor_en", v11_doctor_en),
     ("v11_fnv1a64", v11_fnv1a64),
     ("v11_roadmap", v11_roadmap),
+    ("v11_i18n_huecos", v11_i18n_huecos),
 ]
 
 

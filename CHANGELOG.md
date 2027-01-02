@@ -16,6 +16,9 @@ New: tools (ideas taken from OpenClaw)
 Incompatible
 - `fnv1a64` and `deprecated` are new built-in names: a program that declared its own function, variable or parameter with one of these names must rename it (K011/K023).
 
+Fixed
+- The English messages no longer translate the parts that are the user's own data (a test name, a path, a version, an alias). A test called `actual` used to be reported as `current` and a path containing `nada` as `nothing`; now the name the user wrote is the name that is shown. The text of the message itself is still translated, and so is a message nested inside another one.
+
 Changed
 - `std/kv`: files carry an integrity seal (FNV-1a 64); a changed or truncated file is an `Err` instead of loading silently. Old files still load. New built-in `fnv1a64(text)` (FNV-1a 64 in hex) computes the seal in C, so saving and loading are as fast as before.
 - `serve`/`serve_state`: SIGINT/SIGTERM now drain for up to 5 s from the signal (half-sent responses finish, no new connections); a second signal exits at once. A handler already running is not interrupted: the server exits when it returns.
