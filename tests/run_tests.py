@@ -8734,6 +8734,210 @@ def v11_i18n_huecos():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def v11_fix():
+    """(v0.12) `tenaxo fix`: un analizador que MODERNIZA el código sin cambiar su comportamiento.
+    Los modernizadores son sintácticos y su resultado se compara con el del programa original (oráculo):
+    el arreglo propuesto tiene que compilar y dar EXACTAMENTE la misma salida que el código sin arreglar.
+    Comprobado aquí:
+      (1) cada modernizador encuentra su patrón y propone el arreglo;
+      (2) el archivo arreglado da la MISMA salida que el original (oráculo de comportamiento);
+      (3) el archivo sin hallazgos no se toca (`--write` no escribe nada) y `tenaxo fix` sale con 0;
+      (4) `--check` sale con 1 si hay hallazgos y 0 si no, y no escribe nunca;
+      (5) `--json` da `schemaVersion` y los mismos hallazgos;
+      (6) un archivo con errores de sintaxis da su K0## y no se toca nada."""
+    import re as _re
+    tmp = tempfile.mkdtemp(prefix="v11fix")
+    try:
+        # (1) los modernizadores encuentran su patrón
+        CASOS = [
+            ("M001", "not (a == b)", "a != b"),
+            ("M002", "not (a != b)", "a == b"),
+            ("M003", "not (a < b)", "a >= b"),
+            ("M004", "not (a > b)", "a <= b"),
+            ("M005", "not (a <= b)", "a > b"),
+            ("M006", "not (a >= b)", "a < b"),
+        ]
+        for cod, viejo, nuevo in CASOS:
+            prog = (f'fn main() {{\n    let a = 3\n    let b = 5\n    print({viejo})\n}}\n')
+            f = _g1_write(os.path.join(tmp, "m.tnax"), prog)
+            r = subprocess.run([*TENAXO, "fix", f], capture_output=True, text=True, timeout=120)
+            sal = r.stdout + r.stderr
+            check(f"v11/fix/{cod}/encuentra", r.returncode == 0 and cod in sal and nuevo in sal, repr(sal[-400:]))
+
+        # (2) ORÁCULO: el arreglo da la MISMA salida que el original (para cada modernizador, con varios valores)
+        for cod, viejo, nuevo in CASOS:
+            prog = ("fn main() {\n"
+                    "    let a = 3\n"
+                    "    let b = 5\n"
+                    "    print(" + viejo + ")\n"
+                    "    let c = 9\n"
+                    "    let d = 5\n"
+                    "    print(" + viejo.replace("a", "c").replace("b", "d") + ")\n"
+                    "}\n")
+            f = _g1_write(os.path.join(tmp, "o.tnax"), prog)
+            r0 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+            r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+            check(f"v11/fix/{cod}/escribe", r.returncode == 0, repr(r.stderr[-300:]))
+            r1 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+            check(f"v11/fix/{cod}/mismo-resultado",
+                  r0.returncode == r1.returncode == 0 and r0.stdout == r1.stdout,
+                  f"antes={r0.stdout!r} después={r1.stdout!r} err={r1.stderr[-300:]!r}")
+            check(f"v11/fix/{cod}/cambia-el-codigo",
+                  nuevo in open(f, encoding="utf-8").read(), open(f, encoding="utf-8").read())
+
+        # (3) un archivo SIN hallazgos no se toca y `tenaxo fix` sale con 0
+        limpio = 'fn main() {\n    let a = 3\n    let b = 5\n    print(a != b)\n}\n'
+        f = _g1_write(os.path.join(tmp, "limpio.tnax"), limpio)
+        antes = open(f, "rb").read()
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        check("v11/fix/sin-hallazgos/sale-0", r.returncode == 0, repr(r.stderr[-300:]))
+        check("v11/fix/sin-hallazgos/no-toca", open(f, "rb").read() == antes, "el archivo cambió sin hallazgos")
+
+        # (4) --check: sale con 1 si hay hallazgos, 0 si no, y NUNCA escribe
+        f = _g1_write(os.path.join(tmp, "c.tnax"), 'fn main() {\n    print(not (1 == 2))\n}\n')
+        antes = open(f, "rb").read()
+        r = subprocess.run([*TENAXO, "fix", f, "--check"], capture_output=True, text=True, timeout=120)
+        check("v11/fix/check/sale-1", r.returncode == 1, f"rc={r.returncode} {r.stdout[-200:]!r}")
+        check("v11/fix/check/no-escribe", open(f, "rb").read() == antes, "--check escribió en el archivo")
+        r = subprocess.run([*TENAXO, "fix", f, "--write", "--check"], capture_output=True, text=True, timeout=120)
+        check("v11/fix/check-y-write-no-se-combinan", r.returncode == 2, f"rc={r.returncode}")
+        f2 = _g1_write(os.path.join(tmp, "c2.tnax"), limpio)
+        r = subprocess.run([*TENAXO, "fix", f2, "--check"], capture_output=True, text=True, timeout=120)
+        check("v11/fix/check/sin-hallazgos-sale-0", r.returncode == 0, f"rc={r.returncode} {r.stdout[-200:]!r}")
+
+        # (5) --json: schemaVersion y los mismos hallazgos
+        f = _g1_write(os.path.join(tmp, "j.tnax"), 'fn main() {\n    print(not (1 == 2))\n}\n')
+        r = subprocess.run([*TENAXO, "fix", f, "--json"], capture_output=True, text=True, timeout=120)
+        try:
+            j = json.loads(r.stdout)
+        except Exception as e:
+            j = {}
+            check("v11/fix/json/es-json", False, f"{e}: {r.stdout[-300:]!r}")
+        else:
+            check("v11/fix/json/es-json", True)
+        check("v11/fix/json/schemaVersion", j.get("schemaVersion") == 1, repr(j)[:300])
+        check("v11/fix/json/hay-hallazgos",
+              isinstance(j.get("fixes"), list) and len(j["fixes"]) == 1
+              and j["fixes"][0].get("code") == "M001", repr(j)[:400])
+
+        # (6) un archivo con errores de sintaxis da su K0## y no se toca nada
+        malo = 'fn main() {\n    let a = \n}\n'
+        f = _g1_write(os.path.join(tmp, "malo.tnax"), malo)
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        check("v11/fix/error-de-sintaxis/diagnostico", r.returncode == 1 and "K" in (r.stdout + r.stderr),
+              f"rc={r.returncode} {r.stdout[-200:]!r} {r.stderr[-200:]!r}")
+        check("v11/fix/error-de-sintaxis/no-toca", open(f, "rb").read() == malo.encode(), "el archivo se modificó con un error")
+
+        # (7) el modernizador NO se equivoca con cosas parecidas: `not a == b` (sin paréntesis) NO es lo mismo
+        #     (`not` se une más fuerte que las comparaciones: es `(not a) == b`), así que no se toca.
+        f = _g1_write(os.path.join(tmp, "p.tnax"), 'fn main() {\n    let a = true\n    let b = false\n    print(not a == b)\n}\n')
+        antes = open(f, "rb").read()
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        check("v11/fix/no-toca-not-sin-parentesis", open(f, "rb").read() == antes, "se tocaron los paréntesis que no había")
+
+        # (8) NO se toca un `not (...)` que tenga una comparación AL LADO: ahí el agrupamiento depende del `not`
+        #     (`a == not (b == c)` -> `a == b != c` = K007: el programa dejaría de compilar).
+        for nombre, prog in (("detras", 'fn main() {\n    let a = true\n    let b = false\n    let c = true\n    print(not (a == b) == c)\n}\n'),
+                             ("delante", 'fn main() {\n    let a = true\n    let b = false\n    let c = true\n    print(a == not (b == c))\n}\n')):
+            f = _g1_write(os.path.join(tmp, f"lado_{nombre}.tnax"), prog)
+            antes = open(f, "rb").read()
+            r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+            check(f"v11/fix/comparacion-al-lado-{nombre}", open(f, "rb").read() == antes,
+                  f"se tocaron los paréntesis con una comparación al lado: {open(f, encoding='utf-8').read()!r}")
+
+        # (9) una comparación anidada dentro del `not` tampoco se toca (`not ((a == b) == c)`): el arreglo
+        #     quitaría un paréntesis que hace falta (`a == b != c` encadena comparaciones).
+        f = _g1_write(os.path.join(tmp, "anidada.tnax"),
+                      'fn main() {\n    let a = true\n    let b = false\n    let c = true\n    print(not ((a == b) == c))\n}\n')
+        antes = open(f, "rb").read()
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        check("v11/fix/comparacion-anidada", open(f, "rb").read() == antes, "se tocaron los paréntesis de una comparación anidada")
+
+        # (10) el arreglo de un `not (...)` con paréntesis de más NO rompe el programa:
+        #      `not ((a) == (b))` -> `a != b` (los paréntesis de más se quitan).
+        prog = ('fn main() {\n'
+                '    let a = 3\n'
+                '    let b = 5\n'
+                '    print(not ((a) == (b)))\n'
+                '    print(not (a + 1 == b))\n'
+                '}\n')
+        f = _g1_write(os.path.join(tmp, "pares.tnax"), prog)
+        r0 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        r1 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+        check("v11/fix/parentesis-de-mas/mismo-resultado",
+              r0.returncode == r1.returncode == 0 and r0.stdout == r1.stdout,
+              f"antes={r0.stdout!r} después={r1.stdout!r} err={r1.stderr[-300:]!r}")
+        check("v11/fix/parentesis-de-mas/quita-los-parentesis",
+              "not ((" not in open(f, encoding="utf-8").read(), open(f, encoding="utf-8").read())
+
+        # (11) M007: `not (X)` -> `not X` cuando X es una expresión postfij (los paréntesis sobran).
+        prog = ('fn f(x: Int) -> Bool { return x > 0 }\n'
+                'fn main() {\n'
+                '    let xs = [1, 2, 3]\n'
+                '    print(not (f(1)))\n'
+                '    print(not (xs[0] > 2))\n'
+                '    print(not (true))\n'
+                '}\n')
+        f = _g1_write(os.path.join(tmp, "m007.tnax"), prog)
+        r0 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        r1 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+        check("v11/fix/M007/mismo-resultado",
+              r0.returncode == r1.returncode == 0 and r0.stdout == r1.stdout,
+              f"antes={r0.stdout!r} después={r1.stdout!r} err={r1.stderr[-300:]!r}")
+        check("v11/fix/M007/quita-los-parentesis",
+              "not (" not in open(f, encoding="utf-8").read(), open(f, encoding="utf-8").read())
+
+        # (12) M007 NO toca un `not (...)` con una operación dentro (`not (a and b)`): quitar los paréntesis
+        #      haría `(not a) and b`, que es OTRO programa.
+        f = _g1_write(os.path.join(tmp, "m007no.tnax"),
+                      'fn main() {\n    let a = true\n    let b = false\n    print(not (a and b))\n}\n')
+        antes = open(f, "rb").read()
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        check("v11/fix/M007/no-toca-con-operacion", open(f, "rb").read() == antes,
+              "se quitaron los paréntesis de una operación")
+
+        # (13) M007: la guarda de agrupación (a nivel de módulo, sin pasar por el compilador).
+        #      `not (X)` solo se puede escribir `not X` si X es una expresión POSTFIJ: con un operador dentro,
+        #      `not (a + b)` sería `(not a) + b` (otro programa). El compilador ya rechaza `not (a + b)`
+        #      (K030, `not` pide Bool), pero la guarda se comprueba aquí para que no dependa del compilador.
+        sys.path.insert(0, ROOT)
+        import importlib.util as _iu2
+        _sp2 = _iu2.spec_from_file_location("tenaxo_fix_test", os.path.join(ROOT, "tenaxo.py"))
+        _ten2 = _iu2.module_from_spec(_sp2)
+        _sp2.loader.exec_module(_ten2)
+        _fx = _ten2.fix_modernizers
+        _lex = _ten2.lex
+        _post = _ten2.fix_is_postfix
+
+        def _post_de(src):
+            toks = [t for t in _lex(src) if t.kind != "eof"]
+            return _post(toks, 0, len(toks))
+
+        POSTFIJ_SI = ["a", "a[0]", "f(1)", "f(1 + 2)", "a.b", "a.b.c(1)", "true", "false", "1", "(a)", "(a + b)"]
+        POSTFIJ_NO = ["a + b", "a - b", "a * b", "a == b", "a and b", "not a", "a.b + c", "a[0] + 1"]
+        malos = [(s, _post_de(s)) for s in POSTFIJ_SI if not _post_de(s)]
+        check("v11/fix/M007/guardia-acepta-postfij", not malos, f"postfij rechazados: {malos[:3]}")
+        malos = [(s, _post_de(s)) for s in POSTFIJ_NO if _post_de(s)]
+        check("v11/fix/M007/guardia-rechaza-operador", not malos, f"postfij aceptados: {malos[:3]}")
+
+        # (14) la guarda de agrupación se nota en el resultado: `not (a + b)` NO se moderniza.
+        prog = ("fn main() {\n"
+                "    let a = 1\n"
+                "    let b = 2\n"
+                "    print(not (a + b))\n"
+                "}\n")
+        f = _g1_write(os.path.join(tmp, "op.tnax"), prog)
+        r = subprocess.run([*TENAXO, "fix", f], capture_output=True, text=True, timeout=120)
+        sal = r.stdout + r.stderr
+        check("v11/fix/M007/no-moderniza-con-operador", "M007" not in sal and "not a + b" not in sal,
+              repr(sal[-400:]))
+        sys.path.pop(0)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -8857,6 +9061,7 @@ SUITE = [
     ("v11_fnv1a64", v11_fnv1a64),
     ("v11_roadmap", v11_roadmap),
     ("v11_i18n_huecos", v11_i18n_huecos),
+    ("v11_fix", v11_fix),
 ]
 
 

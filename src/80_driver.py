@@ -1727,7 +1727,7 @@ def _main(argv):
     args = [a for a in rest if not a.startswith("--")]
     flag_list = [a for a in rest if a.startswith("--")]
     flags = set(flag_list)
-    if len(args) < 1 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc", "explain", "doctor"):
+    if len(args) < 1 or args[0] not in ("run", "build", "check", "c", "fmt", "test", "new", "doc", "explain", "doctor", "fix"):
         print(__doc__ if lang() == "es" else HELP_EN)
         return 2
     if len(args) < 2 and args[0] not in ("doctor", "explain"):     # (v0.11) doctor no lleva archivo; explain sin código explica su uso
@@ -1778,7 +1778,8 @@ def _main(argv):
     # (m5) nada desconocido se ignora: una errata como --alow=write no puede dar un programa «sin permisos» en silencio
     for f in flag_list:
         if not (f in ("--json", "--sanitize", "--debug", "--fast", "--debug-info", "--ffi", "--timings", "--deny-warnings") or f.startswith(("--mem-limit=", "--link=")) or (cmd == "build" and f == "--wasm")
-                or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "test" and (f == "--sandbox" or f.startswith(("--filter=", "--jobs=", "--seed=", "--cases=", "--clock=", "--fixtures="))))):
+                or (cmd == "fmt" and f in ("--check", "--write")) or (cmd == "fix" and f in ("--check", "--write"))
+                or (cmd == "test" and (f == "--sandbox" or f.startswith(("--filter=", "--jobs=", "--seed=", "--cases=", "--clock=", "--fixtures="))))):
             print(f"tenaxo: opción desconocida '{safe_path(f[:60])}'", file=sys.stderr)
             return 2
     # (r2) una opción repetida no se acepta en silencio (--sanitize --sanitize, --mem-limit=16 --mem-limit=32) ni una opción
@@ -1851,6 +1852,8 @@ def _main(argv):
         return 2
     if cmd == "fmt":
         return run_fmt(path, flags, flag_list, allows, prog_args)
+    if cmd == "fix":
+        return run_fix(path, flags, flag_list, allows, prog_args)
     if cmd == "doc":
         return run_doc(path, flags, allows, prog_args)
     if len(set(allows)) != len(allows):
