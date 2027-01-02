@@ -8933,6 +8933,96 @@ def v11_fix():
         sal = r.stdout + r.stderr
         check("v11/fix/M007/no-moderniza-con-operador", "M007" not in sal and "not a + b" not in sal,
               repr(sal[-400:]))
+
+        # (15) REGRESIÓN: un `not` PRECEDIDO de otro operador unario (`not` o `-`) NO se moderniza.
+        #      El `not` de fuera solo se aplicaría al PRIMER operando si se quitaran los paréntesis:
+        #      `not not (a == b)` -> `not a != b` = `(not a) != b`, que es OTRO programa
+        #      (con operandos Bool el resultado coincide por casualidad; con operandos Int, el `not`
+        #      sobre un Int ni siquiera compila: K030). El `-` tampoco: `-not (a == b)` no compila
+        #      de origen, pero reescribirlo tampoco debe cambiar el agrupamiento.
+        prog = ('fn main() {\n'
+                '    let a = 1\n'
+                '    let b = 2\n'
+                '    print(not not (a == b))\n'
+                '}\n')
+        f = _g1_write(os.path.join(tmp, "doble-not.tnax"), prog)
+        antes = open(f, "rb").read()
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        sal = r.stdout + r.stderr
+        check("v11/fix/not-unario-al-lado/no-toca", open(f, "rb").read() == antes,
+              f"se modernizó un `not` con otro `not` delante: {open(f, encoding='utf-8').read()!r}")
+        check("v11/fix/not-unario-al-lado/no-propone-M001", "M001" not in sal, repr(sal[-400:]))
+        # el programa original sigue compilando y el modernizador no lo dejó sin compilar
+        r0 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+        check("v11/fix/not-unario-al-lado/sigue-compilando", r0.returncode == 0,
+              f"rc={r0.returncode} {r0.stdout[-200:]!r} {r0.stderr[-300:]!r}")
+
+        # el `not` unario delante también es un caso: `-not (a == b)` (aunque no compile de origen)
+        prog = ('fn main() {\n'
+                '    let a = 1\n'
+                '    let b = 2\n'
+                '    print(-not (a == b))\n'
+                '}\n')
+        f = _g1_write(os.path.join(tmp, "menos-not.tnax"), prog)
+        antes = open(f, "rb").read()
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        check("v11/fix/menos-unario-al-lado/no-toca", open(f, "rb").read() == antes,
+              f"se modernizó un `not` con un `-` delante: {open(f, encoding='utf-8').read()!r}")
+
+        # el M007 (quitar paréntesis de un postfijo) SÍ vale con un `not` delante: los postfijos se unen
+        # más fuerte que el `not`, así que `not not (f(1))` -> `not not f(1)` es el MISMO programa.
+        prog = ('fn f(x: Int) -> Bool { return x > 0 }\n'
+                'fn main() {\n'
+                '    print(not not (f(1)))\n'
+                '}\n')
+        f = _g1_write(os.path.join(tmp, "doble-not-m007.tnax"), prog)
+        r0 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        r1 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+        check("v11/fix/M007/doble-not/mismo-resultado",
+              r0.returncode == r1.returncode == 0 and r0.stdout == r1.stdout,
+              f"antes={r0.stdout!r} después={r1.stdout!r} err={r1.stderr[-300:]!r}")
+        check("v11/fix/M007/doble-not/quita-los-parentesis",
+              "not not f(1)" in open(f, encoding="utf-8").read(), open(f, encoding="utf-8").read())
+
+        # (16) REGRESIÓN (misma familia): el `not (...)` NO se moderniza si es el operando DERECHO de un
+        #      operador que se une MÁS fuerte que una comparación (`+ - * / %`), porque al quitar los
+        #      paréntesis el `!=` se metería por debajo del operador: `a + not (b == c)` -> `a + b != c`
+        #      = `(a + b) != c`, que es OTRO programa (el original ni siquiera compila: K032).
+        for op in ("+", "-", "*", "/", "%"):
+            prog = ("fn main() {\n"
+                    "    let a = 1\n"
+                    "    let b = 2\n"
+                    "    let c = 3\n"
+                    f"    let x = a {op} not (b == c)\n"
+                    "    print(x)\n"
+                    "}\n")
+            f = _g1_write(os.path.join(tmp, f"op_{op}.tnax"), prog)
+            antes = open(f, "rb").read()
+            r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+            check(f"v11/fix/operador-antes-{op}/no-toca", open(f, "rb").read() == antes,
+                  f"se modernizó un `not (...)` detrás de un `{op}`: {open(f, encoding='utf-8').read()!r}")
+            check(f"v11/fix/operador-antes-{op}/no-propone-M001", "M001" not in (r.stdout + r.stderr),
+                  repr((r.stdout + r.stderr)[-400:]))
+
+        # (17) pero SÍ se moderniza cuando el operador de delante es flojo (`and`/`or`): esos se unen más
+        #      flojo que una comparación, así que el agrupamiento no cambia.
+        prog = ("fn main() {\n"
+                "    let a = true\n"
+                "    let b = false\n"
+                "    let c = true\n"
+                "    print(a and not (b == c))\n"
+                "}\n")
+        f = _g1_write(os.path.join(tmp, "flojo.tnax"), prog)
+        r0 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+        r = subprocess.run([*TENAXO, "fix", f, "--write"], capture_output=True, text=True, timeout=120)
+        r1 = subprocess.run([*TENAXO, "run", f], capture_output=True, text=True, timeout=300)
+        check("v11/fix/and-antes/mismo-resultado",
+              r0.returncode == r1.returncode == 0 and r0.stdout == r1.stdout,
+              f"antes={r0.stdout!r} después={r1.stdout!r} err={r1.stderr[-300:]!r}")
+        check("v11/fix/and-antes/moderniza", "a and b != c" in open(f, encoding="utf-8").read(),
+              open(f, encoding="utf-8").read())
+
         sys.path.pop(0)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

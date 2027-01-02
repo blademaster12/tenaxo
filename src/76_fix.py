@@ -74,6 +74,39 @@ def fix_operand_text(src, offs, toks, i, j):
     return src[a:b]
 
 
+def fix_is_prefix_unary(toks, i):
+    """¿La pieza toks[i] es un operador UNARIO (prefijo) que se aplica a la expresión que viene detrás?
+    `not` siempre es unario. El `-` solo lo es si NO está en posición infija: `-` es infijo cuando la pieza
+    anterior termina una expresión (un nombre, un literal, un `)` o un `]`), y unario cuando no (o cuando no
+    hay pieza anterior). Sin esto, `a - not (b == c)` (el `-` es infijo) se confundiría con `-not (b == c)`
+    (el `-` es unario) y el modernizador se saltaría un arreglo que SÍ es válido."""
+    if i < 0 or i >= len(toks):
+        return False
+    t = toks[i]
+    if t.kind == "kw" and t.val == "not":
+        return True
+    if not (t.kind == "op" and t.val == "-"):
+        return False
+    if i == 0:
+        return True
+    p = toks[i - 1]
+    # la pieza anterior termina una expresión: el `-` es infijo (un menos binario)
+    if p.kind in ("name", "int", "dec", "str"):
+        return False
+    if p.kind == "kw" and p.val in ("true", "false", "not"):
+        return False
+    if p.kind == "op" and p.val in (")", "]"):
+        return False
+    return True
+
+
+# (v0.12) Los operadores que se unen MÁS fuerte que una comparación: `* / %` y `+ -` (y los unarios `not -`).
+# En el parser: unary > mul_e(* / %) > add_e(+ -) > cmp_e(== != < <= > >=) > and_e > or_e.
+# Si un `not (...)` es el operando derecho de uno de ellos, quitar los paréntesis cambia el agrupamiento:
+# `a + not (b == c)` -> `a + b != c` = `(a + b) != c`, que es OTRO programa.
+FIX_TIGHT_OPS = frozenset({"*", "/", "%", "+", "-"})
+
+
 def fix_is_postfix(toks, i, j):
     """¿Las piezas toks[i:j] son UNA expresión postfij (un nombre o un literal y sus accesos: llamadas,
     índices y campos)? Si lo son, `not (X)` se puede escribir `not X`: los postfijos se unen más fuerte que
@@ -166,10 +199,24 @@ def fix_modernizers(src, toks):
         despues = toks[close + 1] if close + 1 < n else None
         pegado = ((antes is not None and antes.kind == "op" and antes.val in FIX_CMP_OPS) or
                   (despues is not None and despues.kind == "op" and despues.val in FIX_CMP_OPS))
+        # (v0.12) otro caso de agrupamiento: si el `not` está PRECEDIDO de un operador unario (`not` o `-`),
+        # quitar los paréntesis haría que ese unario se aplicara solo al PRIMER operando:
+        # `not not (a == b)` -> `not a != b` = `(not a) != b`, que es OTRO programa (con operandos Int, ni
+        # siquiera compila: el `not` pide Bool). Por eso aquí el modernizador no toca nada.
+        # Ojo: el M007 (`not (X)` -> `not X`, con X postfij) SÍ vale con un `not` delante, porque los postfijos
+        # se unen MÁS fuerte que el `not`: `not not (f(1))` -> `not not f(1)` es el mismo programa.
+        unario_delante = fix_is_prefix_unary(toks, i - 1) if i > 0 else False
+        # (v0.12) y lo mismo si el `not (...)` es el operando DERECHO de un operador que se une más fuerte
+        # que una comparación (`+ - * / %`): `a + not (b == c)` -> `a + b != c` = `(a + b) != c`, otro programa.
+        # (Los `and`/`or` y las comparaciones ya quedan fuera por el `pegado` de arriba.)
+        # Este `not (...)` sigue siendo el operando DERECHO del `+` (que se une más fuerte que una
+        # comparación), así que quitar los paréntesis mete al `!=` por debajo del `+`: otro programa.
+        pegado_tight = (antes is not None and antes.kind == "op" and antes.val in FIX_TIGHT_OPS
+                        and not unario_delante)
         if len(ops) == 1:
             op = ops[0]
             k = inner.index(op)
-            if k > 0 and k < len(inner) - 1 and not pegado:
+            if k > 0 and k < len(inner) - 1 and not pegado and not unario_delante and not pegado_tight:
                 left = fix_operand_text(src, offs, inner, 0, k)
                 right = fix_operand_text(src, offs, inner, k + 1, len(inner))
                 if left is not None and right is not None:
