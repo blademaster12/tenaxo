@@ -9028,6 +9028,170 @@ def v11_fix():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def v11_fix_doc():
+    """(v0.12, ciclo 5) La DOCUMENTACIÓN de `tenaxo fix` tiene que ser EXACTA y no puede quedarse vieja.
+
+    El ciclo 4 (PR #28) añadió dos guardas al modernizador —un unario por delante (`not not (a == b)`) y un
+    operador que se une más fuerte que una comparación por delante (`a + not (b == c)`)— y la lista de guardas
+    del SPEC (y del CHANGELOG) se quedó con las cuatro de antes: la especificación afirmaba una cosa y el
+    compilador hacía otra. Aquí se comprueba LO CONTRARIO:
+
+      (1) cada guarda que la documentación afirma se comporta como la documentación dice (contra el compilador
+          real, no contra una copia de la regla);
+      (2) la documentación nombra TODAS las guardas que el código tiene, en español y en inglés, para que la
+          lista no pueda volver a quedarse vieja en silencio.
+
+    El criterio es el mismo de siempre en este repositorio: una afirmación de la documentación que no se
+    comprueba es una afirmación que se pudre."""
+    import re as _re
+    tmp = tempfile.mkdtemp(prefix="v11fixdoc")
+    try:
+        # (1) COMPORTAMIENTO: lo que dice la documentación, comprobado contra el compilador.
+        #     `moderniza` = True si se espera un hallazgo; `cod` = el código esperado (o None = ningún hallazgo).
+        CASOS = [
+            # (nombre, programa, ¿se moderniza?, código esperado)
+            ("caso-base", "print(not (a == b))", True, "M001"),
+            ("and-dentro", "print(not (a == b and a < c))", False, None),
+            ("or-dentro", "print(not (a == b or a < c))", False, None),
+            ("comparacion-al-lado", "print(not (a == b) == (a < b))", False, None),
+            ("operador-dentro", "print(not (a + b))", False, None),
+            ("unario-delante", "print(not not (a == b))", False, None),
+            ("menos-unario-delante", "print(-not (a == b))", False, None),
+            ("mas-fuerte-delante", "print(a + not (b == c))", False, None),
+            ("menos-infijo-delante", "print(a - not (b == c))", False, None),
+            ("por-fuerte-delante", "print(a * not (b == c))", False, None),
+            ("and-delante", "print(a and not (b == c))", True, "M001"),
+            # el M007 (postfij) NO depende de las guardas de unario ni de operador fuerte:
+            ("M007-con-not-delante", "print(not not (f(1)))", True, "M007"),
+            ("M007-con-menos-infijo", "print(a - not (f(1)))", True, "M007"),
+        ]
+        for nombre, expr, esperado, cod in CASOS:
+            prog = ("fn main() {\n"
+                    "    let a = 1\n"
+                    "    let b = 2\n"
+                    "    let c = 3\n"
+                    f"    {expr}\n"
+                    "}\n"
+                    "fn f(x: Int) -> Int { return x }\n")
+            f = _g1_write(os.path.join(tmp, "c.tnax"), prog)
+            r = subprocess.run([*TENAXO, "fix", f, "--check"], capture_output=True, text=True, timeout=120)
+            sal = r.stdout + r.stderr
+            if esperado:
+                check(f"v11/fix/doc/{nombre}/moderniza", cod in sal, repr(sal[-400:]))
+            else:
+                check(f"v11/fix/doc/{nombre}/no-moderniza", "M0" not in sal,
+                      f"la documentación dice que NO se moderniza, pero salió: {sal[-400:]!r}")
+
+        # (2) LA DOCUMENTACIÓN NOMBRA TODAS LAS GUARDAS. Las guardas se SACAN DEL CÓDIGO (no de una lista
+        #     escrita a mano): si mañana alguien añade una guarda nueva al modernizador, esta prueba falla
+        #     hasta que la documentación la nombre. Es el punto del ejercicio: las dos guardas del PR #28 se
+        #     colaron porque la lista de la documentación era una copia manual de la del código.
+        def _leer(rel):
+            return open(os.path.join(ROOT, rel), encoding="utf-8").read()
+
+        codigo = _leer(os.path.join("src", "76_fix.py"))
+        # Las variables de guarda que el modernizador consulta: se leen de su condición de decisión.
+        m = _re.search(r"not pegado and not (\w+) and not (\w+):", codigo)
+        check("v11/fix/doc/codigo/condicion-de-guardas", bool(m),
+              "no se encontró la condición de guardas del modernizador en src/76_fix.py "
+              "(se esperaba «not pegado and not X and not Y:»)")
+        guardas_codigo = ["pegado"] + ([m.group(1), m.group(2)] if m else [])
+
+        # La sección de `tenaxo fix` de cada documento (la que va desde su título hasta el siguiente título).
+        def _seccion(texto, titulo):
+            i = texto.find(titulo)
+            if i < 0:
+                return ""
+            j = texto.find("\n### ", i + len(titulo))
+            return texto[i:j if j > 0 else len(texto)]
+
+        # cada guarda del CÓDIGO -> las frases que la nombran en cada documento (basta con que aparezca una).
+        # La clave es el nombre de la variable de guarda en src/76_fix.py: si el código añade una guarda
+        # nueva, hay que añadirla aquí Y nombrarla en los tres documentos.
+        FRASES = {
+            "pegado": {
+                "es": ["comparación **al lado**"],
+                "en": ["comparison **next to**"],
+                "changelog": ["comparison next to it"],
+            },
+            "unario_delante": {
+                "es": ["**operador unario**"],
+                "en": ["**unary operator**"],
+                "changelog": ["a prefix unary in front of it"],
+            },
+            "pegado_tight": {
+                "es": ["**se une más fuerte que una comparación**"],
+                "en": ["**binds tighter than a comparison**"],
+                "changelog": ["binds tighter than a comparison in front of it"],
+            },
+        }
+        for nombre in guardas_codigo:
+            check(f"v11/fix/doc/codigo/guarda-conocida-{nombre}", nombre in FRASES,
+                  f"el código usa una guarda nueva («{nombre}») que esta prueba no conoce: hay que "
+                  f"añadirla a FRASES y nombrarla en SPEC.md, docs/SPEC.en.md y CHANGELOG.md")
+
+        DOCUMENTOS = [
+            ("SPEC.md", "### `tenaxo fix ARCHIVO", "es"),
+            ("docs/SPEC.en.md", "### `tenaxo fix FILE", "en"),
+        ]
+        for rel, titulo, idioma in DOCUMENTOS:
+            sec = _seccion(_leer(rel), titulo)
+            check(f"v11/fix/doc/{rel}/seccion-esta", bool(sec), f"no se encontró la sección «{titulo}» en {rel}")
+            if not sec:
+                continue
+            for nombre in guardas_codigo:
+                frases = FRASES.get(nombre, {}).get(idioma, [])
+                ok = any((f in sec) for f in frases)
+                check(f"v11/fix/doc/{rel}/guarda-{nombre}", ok,
+                      f"la sección de `tenaxo fix` de {rel} no nombra la guarda «{nombre}» "
+                      f"(se busca una de: {frases!r})")
+
+        # el CHANGELOG (en inglés) también nombra las guardas: la lista de «Unreleased».
+        ch = _leer("CHANGELOG.md")
+        i = ch.find("## Unreleased")
+        sec = ch[i:ch.find("\n## ", i + 5)] if i >= 0 else ""
+        check("v11/fix/doc/CHANGELOG.md/seccion-esta", bool(sec), "no se encontró la sección «## Unreleased»")
+        for nombre in guardas_codigo:
+            frases = FRASES.get(nombre, {}).get("changelog", [])
+            ok = any(f in sec for f in frases)
+            check(f"v11/fix/doc/CHANGELOG.md/guarda-{nombre}", ok,
+                  f"la entrada de «Unreleased» del CHANGELOG no nombra la guarda «{nombre}» "
+                  f"(se busca una de: {frases!r})")
+
+        # (3) la REGLA GENERAL está escrita: sin ella, cada guarda nueva es una guarda nueva que hay que
+        #     acordarse de añadir, y es como se colaron las dos del PR #28.
+        spec = _seccion(_leer("SPEC.md"), "### `tenaxo fix ARCHIVO")
+        en = _seccion(_leer("docs/SPEC.en.md"), "### `tenaxo fix FILE")
+        check("v11/fix/doc/SPEC.md/regla-general",
+              "cambia el árbol sintáctico" in spec or "árbol sintáctico" in spec,
+              "la sección de `tenaxo fix` del SPEC no enuncia la regla general (no quitar paréntesis si al "
+              "quitarlos cambia el árbol sintáctico)")
+        check("v11/fix/doc/SPEC.en.md/regla-general",
+              "changes the syntactic tree" in en or "syntactic tree" in en,
+              "the `tenaxo fix` section of SPEC.en.md does not state the general rule")
+
+        # (4) LA AYUDA DEL COMPILADOR NOMBRA TODAS LAS ÓRDENES. `tenaxo fix` funcionaba y estaba en el README,
+        #     en el SPEC y en la skill del agente, pero NO aparecía en `tenaxo.py --help`: quien descubre las
+        #     órdenes por la ayuda (un agente, o cualquiera) no se enteraba de que existía. Aquí se comprueba
+        #     que la lista de órdenes que el driver acepta y la ayuda coinciden, en los dos idiomas.
+        driver = _leer(os.path.join("src", "80_driver.py"))
+        m = _re.search(r'args\[0\] not in \(([^)]*)\)', driver)
+        check("v11/fix/doc/codigo/lista-de-ordenes", bool(m),
+              "no se encontró la lista de órdenes válidas en src/80_driver.py")
+        ordenes = _re.findall(r'"([a-z]+)"', m.group(1)) if m else []
+        check("v11/fix/doc/codigo/lista-no-vacia", len(ordenes) >= 8, repr(ordenes))
+        for idioma, etiq in (("es", "--help"), ("en", "--help")):
+            env = dict(os.environ)
+            env["TENAXO_LANG"] = idioma
+            r = subprocess.run([*TENAXO, "--help"], capture_output=True, text=True, timeout=120, env=env)
+            ayuda = r.stdout + r.stderr
+            for cmd in ordenes:
+                check(f"v11/fix/doc/ayuda-{idioma}/nombra-{cmd}", f"tenaxo.py {cmd}" in ayuda,
+                      f"la ayuda ({idioma}) no nombra la orden «{cmd}»: alguien que la lea no sabrá que existe")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -9152,6 +9316,7 @@ SUITE = [
     ("v11_roadmap", v11_roadmap),
     ("v11_i18n_huecos", v11_i18n_huecos),
     ("v11_fix", v11_fix),
+    ("v11_fix_doc", v11_fix_doc),
 ]
 
 
