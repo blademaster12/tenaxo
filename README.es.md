@@ -1,6 +1,8 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="Tenaxo: compila a C, decimales exactos, errores explícitos, sin autoridad ambiental" width="100%">
+  <img src="docs/assets/banner.svg" alt="Lenguaje de programación Tenaxo: compila a C, decimales exactos, errores explícitos, sin autoridad ambiental" width="100%">
 </p>
+
+# Tenaxo: lenguaje de programación seguro, con tipos estáticos, que compila a C y WebAssembly
 
 **Un lenguaje pequeño, con tipos estáticos, que compila a binarios nativos a través de C: decimales exactos, errores explícitos y sin autoridad ambiental.**
 

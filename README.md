@@ -1,27 +1,49 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="Tenaxo: compiles to C, exact decimals, explicit errors, no ambient authority" width="100%">
+  <img src="docs/assets/banner.svg" alt="Tenaxo programming language: compiles to C, exact decimals, explicit errors, no ambient authority" width="100%">
 </p>
+
+# Tenaxo: a safe, statically typed programming language that compiles to C and WebAssembly
 
 <!-- llms-summary -->
 **A small, statically typed language that compiles to native binaries through C, with exact decimals, explicit errors and no ambient authority.**
 
 <p align="center">
-  <a href="https://github.com/blademaster12/tenaxo/actions/workflows/ci.yml"><img src="https://github.com/blademaster12/tenaxo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/blademaster12/tenaxo/releases/latest"><img src="https://img.shields.io/github/v/release/blademaster12/tenaxo?color=f2b84b&label=release" alt="Latest release"></a>
-  <a href="https://blademaster12.github.io/tenaxo/"><img src="https://img.shields.io/badge/try_it-in_your_browser-7bd88f" alt="Try it in your browser"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="https://github.com/blademaster12/tenaxo/actions/workflows/ci.yml"><img src="https://github.com/blademaster12/tenaxo/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/blademaster12/tenaxo/releases/latest"><img src="https://img.shields.io/github/v/release/blademaster12/tenaxo?color=f2b84b&label=release" alt="Latest Tenaxo release"></a>
+  <a href="https://blademaster12.github.io/tenaxo/"><img src="https://img.shields.io/badge/try_it-in_your_browser-7bd88f" alt="Try Tenaxo in your browser"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
 </p>
 
 <p align="center">
   <a href="https://blademaster12.github.io/tenaxo/"><b>Playground</b></a> ·
   <a href="docs/TUTORIAL.md"><b>Tutorial</b></a> ·
-  <a href="SPEC.md">Spec</a> (<a href="docs/SPEC.en.md">English</a>) ·
+  <a href="docs/SPEC.en.md">Language reference</a> ·
+  <a href="docs/BENCHMARKS.md">Benchmarks</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="README.es.md">Español</a>
 </p>
 
+Tenaxo is an open-source programming language for writing command-line tools, data processing scripts and small web services that are **correct by default**. Money is an exact decimal, integer overflow stops the program, there is no `null` and no exceptions, and a program can only read files, use the network or see the clock if you grant it that permission when you run it. The compiler is a single Python file that turns `.tnax` source code into C, and then into a hardened native binary for Linux or a WebAssembly (WASI) module.
+
 > [!WARNING]
 > **Experimental (v0.11.0).** Linux only. Tenaxo was built with AI agents and tested adversarially by other AI agents. **No human security expert has audited it.** Don't use it yet for money, for production, or to compile code from people you don't trust.
+
+## Contents
+
+- [Hello, Tenaxo](#hello-tenaxo)
+- [Why Tenaxo](#why-tenaxo)
+- [Install Tenaxo](#install-tenaxo)
+- [Commands](#commands)
+- [Language tour](#language-tour)
+- [Standard library](#standard-library)
+- [Performance](#performance)
+- [What Tenaxo is for](#what-tenaxo-is-for)
+- [FAQ](#faq)
+- [Roadmap](#roadmap) · [Contributing](#contributing) · [License](#license)
+
+## Hello, Tenaxo
+
+A small program that parses a CSV line, computes an annual rate with exact decimals and handles bad input without exceptions:
 
 ```tenaxo
 pure fn apr(rate8h: Dec) -> Dec {
@@ -54,18 +76,37 @@ true
 
 ## Why Tenaxo
 
-- **Honest numbers.** `Int` is 64-bit and overflow stops the program instead of wrapping. `Dec` is an exact decimal with 12 fractional digits, so `0.1 + 0.2` is `0.3`. The two never mix implicitly.
-- **No null, no exceptions.** A missing value is `Maybe[T]`, a failure is `Result[T]`, `?` propagates both, and `match` must cover every case.
-- **Purity is checked.** A `pure fn` cannot perform effects, not even through a generic function or a callback.
-- **Capabilities, not ambient authority.** A program that declares `use io` can't touch files, arguments, stderr, the clock or the network until you grant it with `--allow`. There is no process spawning and no access to environment variables. Calling C (`extern fn`) is the one way out, and it has to be accepted at compile time with `--ffi`.
-- **Memory is managed for you.** Reference counting without a garbage collector. Updates happen in place when nobody else holds the value.
-- **Errors for people and tools.** Every error has a stable code, a position and a hint; `tenaxo explain K020` tells you what it means and how to fix it. `--json` gives the same thing to editors and agents.
-- **Fast enough.** Faster than Node.js and Python in all five [benchmarks](docs/BENCHMARKS.md), and on par with C on loops, while checking every overflow, index and division.
-- **One file.** The compiler is `tenaxo.py`: Python standard library and `gcc` (or `clang`), nothing else.
+- **Exact decimal arithmetic.** `Dec` is a fixed-point decimal with 12 fractional digits, so `0.1 + 0.2` is exactly `0.3`: no floating-point surprises in prices, balances or rates. `Int` is 64-bit and overflow stops the program instead of wrapping. The two never mix implicitly.
+- **No null, no exceptions.** A missing value is `Maybe[T]`, a failure is `Result[T]`, the `?` operator propagates both, and `match` must cover every case.
+- **Checked purity.** A `pure fn` cannot perform side effects, not even through a generic function or a callback.
+- **Capability-based security.** A program that declares `use io` can't touch files, arguments, stderr, the clock or the network until you grant it with `--allow` (for example `--allow read:data`). There is no process spawning and no access to environment variables. Calling C (`extern fn`) is the one way out, and it has to be accepted at compile time with `--ffi`.
+- **Automatic memory management.** Reference counting without a garbage collector; values are updated in place when nobody else holds them.
+- **Errors for people and AI agents.** Every compile error has a stable code, a position and a hint, and `tenaxo explain K020` shows a wrong and a right example. With `--json`, editors and coding agents get the same information.
+- **Fast native code.** Faster than Node.js and Python in all five [benchmarks](docs/BENCHMARKS.md), and on par with C on loops, while still checking every overflow, index and division.
+- **One file, no dependencies.** The compiler is `tenaxo.py`: it needs only the Python standard library and `gcc` (or `clang`).
 
-## Get started
+## Install Tenaxo
 
-**In your browser:** the [playground](https://blademaster12.github.io/tenaxo/) runs the examples compiled to WebAssembly, no install needed.
+**Try it first in your browser:** the [Tenaxo playground](https://blademaster12.github.io/tenaxo/) runs the examples compiled to WebAssembly, with nothing to install.
+
+**Download the compiler** (Linux, Python 3.10+ and `gcc` or `clang`), checked against the release's `SHA256SUMS`:
+
+```sh
+curl -LO https://github.com/blademaster12/tenaxo/releases/latest/download/tenaxo.py
+curl -LO https://github.com/blademaster12/tenaxo/releases/latest/download/SHA256SUMS
+sha256sum -c SHA256SUMS && python3 tenaxo.py self-update   # installs ~/.local/bin/tenaxo; later: tenaxo self-update
+tenaxo doctor                                              # is this machine ready? says what is missing and how to fix it
+```
+
+**Or clone the repository**, with the examples and the standard library:
+
+```sh
+git clone https://github.com/blademaster12/tenaxo.git
+cd tenaxo
+./tenaxo.py run ejemplos/hola.tnax        # compile and run
+./tenaxo.py build ejemplos/funding.tnax   # native binary (~26 KB): ejemplos/funding
+./tenaxo.py new demo                      # a new project that runs and passes its tests
+```
 
 **With a coding agent** (Claude Code, Codex, Cursor…), paste this:
 
@@ -73,45 +114,26 @@ true
 Set up Tenaxo from https://github.com/blademaster12/tenaxo and read its skill (skills/tenaxo/SKILL.md).
 ```
 
-**By hand.** You need Linux, Python 3.10+ and `gcc` (or `clang`).
+macOS and Windows work through Docker or WSL; see [docs/PLATFORMS.md](docs/PLATFORMS.md). New to the language? Read [Tenaxo in 10 minutes](docs/TUTORIAL.md).
 
-```sh
-git clone https://github.com/blademaster12/tenaxo.git
-cd tenaxo
-./tenaxo.py doctor                        # is this machine ready? says what is missing and how to fix it
-./tenaxo.py run ejemplos/hola.tnax        # compile and run
-./tenaxo.py build ejemplos/funding.tnax   # native binary (~26 KB): ejemplos/funding
-./tenaxo.py new demo                      # a new project that runs and passes its tests
-```
-
-Or just the compiler, checked against the release's `SHA256SUMS`:
-
-```sh
-curl -LO https://github.com/blademaster12/tenaxo/releases/latest/download/tenaxo.py
-curl -LO https://github.com/blademaster12/tenaxo/releases/latest/download/SHA256SUMS
-sha256sum -c SHA256SUMS && python3 tenaxo.py self-update   # installs ~/.local/bin/tenaxo; later: tenaxo self-update
-```
-
-New to the language? Read [Tenaxo in 10 minutes](docs/TUTORIAL.md). Every program in [`ejemplos/`](ejemplos) runs.
-
-## The toolbox
+## Commands
 
 | Command | What it does |
 |---|---|
 | `tenaxo run FILE [--allow CAP]…` | Compile and run. Capabilities: `read`, `write`, `read:DIR`, `write:DIR`, `args`, `stderr`, `clock`, `net:HOST`, `serve:PORT` |
-| `tenaxo build FILE [-o OUT] [--wasm]` | A hardened native binary, or WebAssembly (WASI) |
+| `tenaxo build FILE [-o OUT] [--wasm]` | Build a hardened native binary, or a WebAssembly (WASI) module |
 | `tenaxo check FILE [--json]` | Type-check only; `--json` for editors and agents |
-| `tenaxo test FILE [--sandbox]` | Run the `test fn`s, including property tests with shrinking, each in its own process |
-| `tenaxo fmt FILE [--check] [--write]` | Canonical formatting |
-| `tenaxo doc FILE` | Markdown reference of a module's `pub` items |
-| `tenaxo explain KNNN` | What an error code means, a wrong and a right example, and the fix |
-| `tenaxo doctor` | Checks gcc, clang, WebAssembly, the cache and the temporary folder |
-| `tenaxo new NAME` | A new project with a test |
+| `tenaxo test FILE [--sandbox]` | Run the `test fn`s, including property-based tests with shrinking, each in its own process |
+| `tenaxo fmt FILE [--check] [--write]` | Format the code in the canonical style |
+| `tenaxo doc FILE` | Generate a Markdown reference of a module's `pub` items |
+| `tenaxo explain KNNN` | Explain an error code with a wrong and a right example |
+| `tenaxo doctor` | Check gcc, clang, WebAssembly, the cache and the temporary folder |
+| `tenaxo new NAME` | Create a new project with a test |
 | `tenaxo self-update [--rollback]` | Install the latest release (sha256-checked, smoke-tested) or go back |
 
-Useful options: `--lang=en|es` (messages), `--timings` (time of each phase), `--debug-info` (gdb/lldb on `.tnax` lines), `--sanitize` (ASan + UBSan), `--fast`, `--deny-warnings`. Editor: VS Code extension in [`editors/textmate`](editors/textmate) (colours, live errors, formatting, outline). Packages: `python3 tools/tnpkg.py add URL`. A REPL: `python3 tools/repl/tenaxo_repl.py`.
+Useful options: `--lang=en|es` (message language), `--timings` (time of each compiler phase), `--debug-info` (debug `.tnax` lines in gdb or lldb), `--sanitize` (ASan and UBSan), `--fast`, `--deny-warnings`. Tooling: a VS Code extension in [`editors/textmate`](editors/textmate) (syntax highlighting, live errors, formatting, outline), a package manager (`python3 tools/tnpkg.py add URL`) and a REPL (`python3 tools/repl/tenaxo_repl.py`).
 
-## A quick tour
+## Language tour
 
 ```tenaxo
 enum Shape {
@@ -145,10 +167,10 @@ fn main() {
 }
 ```
 
-Also in the language: structs, `Map[K, V]`, lambdas, generics, modules (`import "util.tnax" as u` with `pub` exports), checked contracts (`requires(n >= 0)`, `ensures(result >= 0)`), `deprecated("use new()")` warnings, and `par_map` on all CPU cores for pure functions.
+The language also has structs, `Map[K, V]`, lambdas, generics, modules (`import "util.tnax" as u` with `pub` exports), checked contracts (`requires(n >= 0)`, `ensures(result >= 0)`), `deprecated("use new()")` warnings, and `par_map` to run a pure function on all CPU cores.
 
 <details>
-<summary><b>Property tests and hermetic I/O tests</b></summary>
+<summary><b>Property-based testing and hermetic I/O tests</b></summary>
 
 ```tenaxo
 pure fn pages(rows: Int) -> Int {
@@ -162,12 +184,12 @@ test fn all_rows_fit(rows: Int) {
 }
 ```
 
-`tenaxo test` runs it with 100 generated values and shrinks the failure: `smallest case (…): rows = 1; repeat with --seed=0`. With `tenaxo test --sandbox`, a `test fn t(ctx: Ctx)` gets its own empty folder for `read_file`/`write_file`, a fixed clock and optional `--fixtures=DIR`.
+`tenaxo test` runs it with 100 generated values and shrinks a failure to the smallest case: `smallest case (…): rows = 1; repeat with --seed=0`. With `tenaxo test --sandbox`, a `test fn t(ctx: Ctx)` gets its own empty folder for `read_file`/`write_file`, a fixed clock and optional `--fixtures=DIR`.
 
 </details>
 
 <details>
-<summary><b>Web programs</b></summary>
+<summary><b>Web servers and web apps</b></summary>
 
 ```tenaxo
 use io
@@ -189,26 +211,65 @@ fn main(ctx: Ctx) -> Int {
 }
 ```
 
-`./tenaxo.py run app.tnax --allow serve:8080`. The server is native HTTP/1.1 with limits against slow and malformed clients, and on SIGINT/SIGTERM it drains for up to 5 s. Complete apps: [`ejemplos/notas/`](ejemplos/notas/main.tnax) (HTML form, JSON API, file storage) and [`ejemplos/tienda/`](ejemplos/tienda/main.tnax) (sessions, cart and orders that survive a restart).
+Run it with `./tenaxo.py run app.tnax --allow serve:8080`. `serve` is a native HTTP/1.1 server with limits against slow and malformed clients, and on SIGINT/SIGTERM it drains open requests for up to 5 seconds. Two complete web apps are included: [`ejemplos/notas/`](ejemplos/notas/main.tnax) (HTML form, JSON API, file storage) and [`ejemplos/tienda/`](ejemplos/tienda/main.tnax) (sessions, shopping cart and orders that survive a restart).
 
 </details>
 
 ## Standard library
 
-Written in Tenaxo, each module checked against Python. Copy one into your project or run `python3 tools/tnpkg.py std NAME`.
+Written in Tenaxo itself, and each module is checked against Python's behaviour. Copy one into your project or run `python3 tools/tnpkg.py std NAME`.
 
 | Data | Text | Numbers | Web | Time and files |
 |---|---|---|---|---|
 | [`json`](std/json.tnax), [`csv`](std/csv.tnax), [`kv`](std/kv.tnax) | [`strings`](std/strings.tnax), [`regex`](std/regex.tnax) (linear time) | [`math`](std/math.tnax), [`money`](std/money.tnax), [`stats`](std/stats.tnax) | [`http`](std/http.tnax), [`url`](std/url.tnax), [`html`](std/html.tnax), [`template`](std/template.tnax) | [`time`](std/time.tnax), [`path`](std/path.tnax) |
 
-## Good to know
+## Performance
 
-- **Platforms.** Linux with glibc: x86-64 (gcc 11, 12, 13, 14, 16 and clang) and ARM64 (gcc 13). The full test battery runs in CI with gcc 16. macOS and Windows: through Docker or WSL. Android and iOS: not supported ([docs/PLATFORMS.md](docs/PLATFORMS.md)).
-- **What it is for.** Command-line tools, data processing with exact money, small web services, and code whose I/O you want to limit. Not for mobile apps (no Android/iOS target or platform APIs) or GUIs, and not yet for anything where an unaudited compiler is a risk.
-- **Messages in English or Spanish.** They follow `--lang`, `TENAXO_LANG` or your locale. The specification and the code comments are in Spanish; error codes are stable.
-- **How it is checked.** Every feature goes through rounds of independent AI reviewers that try to break it, until they find nothing left to fix, plus a battery of about 4,700 tests with fuzzers, ASan and UBSan.
-- **Known limits** are listed in `SPEC.md`, section 5 («Límites»). What changed in each version: [CHANGELOG.md](CHANGELOG.md).
-- **Tenaxo was called Kilo** for its first hours in public. The language is the same; only the name, the file extension (`.tnax`) and the command changed.
+Same algorithm and same output in every language, on a 2-core x86-64 server with gcc 16 `-O2`. Tenaxo checks every integer operation for overflow, every index and every division; the C versions do not. Lower is better.
+
+| Benchmark | Tenaxo | C | Node.js | Python |
+|---|---:|---:|---:|---:|
+| fib | 217 ms | 62 ms | 469 ms | 4,827 ms |
+| loops | 742 ms | 738 ms | 1,347 ms | 70,818 ms |
+| lists | 411 ms | 608 ms | 1,665 ms | 4,417 ms |
+| maps | 195 ms | — | 362 ms | 542 ms |
+| text | 154 ms | — | 254 ms | 405 ms |
+
+Details and how to reproduce them: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+## What Tenaxo is for
+
+- **Good fit:** command-line tools, data processing (CSV, JSON, exact money with `Dec`), small web services on Linux, code whose file and network access you want to limit, and checking another implementation by writing the same logic in Tenaxo and comparing the outputs.
+- **Not a fit:** mobile apps (there is no Android or iOS target and no access to platform APIs: use Kotlin or Swift), graphical user interfaces, and, for now, anything where an unaudited compiler is a risk.
+
+## FAQ
+
+**Is Tenaxo ready for production?**
+Not yet. It is experimental, and no human security expert has audited it. It has a large automated test battery (about 4,700 tests with fuzzers, ASan and UBSan) and every feature goes through rounds of independent AI reviewers that try to break it, but that is not a substitute for a human audit.
+
+**Which platforms does Tenaxo support?**
+Linux with glibc on x86-64 (gcc 11, 12, 13, 14, 16 and clang) and ARM64 (gcc 13). macOS and Windows work through Docker or WSL. Android and iOS are not supported. Any program can also be compiled to WebAssembly (WASI) and run in Node.js, wasmtime or a browser.
+
+**How does Tenaxo handle money and decimals?**
+With `Dec`, a fixed-point decimal type with 12 fractional digits: `0.1 + 0.2 == 0.3` is `true`. [`std/money`](std/money.tnax) adds rounding modes, money formatting and parsing, and fair allocation of amounts.
+
+**Is Tenaxo memory safe?**
+It has no pointers and no manual memory management: values are reference-counted, indexes are checked and integer overflow stops the program. Only `extern fn` (calling C, behind `--ffi`) can break those guarantees.
+
+**Why compile to C?**
+C runs everywhere and gcc and clang produce fast, hardened binaries. It also keeps the compiler small enough to fit in one Python file.
+
+**Can AI coding agents write Tenaxo?**
+Yes. Errors come with stable codes and hints (also as JSON), `tenaxo explain` teaches each error, and [`skills/tenaxo/SKILL.md`](skills/tenaxo/SKILL.md) tells an agent how to set up, write, check and test Tenaxo code. There is also an [`llms.txt`](site/llms.txt).
+
+**Where is the full documentation?**
+The [tutorial](docs/TUTORIAL.md), the [language reference](docs/SPEC.en.md) (original in Spanish: [`SPEC.md`](SPEC.md)), the [Spanish guide](README.es.md) and the [changelog](CHANGELOG.md). Known limits are listed in `SPEC.md`, section 5 («Límites»). Messages are available in English and Spanish (`--lang`, `TENAXO_LANG` or your locale).
+
+## Roadmap
+
+Ideas, not promises. Open an issue if you want to take one:
+
+- Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
 
 ## Tests
 
@@ -219,16 +280,12 @@ python3 tests/run_tests.py --fuzz 300     # everything: fuzzers, ASan and UBSan;
 python3 tests/run_tests.py --shard 2/6    # one sixth of it (CI runs the six shards in parallel)
 ```
 
-## Roadmap
-
-Ideas, not promises. Open an issue if you want to take one:
-
-- Native macOS support (the file sandbox needs a port of `O_PATH` and `/proc/self/fd`)
-
 ## Contributing
 
 Bug reports, small programs that break the compiler, documentation and features are all welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). For security problems, please follow [SECURITY.md](SECURITY.md) instead of opening an issue.
 
+Tenaxo was called Kilo for its first hours in public. The language is the same; only the name, the file extension (`.tnax`) and the command changed.
+
 ## License
 
-[MIT](LICENSE)
+Tenaxo is free and open-source software under the [MIT license](LICENSE).
