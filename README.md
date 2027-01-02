@@ -125,6 +125,7 @@ macOS and Windows work through Docker or WSL; see [docs/PLATFORMS.md](docs/PLATF
 | `tenaxo check FILE [--json]` | Type-check only; `--json` for editors and agents |
 | `tenaxo test FILE [--sandbox]` | Run the `test fn`s, including property-based tests with shrinking, each in its own process |
 | `tenaxo fmt FILE [--check] [--write]` | Format the code in the canonical style |
+| `tenaxo fix FILE [--check] [--write]` | Modernize the code without changing what it does (`not (a == b)` → `a != b`) |
 | `tenaxo doc FILE` | Generate a Markdown reference of a module's `pub` items |
 | `tenaxo explain KNNN` | Explain an error code with a wrong and a right example |
 | `tenaxo doctor` | Check gcc, clang, WebAssembly, the cache and the temporary folder |

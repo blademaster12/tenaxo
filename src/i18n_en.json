@@ -1022,6 +1022,19 @@
   "clang no termina de compilar a WebAssembly ({0} s)": "clang does not finish compiling to WebAssembly ({0} s)",
   "comprueba la instalación de clang y wasi-libc": "check the clang and wasi-libc installation",
   "no se pudo ejecutar clang: {0}": "could not run clang: {0}",
-  "comprueba la instalación de clang": "check the clang installation"
+  "comprueba la instalación de clang": "check the clang installation",
+  "not (a == b) se escribe a != b": "not (a == b) is written a != b",
+  "not (a != b) se escribe a == b": "not (a != b) is written a == b",
+  "not (a < b) se escribe a >= b": "not (a < b) is written a >= b",
+  "not (a > b) se escribe a <= b": "not (a > b) is written a <= b",
+  "not (a <= b) se escribe a > b": "not (a <= b) is written a > b",
+  "not (a >= b) se escribe a < b": "not (a >= b) is written a < b",
+  "not (X) se escribe not X": "not (X) is written not X",
+  "tenaxo: --allow y los argumentos no tienen efecto con `fix`": "tenaxo: --allow and the arguments have no effect with `fix`",
+  "tenaxo: no se puede arreglar {0}: {1}": "tenaxo: cannot fix {0}: {1}",
+  "el programa es demasiado complejo para analizarlo dentro de los límites": "the program is too complex to analyze it within the limits",
+  "tenaxo: no se reescribe {0}: es de solo lectura (modo {1}); dale permiso de escritura (chmod u+w) o usa tenaxo fix sin --write": "tenaxo: {0} is not rewritten: it is read-only (mode {1}); give it write permission (chmod u+w) or use tenaxo fix without --write",
+  "tenaxo: no se reescribe {0}: no hay permiso de escritura en la carpeta {1} (--write crea un temporal ahí y lo renombra); dale permiso de escritura (chmod u+w) o usa tenaxo fix sin --write": "tenaxo: {0} is not rewritten: no write permission in the directory {1} (--write creates a temporary file there and renames it); give it write permission (chmod u+w) or use tenaxo fix without --write",
+  "tenaxo: no se puede reescribir {0}: {1}": "tenaxo: cannot rewrite {0}: {1}"
  }
 }

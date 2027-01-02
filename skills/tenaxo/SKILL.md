@@ -21,8 +21,9 @@ macOS/Windows: use the `Dockerfile` or WSL (`docs/PLATFORMS.md`). Use `./tenaxo.
 1. Write the program. Read `docs/TUTORIAL.md` once; the full reference is `docs/SPEC.en.md`.
 2. `./tenaxo.py check prog.tnax --json` until it prints `"ok": true`. Every error has a stable `code` (Kxxx), `line`, `col`, `message` and `hint`: fix exactly what the hint says. `./tenaxo.py explain Kxxx` shows a wrong and a right example.
 3. `./tenaxo.py fmt prog.tnax --write` (canonical formatting).
-4. `./tenaxo.py test prog.tnax` runs each `test fn` in its own process (`--filter=TEXT` to select, `--jobs=N` in parallel).
-5. `./tenaxo.py run prog.tnax [--allow CAP]... [-- ARGS]`.
+4. `./tenaxo.py fix prog.tnax --write` (modernizes without changing what the program does: `not (a == b)` → `a != b`; `--check` reports without writing).
+5. `./tenaxo.py test prog.tnax` runs each `test fn` in its own process (`--filter=TEXT` to select, `--jobs=N` in parallel).
+6. `./tenaxo.py run prog.tnax [--allow CAP]... [-- ARGS]`.
 
 ## 3. Rules that surprise other languages' habits
 - One statement per line, no `;`. A function signature fits on one line.

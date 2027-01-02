@@ -48,6 +48,7 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
   - 5d. Herramientas (H8): `tenaxo fmt`, `tenaxo test` y mensajes con sugerencias
     - `tenaxo fmt ARCHIVO [--check] [--write] [--json]`
     - `tenaxo test ARCHIVO [--allow CAP]… [--filter=TEXTO] [--jobs=N] [--root DIR] [--sanitize] [--mem-limit=MB] [--json]`
+    - `tenaxo fix ARCHIVO [--check] [--write] [--json]`
     - Mensajes con sugerencias
   - 5e. Novedades de v0.5
   - 5f. Novedades de v0.11 (ideas tomadas de OpenClaw)
@@ -85,6 +86,7 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
 ## `CHANGELOG.md`
 
 - Changelog
+  - Unreleased
   - 0.11.0 — 2026-12-31
   - 0.10.0 — 2026-12-30
   - 0.9.0 — 2026-12-30
@@ -137,6 +139,7 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
   - 5d. Tools (H8): `tenaxo fmt`, `tenaxo test` and messages with suggestions
     - `tenaxo fmt ARCHIVO [--check] [--write] [--json]`
     - `tenaxo test ARCHIVO [--allow CAP]… [--filter=TEXTO] [--jobs=N] [--root DIR] [--sanitize] [--mem-limit=MB] [--json]`
+    - `tenaxo fix FILE [--check] [--write] [--json]`
     - Messages with suggestions
   - 5e. What's new in v0.5
   - 5f. What's new in v0.11 (ideas taken from OpenClaw)

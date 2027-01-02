@@ -2,6 +2,11 @@
 
 The detailed history, in Spanish, is in section 7 of [`SPEC.md`](SPEC.md).
 
+## Unreleased
+
+New
+- `tenaxo fix FILE [--check] [--write] [--json]`: a modernizer that writes more modern code that does exactly the same thing (inspired by the Go 1.26 "modernizers"). The modernizers are syntactic, so the result can be checked: the rewritten file has to produce exactly the same output as the original. `not (a == b)` → `a != b` (M001–M006), `not (X)` → `not X` when X is a postfix expression (M007). `--check` never writes and exits 1 if there is anything to fix; `--write` rewrites the file atomically. It does not touch what it cannot prove safe: a `and`/`or` inside the parentheses, more than one comparison inside, a comparison next to the `not (...)` (that would chain comparisons) or an operator inside (that would change the grouping).
+
 ## 0.11.0 — 2026-12-31
 
 New: tools (ideas taken from OpenClaw)
