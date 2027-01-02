@@ -77,8 +77,29 @@ def _fill(en, groups):
     return out.replace("\0", "{").replace("\1", "}")
 
 
+def _tr_hole(x, tmpl):
+    """Un hueco de una plantilla: por defecto son DATOS DEL USUARIO (un nombre de test, una ruta, una version, un alias) y
+    se copian TAL CUAL. Solo se traducen si el hueco es por si mismo un MENSAJE completo del compilador (una plantilla con
+    huecos, p. ej. el envoltorio 'tenaxo: {0}' con dentro otro mensaje): asi se traduce el mensaje anidado y no se corrompe
+    el dato del usuario. Nunca se usa la tabla de palabras sueltas (`exact`): por eso un test llamado `actual` salia como
+    `current` y una ruta con `nada` como `nothing`."""
+    if not x or not isinstance(x, str):
+        return x
+    for _, rx, es, en, _inner in tmpl:
+        m = rx.fullmatch(x)
+        if m:
+            return _fill(en, list(m.groups()))
+    return x
+
+
 def tr(s, depth=0):
-    """Texto de un mensaje en el idioma elegido (en español, tal cual)."""
+    """Texto de un mensaje en el idioma elegido (en español, tal cual).
+
+    (v0.11, revisión) Los HUECOS de una plantilla son DATOS DEL USUARIO (rutas, nombres de test, versiones, alias, tipos):
+    se copian tal cual, SIN traducir. Traducirlos hacía que un test llamado `actual` saliera como `current` y una ruta
+    con `nada` como `nothing`: el mensaje en inglés ya no hablaba del nombre que el usuario escribió. Solo se traduce el
+    texto literal de la plantilla (y el mensaje anidado, si el hueco es un mensaje completo: `_tr_hole`).
+    `depth` ya no se usa: antes servía para traducir los huecos recursivamente (y de ahí el defecto)."""
     if not s or not isinstance(s, str) or lang() == "es":
         return s
     exact, tmpl, frag, _ = _tr_tables()
@@ -87,13 +108,10 @@ def tr(s, depth=0):
     for _, rx, es, en, _inner in tmpl:
         m = rx.fullmatch(s)
         if m:
-            g = [tr(x, depth + 1) if depth < 3 else x for x in m.groups()]
-            return _fill(en, g)
-    if depth:
-        return s
+            return _fill(en, [_tr_hole(x, tmpl) for x in m.groups()])   # huecos: dato del usuario o mensaje anidado
     for _, rx, es, en, inner in tmpl:
         if inner:
-            s = rx.sub(lambda m: _fill(en, [tr(x, 1) for x in m.groups()]), s)
+            s = rx.sub(lambda m: _fill(en, [_tr_hole(x, tmpl) for x in m.groups()]), s)
     for es, en in frag:
         if es in s:
             s = s.replace(es, en)
@@ -101,8 +119,8 @@ def tr(s, depth=0):
 
 
 def tr_line(s):
-    """Una línea ya compuesta (stderr de Tenaxo): solo plantillas completas; nada de lo que va en los huecos (rutas, nombres)
-    se toca salvo que sea a su vez un mensaje conocido."""
+    """Una línea ya compuesta (stderr de Tenaxo): solo plantillas completas; lo que va en los huecos (rutas, nombres de
+    test, versiones) es dato del usuario y se copia tal cual, salvo que sea un mensaje completo del compilador."""
     if not s or lang() == "es":
         return s
     exact, tmpl, _, _ = _tr_tables()
@@ -111,7 +129,7 @@ def tr_line(s):
     for _, rx, es, en, _inner in tmpl:
         m = rx.fullmatch(s)
         if m:
-            return _fill(en, [exact.get(x, x) for x in m.groups()])
+            return _fill(en, [_tr_hole(x, tmpl) for x in m.groups()])   # huecos: dato del usuario o mensaje anidado
     return s
 
 
