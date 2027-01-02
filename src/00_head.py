@@ -8,6 +8,8 @@ Uso:
   tenaxo.py check archivo.tnax [--json]  solo comprueba (humanos o IAs)
   tenaxo.py c     archivo.tnax           muestra el C generado
   tenaxo.py fmt   archivo.tnax [--check] [--write]   formatea (stdout; --check: código 1 si cambiaría; --write: atómico)
+  tenaxo.py fix   archivo.tnax [--check] [--write]   moderniza sin cambiar lo que hace el programa (stdout; --check: código 1
+                                       si hay algo que arreglar; --write: atómico; p. ej. `not (a == b)` -> `a != b`)
   tenaxo.py test  archivo.tnax [--allow CAP]... [--filter=TEXTO] [--jobs=N]   ejecuta los `test fn` (un proceso por test; N a la vez)
   tenaxo.py doc   archivo.tnax [--json]  referencia en Markdown de lo `pub` del módulo (firmas y comentarios)
   tenaxo.py explain KNNN [--json]       qué significa un código de error, un ejemplo mal y bien, y cómo arreglarlo

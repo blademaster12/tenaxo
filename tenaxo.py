@@ -8,6 +8,8 @@ Uso:
   tenaxo.py check archivo.tnax [--json]  solo comprueba (humanos o IAs)
   tenaxo.py c     archivo.tnax           muestra el C generado
   tenaxo.py fmt   archivo.tnax [--check] [--write]   formatea (stdout; --check: código 1 si cambiaría; --write: atómico)
+  tenaxo.py fix   archivo.tnax [--check] [--write]   moderniza sin cambiar lo que hace el programa (stdout; --check: código 1
+                                       si hay algo que arreglar; --write: atómico; p. ej. `not (a == b)` -> `a != b`)
   tenaxo.py test  archivo.tnax [--allow CAP]... [--filter=TEXTO] [--jobs=N]   ejecuta los `test fn` (un proceso por test; N a la vez)
   tenaxo.py doc   archivo.tnax [--json]  referencia en Markdown de lo `pub` del módulo (firmas y comentarios)
   tenaxo.py explain KNNN [--json]       qué significa un código de error, un ejemplo mal y bien, y cómo arreglarlo
@@ -8648,6 +8650,8 @@ Usage:
   tenaxo.py check file.tnax [--json]     only check (for humans or AIs)
   tenaxo.py c     file.tnax              show the generated C
   tenaxo.py fmt   file.tnax [--check] [--write]   format (stdout; --check: exit 1 if it would change; --write: atomic)
+  tenaxo.py fix   file.tnax [--check] [--write]   modernize without changing what the program does (stdout; --check: exit 1
+                                       if there is something to fix; --write: atomic; e.g. `not (a == b)` -> `a != b`)
   tenaxo.py test  file.tnax [--allow CAP]... [--filter=TEXT] [--jobs=N]   run the `test fn`s (one process per test; N at a time)
   tenaxo.py doc   file.tnax [--json]     Markdown reference of the module's `pub` items (signatures and comments)
   tenaxo.py explain KNNN [--json]       what an error code means, a wrong and a right example, and how to fix it
@@ -12556,5 +12560,5 @@ if __name__ == "__main__":
     STRICT_C = os.environ.get("TENAXO_TEST_STRICT_C") == "1"   # solo para la batería de pruebas (SPEC §5.6)
     sys.exit(entry(sys.argv))
 '''
-_TENAXO_LINE = 155
+_TENAXO_LINE = 157
 _boot(globals())

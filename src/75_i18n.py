@@ -26,6 +26,8 @@ Usage:
   tenaxo.py check file.tnax [--json]     only check (for humans or AIs)
   tenaxo.py c     file.tnax              show the generated C
   tenaxo.py fmt   file.tnax [--check] [--write]   format (stdout; --check: exit 1 if it would change; --write: atomic)
+  tenaxo.py fix   file.tnax [--check] [--write]   modernize without changing what the program does (stdout; --check: exit 1
+                                       if there is something to fix; --write: atomic; e.g. `not (a == b)` -> `a != b`)
   tenaxo.py test  file.tnax [--allow CAP]... [--filter=TEXT] [--jobs=N]   run the `test fn`s (one process per test; N at a time)
   tenaxo.py doc   file.tnax [--json]     Markdown reference of the module's `pub` items (signatures and comments)
   tenaxo.py explain KNNN [--json]       what an error code means, a wrong and a right example, and how to fix it
