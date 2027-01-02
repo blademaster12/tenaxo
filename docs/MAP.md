@@ -165,3 +165,12 @@ Los títulos de cada archivo, generados por `tools/docs_map.py`.
   - 12. I/O with capabilities
   - 13. Errors in English
   - 14. Where to go next
+
+## `docs/research/2026-12-lenguajes.md`
+
+- Novedades de otros lenguajes (diciembre de 2026)
+  - 1. Go 1.26: `go fix` reescrito como hogar de los «modernizers»
+  - 2. Gleam v1.20.0: comprobar que el número de versión dice la verdad
+  - 3. Zig 0.17: `zig fmt --complexity`
+  - 4. Rust 1.101: lo que ya está hecho en Tenaxo (y lo que no)
+  - 5. Zig 0.17: `@divCeil`, ya hecho
