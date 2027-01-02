@@ -101,11 +101,21 @@ cd tenaxo
   <h2>Tools</h2>
   <div class="grid">
     <div class="card"><b>run · build · check</b>Native binaries or WebAssembly; <code class="inl">--json</code> errors for editors and agents; <code class="inl">--timings</code> per phase.</div>
-    <div class="card"><b>test · fmt · doc</b>Property tests with shrinking, a sandbox for I/O tests, canonical formatting and Markdown docs.</div>
+    <div class="card"><b>test · fmt · fix</b>Property tests with shrinking, a sandbox for I/O tests, canonical formatting and safe modernizers (<code class="inl">not (a == b)</code> → <code class="inl">a != b</code>, without changing what the program does).</div>
+    <div class="card"><b>c · doc</b>The generated C, to read or to audit; a Markdown reference of a module's <code class="inl">pub</code> items.</div>
     <div class="card"><b>explain · doctor</b>Every error code explained with examples; a check of the machine with a fix for each problem.</div>
     <div class="card"><b>new · self-update</b>A project in one command; sha256-checked updates with <code class="inl">--rollback</code>.</div>
   </div>
   <p>Editor support: VS Code extension in <code class="inl">editors/textmate</code> (colours, live errors, formatting). Packages: <code class="inl">tools/tnpkg.py</code>. Read the <a href="https://github.com/blademaster12/tenaxo/blob/main/docs/TUTORIAL.md">tutorial</a>, the <a href="https://github.com/blademaster12/tenaxo/blob/main/CHANGELOG.md">changelog</a> or <a href="llms.txt">llms.txt</a> for AI agents.</p>
+
+  <h2>Standard library</h2>
+  <p>Written in Tenaxo itself, and every module is checked against Python's behaviour. Copy one into your project or run <code class="inl">python3 tools/tnpkg.py std NAME</code>.</p>
+  <div class="grid">
+    <div class="card"><b>Data</b><code class="inl">json</code> · <code class="inl">csv</code> · <code class="inl">kv</code> · <code class="inl">lists</code></div>
+    <div class="card"><b>Text and numbers</b><code class="inl">strings</code> · <code class="inl">regex</code> (linear time) · <code class="inl">math</code> · <code class="inl">money</code> · <code class="inl">stats</code></div>
+    <div class="card"><b>Web</b><code class="inl">http</code> · <code class="inl">url</code> · <code class="inl">html</code> · <code class="inl">template</code></div>
+    <div class="card"><b>Time and files</b><code class="inl">time</code> · <code class="inl">path</code></div>
+  </div>
 </main>
 <footer>MIT licence · <a href="https://github.com/blademaster12/tenaxo">github.com/blademaster12/tenaxo</a></footer>
 <script type="module">

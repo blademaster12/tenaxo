@@ -127,6 +127,7 @@ macOS and Windows work through Docker or WSL; see [docs/PLATFORMS.md](docs/PLATF
 | `tenaxo fmt FILE [--check] [--write]` | Format the code in the canonical style |
 | `tenaxo fix FILE [--check] [--write]` | Modernize the code without changing what it does (`not (a == b)` → `a != b`) |
 | `tenaxo doc FILE` | Generate a Markdown reference of a module's `pub` items |
+| `tenaxo c FILE` | Show the generated C, to read it or to audit it |
 | `tenaxo explain KNNN` | Explain an error code with a wrong and a right example |
 | `tenaxo doctor` | Check gcc, clang, WebAssembly, the cache and the temporary folder |
 | `tenaxo new NAME` | Create a new project with a test |
