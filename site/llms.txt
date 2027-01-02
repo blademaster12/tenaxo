@@ -17,6 +17,7 @@
 - [docs/PLATFORMS.md](https://github.com/blademaster12/tenaxo/blob/main/docs/PLATFORMS.md): Linux, macOS, Windows and WebAssembly.
 - [docs/SPEC.en.md](https://github.com/blademaster12/tenaxo/blob/main/docs/SPEC.en.md): The specification in English.
 - [docs/TUTORIAL.md](https://github.com/blademaster12/tenaxo/blob/main/docs/TUTORIAL.md): Tenaxo in 10 minutes.
+- [docs/research/2026-12-lenguajes.md](https://github.com/blademaster12/tenaxo/blob/main/docs/research/2026-12-lenguajes.md): Novedades de otros lenguajes (diciembre de 2026)
 
 ## Standard library
 
