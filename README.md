@@ -222,7 +222,7 @@ Written in Tenaxo itself, and each module is checked against Python's behaviour.
 
 | Data | Text | Numbers | Web | Time and files |
 |---|---|---|---|---|
-| [`json`](std/json.tnax), [`csv`](std/csv.tnax), [`kv`](std/kv.tnax) | [`strings`](std/strings.tnax), [`regex`](std/regex.tnax) (linear time) | [`math`](std/math.tnax), [`money`](std/money.tnax), [`stats`](std/stats.tnax) | [`http`](std/http.tnax), [`url`](std/url.tnax), [`html`](std/html.tnax), [`template`](std/template.tnax) | [`time`](std/time.tnax), [`path`](std/path.tnax) |
+| [`json`](std/json.tnax), [`csv`](std/csv.tnax), [`kv`](std/kv.tnax), [`lists`](std/lists.tnax) | [`strings`](std/strings.tnax), [`regex`](std/regex.tnax) (linear time) | [`math`](std/math.tnax), [`money`](std/money.tnax), [`stats`](std/stats.tnax) | [`http`](std/http.tnax), [`url`](std/url.tnax), [`html`](std/html.tnax), [`template`](std/template.tnax) | [`time`](std/time.tnax), [`path`](std/path.tnax) |
 
 ## Performance
 

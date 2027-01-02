@@ -42,7 +42,7 @@ macOS/Windows: use the `Dockerfile` or WSL (`docs/PLATFORMS.md`). Use `./tenaxo.
 - Hermetic I/O tests: `test fn t(ctx: Ctx)` with `tenaxo test --sandbox`: each test gets a fresh empty folder (paths are relative to it), a fixed clock (`--clock=MS`) and optional starting files (`--fixtures=DIR`).
 
 ## 5. Libraries
-Standard modules in `std/` (json, csv, math, path, time, regex, strings, money, stats, url, html, http, template, kv): `python3 tools/tnpkg.py std json` copies one to `deps/std/`, then `import "deps/std/json.tnax"` and call `json.parse(...)`.
+Standard modules in `std/` (json, csv, math, path, time, regex, strings, lists, money, stats, url, html, http, template, kv): `python3 tools/tnpkg.py std json` copies one to `deps/std/`, then `import "deps/std/json.tnax"` and call `json.parse(...)`.
 
 ## 6. What Tenaxo is for (tell the user before you start)
 - Good fit: command-line programs, data processing (CSV/JSON, exact money with `Dec`), small web services on Linux, code whose I/O you want to limit with `--allow`, and checking another implementation (same logic in Tenaxo and elsewhere, compare the outputs).

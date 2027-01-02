@@ -9192,6 +9192,72 @@ def v11_fix_doc():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def v12_lists():
+    """v0.12: std/lists.tnax (operaciones de lista escritas en Tenaxo): chunks, flatten, take, drop,
+    reverse, zip, zip_with, interleave, unique_by, unique_text y unique_int. Las pruebas del módulo
+    tienen que pasar, el oráculo (la semántica de itertools de Python) tiene que dar 0 diferencias y
+    ningún n negativo puede romper el módulo."""
+    src = os.path.join(ROOT, "tests", "v05", "std", "lists_test.tnax")
+    check("v12/lists/existe-el-test", os.path.isfile(src), src)
+    check("v12/lists/existe-el-modulo", os.path.isfile(os.path.join(ROOT, "std", "lists.tnax")), "falta std/lists.tnax")
+    r = run(["test", src, "--root", "."])
+    salida = r.stdout.decode()
+    check("v12/lists/pruebas", r.returncode == 0 and "fallados" in salida and " 0 fallados" in salida,
+          repr((r.returncode, salida[-300:], r.stderr[-300:])))
+
+    # el módulo se puede importar tal cual desde otro proyecto
+    tmp = tempfile.mkdtemp(prefix="v12lists")
+    try:
+        os.makedirs(os.path.join(tmp, "lib"))
+        shutil.copyfile(os.path.join(ROOT, "std", "lists.tnax"), os.path.join(tmp, "lib", "lists.tnax"))
+        prog = os.path.join(tmp, "main.tnax")
+        with open(prog, "w", encoding="utf-8") as f:
+            f.write('import "lib/lists.tnax"\n'
+                    'fn main() {\n'
+                    '    let c = lists.chunks([1, 2, 3], 2)\n'
+                    '    print(len(c), len(c[0]), len(c[1]))\n'
+                    '    let f = lists.flatten([[1], [2, 3]])\n'
+                    '    print(len(f), f[0], f[2])\n'
+                    '    print(len(lists.take([1, 2, 3], 2)), len(lists.drop([1, 2, 3], 2)))\n'
+                    '    let r = lists.reverse([1, 2, 3])\n'
+                    '    print(r[0], r[2])\n'
+                    '    let z = lists.zip([1, 2], [10, 20])\n'
+                    '    print(len(z), z[0][0], z[1][1])\n'
+                    '    let w = lists.zip_with([1, 2], [10, 20], pure fn(a: Int, b: Int) -> Int { return a * b })\n'
+                    '    print(w[0], w[1])\n'
+                    '    let i = lists.interleave([1, 3], [2])\n'
+                    '    print(len(i), i[0], i[1], i[2])\n'
+                    '    let u = lists.unique_int([1, 1, 2])\n'
+                    '    print(len(u), u[0], u[1])\n'
+                    '    let t = lists.unique_text(["a", "a", "b"])\n'
+                    '    print(len(t), t[0], t[1])\n'
+                    '}\n')
+        r = run(["run", prog])
+        want = ("2 2 1\n3 1 3\n2 1\n3 1\n2 1 20\n10 40\n3 1 2 3\n2 1 2\n2 a b\n").encode()
+        check("v12/lists/ejemplo", r.returncode == 0 and r.stdout == want, repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+
+        # un n negativo no puede ser un índice: drop y take con n < 0 no rompen nada
+        prog2 = os.path.join(tmp, "neg.tnax")
+        with open(prog2, "w", encoding="utf-8") as f:
+            f.write('import "lib/lists.tnax"\n'
+                    'fn main() {\n'
+                    '    print(len(lists.drop([1, 2, 3], -1)))\n'
+                    '    print(len(lists.take([1, 2, 3], -1)))\n'
+                    '    print(len(lists.chunks([1, 2, 3], -1)))\n'
+                    '}\n')
+        r = run(["run", prog2])
+        check("v12/lists/n-negativo", r.returncode == 0 and r.stdout == b"3\n0\n0\n",
+              repr((r.returncode, r.stdout[-200:], r.stderr[-300:])))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # el oráculo: la semántica de itertools de Python, con 400 casos aleatorios
+    oraculo = os.path.join(ROOT, "tests", "v05", "std", "lists_oracle.py")
+    r = subprocess.run([sys.executable, oraculo], capture_output=True, text=True, timeout=1800, cwd=ROOT)
+    check("v12/lists/oraculo", r.returncode == 0 and "0 diferencias" in r.stdout,
+          repr((r.returncode, r.stdout[-300:], r.stderr[-300:])))
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -9317,6 +9383,7 @@ SUITE = [
     ("v11_i18n_huecos", v11_i18n_huecos),
     ("v11_fix", v11_fix),
     ("v11_fix_doc", v11_fix_doc),
+    ("v12_lists", v12_lists),
 ]
 
 

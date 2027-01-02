@@ -1,0 +1,264 @@
+// Pruebas de std/lists.tnax.
+//   TENAXO_LANG=es ./tenaxo.py test tests/v05/std/lists_test.tnax --root .   (desde la raíz del repo)
+// El oráculo es la semántica de la biblioteca estándar de Python (itertools) y está en lists_oracle.py.
+import "std/lists.tnax"
+
+// ---- chunks
+
+test fn chunks_agrupa_de_n_en_n() {
+    let c = lists.chunks([1, 2, 3, 4, 5], 2)
+    assert_eq(len(c), 3)
+    assert_eq(len(c[0]), 2)
+    assert_eq(c[0][0], 1)
+    assert_eq(c[0][1], 2)
+    assert_eq(c[1][0], 3)
+    assert_eq(c[1][1], 4)
+    assert_eq(len(c[2]), 1)
+    assert_eq(c[2][0], 5)
+}
+
+test fn chunks_con_n_igual_a_la_longitud() {
+    let c = lists.chunks([1, 2, 3], 3)
+    assert_eq(len(c), 1)
+    assert_eq(len(c[0]), 3)
+}
+
+test fn chunks_de_lista_vacia() {
+    let vacia: List[Int] = []
+    assert_eq(len(lists.chunks(vacia, 3)), 0)
+}
+
+test fn chunks_con_n_cero_o_negativo_da_lista_vacia() {
+    assert_eq(len(lists.chunks([1, 2, 3], 0)), 0)
+    assert_eq(len(lists.chunks([1, 2, 3], -1)), 0)
+}
+
+test fn chunks_con_n_mayor_que_la_longitud() {
+    let c = lists.chunks([1, 2], 10)
+    assert_eq(len(c), 1)
+    assert_eq(len(c[0]), 2)
+}
+
+test fn chunks_no_cambia_la_lista_original() {
+    let xs = [1, 2, 3]
+    let c = lists.chunks(xs, 2)
+    assert_eq(len(xs), 3)
+    assert_eq(len(c), 2)
+}
+
+// ---- flatten
+
+test fn flatten_une_las_listas_en_orden() {
+    assert_eq(len(lists.flatten([[1, 2], [3]])), 3)
+    let f = lists.flatten([[1, 2], [3]])
+    assert_eq(f[0], 1)
+    assert_eq(f[1], 2)
+    assert_eq(f[2], 3)
+}
+
+test fn flatten_de_lista_vacia_y_de_listas_vacias() {
+    let vacia: List[List[Int]] = []
+    assert_eq(len(lists.flatten(vacia)), 0)
+    let dos_vacias: List[List[Int]] = [[], []]
+    assert_eq(len(lists.flatten(dos_vacias)), 0)
+    let con_huecos: List[List[Int]] = [[], [1], []]
+    assert_eq(len(lists.flatten(con_huecos)), 1)
+}
+
+test fn flatten_solo_un_nivel() {
+    // las listas interiores NO se aplanan dos veces
+    let f = lists.flatten([[[1, 2]], [[3]]])
+    assert_eq(len(f), 2)
+    assert_eq(len(f[0]), 2)
+    assert_eq(len(f[1]), 1)
+}
+
+// ---- take y drop
+
+test fn take_coge_los_primeros_n() {
+    let t = lists.take([1, 2, 3, 4], 2)
+    assert_eq(len(t), 2)
+    assert_eq(t[0], 1)
+    assert_eq(t[1], 2)
+}
+
+test fn take_con_n_mayor_que_la_longitud() {
+    assert_eq(len(lists.take([1, 2], 10)), 2)
+}
+
+test fn take_con_n_cero_o_negativo() {
+    assert_eq(len(lists.take([1, 2], 0)), 0)
+    assert_eq(len(lists.take([1, 2], -3)), 0)
+}
+
+test fn drop_quita_los_primeros_n() {
+    let d = lists.drop([1, 2, 3, 4], 2)
+    assert_eq(len(d), 2)
+    assert_eq(d[0], 3)
+    assert_eq(d[1], 4)
+}
+
+test fn drop_con_n_cero_devuelve_todo() {
+    let d = lists.drop([1, 2], 0)
+    assert_eq(len(d), 2)
+    assert_eq(d[0], 1)
+}
+
+test fn drop_con_n_igual_o_mayor_que_la_longitud() {
+    assert_eq(len(lists.drop([1, 2], 2)), 0)
+    assert_eq(len(lists.drop([1, 2], 9)), 0)
+}
+
+test fn drop_con_n_negativo_devuelve_todo() {
+    // n < 0 no puede ser un índice: el resultado es la lista entera
+    let d = lists.drop([1, 2, 3], -1)
+    assert_eq(len(d), 3)
+    assert_eq(d[0], 1)
+    assert_eq(d[2], 3)
+}
+
+// ---- reverse
+
+test fn reverse_invierte_el_orden() {
+    let r = lists.reverse([1, 2, 3])
+    assert_eq(len(r), 3)
+    assert_eq(r[0], 3)
+    assert_eq(r[1], 2)
+    assert_eq(r[2], 1)
+}
+
+test fn reverse_de_lista_vacia() {
+    let vacia: List[Int] = []
+    assert_eq(len(lists.reverse(vacia)), 0)
+}
+
+test fn reverse_no_cambia_la_lista_original() {
+    let xs = [1, 2, 3]
+    let r = lists.reverse(xs)
+    assert_eq(xs[0], 1)
+    assert_eq(r[0], 3)
+}
+
+// ---- zip
+
+test fn zip_empaqueta_de_dos_en_dos() {
+    let z = lists.zip([1, 2, 3], [10, 20])
+    assert_eq(len(z), 2)
+    assert_eq(len(z[0]), 2)
+    assert_eq(z[0][0], 1)
+    assert_eq(z[0][1], 10)
+    assert_eq(z[1][0], 2)
+    assert_eq(z[1][1], 20)
+}
+
+test fn zip_se_queda_con_la_mas_corta() {
+    assert_eq(len(lists.zip([1, 2, 3], [10])), 1)
+    assert_eq(len(lists.zip([1], [10, 20, 30])), 1)
+    let vacio: List[Int] = []
+    assert_eq(len(lists.zip(vacio, [1, 2])), 0)
+    assert_eq(len(lists.zip([1, 2], vacio)), 0)
+}
+
+test fn zip_con_textos() {
+    let z = lists.zip(["a", "b"], ["x", "y"])
+    assert_eq(z[0][0], "a")
+    assert_eq(z[0][1], "x")
+    assert_eq(z[1][1], "y")
+}
+
+// ---- zip_with
+
+test fn zip_with_combina_cada_par() {
+    let z = lists.zip_with([1, 2, 3], [10, 20], pure fn(a: Int, b: Int) -> Int { return a + b })
+    assert_eq(len(z), 2)
+    assert_eq(z[0], 11)
+    assert_eq(z[1], 22)
+}
+
+test fn zip_with_con_textos() {
+    let z = lists.zip_with(["a", "b"], ["x"], pure fn(a: Text, b: Text) -> Text { return a + b })
+    assert_eq(len(z), 1)
+    assert_eq(z[0], "ax")
+}
+
+test fn zip_with_se_queda_con_la_mas_corta() {
+    let vacio: List[Int] = []
+    let z = lists.zip_with([1, 2], vacio, pure fn(a: Int, b: Int) -> Int { return a + b })
+    assert_eq(len(z), 0)
+}
+
+// ---- interleave
+
+test fn interleave_alterna_las_dos_listas() {
+    let i = lists.interleave([1, 2, 3], [10, 20])
+    assert_eq(len(i), 5)
+    assert_eq(i[0], 1)
+    assert_eq(i[1], 10)
+    assert_eq(i[2], 2)
+    assert_eq(i[3], 20)
+    assert_eq(i[4], 3)
+}
+
+test fn interleave_con_listas_vacias() {
+    let vacio: List[Int] = []
+    assert_eq(len(lists.interleave(vacio, vacio)), 0)
+    assert_eq(len(lists.interleave([1, 2], vacio)), 2)
+    assert_eq(len(lists.interleave(vacio, [1, 2])), 2)
+}
+
+// ---- unique_by
+
+test fn unique_by_quita_los_repetidos_manteniendo_el_orden() {
+    let u = lists.unique_by([1, 2, 1, 3, 2], pure fn(a: Int, b: Int) -> Bool { return a == b })
+    assert_eq(len(u), 3)
+    assert_eq(u[0], 1)
+    assert_eq(u[1], 2)
+    assert_eq(u[2], 3)
+}
+
+test fn unique_by_con_textos() {
+    let u = lists.unique_by(["b", "a", "b"], pure fn(a: Text, b: Text) -> Bool { return a == b })
+    assert_eq(len(u), 2)
+    assert_eq(u[0], "b")
+    assert_eq(u[1], "a")
+}
+
+// ---- unique_text y unique_int
+
+test fn unique_text_quita_los_repetidos() {
+    let u = lists.unique_text(["b", "a", "b", "c", "a"])
+    assert_eq(len(u), 3)
+    assert_eq(u[0], "b")
+    assert_eq(u[1], "a")
+    assert_eq(u[2], "c")
+}
+
+test fn unique_int_quita_los_repetidos() {
+    let u = lists.unique_int([3, 1, 3, 2, 1])
+    assert_eq(len(u), 3)
+    assert_eq(u[0], 3)
+    assert_eq(u[1], 1)
+    assert_eq(u[2], 2)
+}
+
+test fn unique_de_lista_vacia() {
+    let vacio_t: List[Text] = []
+    assert_eq(len(lists.unique_text(vacio_t)), 0)
+    let vacio_i: List[Int] = []
+    assert_eq(len(lists.unique_int(vacio_i)), 0)
+}
+
+// ---- casos combinados
+
+test fn combinadas() {
+    let c = lists.chunks(lists.flatten([[1, 2], [2, 3], [4]]), 2)
+    assert_eq(len(c), 3)
+    let u = lists.unique_int(lists.flatten(c))
+    assert_eq(len(u), 4)
+    assert_eq(u[0], 1)
+    assert_eq(u[3], 4)
+    let z = lists.zip_with(lists.take(u, 2), lists.drop(u, 2), pure fn(a: Int, b: Int) -> Int { return a * 10 + b })
+    assert_eq(len(z), 2)
+    assert_eq(z[0], 13)
+    assert_eq(z[1], 24)
+}

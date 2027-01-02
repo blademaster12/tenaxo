@@ -26,6 +26,7 @@
 - [std/http.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/http.tnax): respuestas y enrutado para el servidor HTTP de Tenaxo (serve), escrito en Tenaxo.
 - [std/json.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/json.tnax): JSON (RFC 8259) para Tenaxo, escrito en Tenaxo.
 - [std/kv.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/kv.tnax): almacén clave-valor persistente en un archivo de texto, para Tenaxo.
+- [std/lists.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/lists.tnax): operaciones de lista para Tenaxo, escrito en Tenaxo.
 - [std/math.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/math.tnax): matemáticas enteras y decimales exactas para Tenaxo, escrito en Tenaxo.
 - [std/money.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/money.tnax): dinero exacto para Tenaxo, escrito en Tenaxo.
 - [std/path.tnax](https://github.com/blademaster12/tenaxo/blob/main/std/path.tnax): rutas POSIX como texto, para Tenaxo, escrito en Tenaxo.
