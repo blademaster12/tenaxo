@@ -23,6 +23,8 @@ Incompatible
 - `fnv1a64` and `deprecated` are new built-in names: a program that declared its own function, variable or parameter with one of these names must rename it (K011/K023).
 
 Fixed
+- The landing page (`site/index.html`) no longer hides two commands that exist: its «Tools» section listed the commands by hand and `tenaxo fix` (since v0.12) and `tenaxo c` were missing, so a visitor who discovers the commands on the page never learned they existed. The same bug the `--help` had (fixed in the previous cycle) was in the page. The page now also has a «Standard library» section with the 15 modules of `std/`.
+- The README tables of commands (English and Spanish) now include `tenaxo c FILE`, which showed the generated C and was in `--help` but in no table.
 - The English messages no longer translate the parts that are the user's own data (a test name, a path, a version, an alias). A test called `actual` used to be reported as `current` and a path containing `nada` as `nothing`; now the name the user wrote is the name that is shown. The text of the message itself is still translated, and so is a message nested inside another one.
 
 Changed

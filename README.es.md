@@ -69,6 +69,7 @@ sha256sum -c SHA256SUMS && python3 tenaxo.py self-update   # instala ~/.local/bi
 | `tenaxo fmt ARCHIVO [--check] [--write]` | Formato canónico |
 | `tenaxo fix ARCHIVO [--check] [--write]` | Moderniza el código sin cambiar lo que hace (`not (a == b)` → `a != b`) |
 | `tenaxo doc ARCHIVO` | Referencia en Markdown de lo `pub` de un módulo |
+| `tenaxo c ARCHIVO` | Muestra el C generado, para leerlo o auditarlo |
 | `tenaxo explain KNNN` | Qué significa un código de error, un ejemplo mal y bien, y el arreglo |
 | `tenaxo doctor` | Revisa gcc, clang, WebAssembly, la caché y la carpeta temporal |
 | `tenaxo new NOMBRE` | Un proyecto nuevo con un test |

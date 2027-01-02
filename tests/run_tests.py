@@ -9258,6 +9258,110 @@ def v12_lists():
           repr((r.returncode, r.stdout[-300:], r.stderr[-300:])))
 
 
+def v12_site():
+    """(v0.12, ciclo 7) La PORTADA (`site/index.html`) no puede quedarse vieja en silencio.
+
+    El ciclo 5 (PR #29) encontró que `tenaxo fix` funcionaba y estaba en el README, en el SPEC y en la
+    skill del agente, pero NO en la ayuda de `tenaxo.py --help`: quien descubre las órdenes por la ayuda
+    no se enteraba de que existía. La PORTADA tenía el mismo problema y de la misma familia: su sección
+    «Tools» enumeraba las órdenes a mano, y se quedó sin `fix` (que existe desde el PR #27) y sin `c`.
+
+    Aquí se comprueba lo contrario de la lista escrita a mano: las órdenes se SACAN DEL CÓDIGO (del driver,
+    que es quien decide qué órdenes existen) y la portada tiene que nombrar todas; los módulos de la
+    biblioteca se SACAN DE `std/` y la portada tiene que nombrar todos. Si mañana se añade una orden o un
+    módulo, esta prueba falla hasta que la portada los nombre — que es exactamente el fallo que corrigió
+    el PR #29, pero en la portada."""
+    import re as _re
+    portada = os.path.join(ROOT, "site", "index.html")
+    check("v12/site/existe-la-portada", os.path.isfile(portada), portada)
+    if not os.path.isfile(portada):
+        return
+    html = open(portada, encoding="utf-8").read()
+
+    # (1) LA PORTADA NOMBRA TODAS LAS ÓRDENES DEL COMPILADOR. La lista se saca del driver (la misma que
+    #     usa la prueba `v11_fix_doc` para la ayuda): el sitio no puede tener su propia lista.
+    driver = open(os.path.join(ROOT, "src", "80_driver.py"), encoding="utf-8").read()
+    m = _re.search(r'args\[0\] not in \(([^)]*)\)', driver)
+    check("v12/site/codigo/lista-de-ordenes", bool(m),
+          "no se encontró la lista de órdenes válidas en src/80_driver.py")
+    ordenes = _re.findall(r'"([a-z-]+)"', m.group(1)) if m else []
+    check("v12/site/codigo/lista-no-vacia", len(ordenes) >= 8, repr(ordenes))
+
+    # Solo el TEXTO VISIBLE de la portada cuenta: el CSS y el JavaScript no leen «la orden existe» a nadie,
+    # y si se buscaran allí, la palabra «c» (una clase del CSS) daría un falso positivo.
+    visible = _re.sub(r"<style[^>]*>.*?</style>", " ", html, flags=_re.S | _re.I)
+    visible = _re.sub(r"<script[^>]*>.*?</script>", " ", visible, flags=_re.S | _re.I)
+    visible = _re.sub(r"<!--.*?-->", " ", visible, flags=_re.S)
+    visible = _re.sub(r"<[^>]+>", " ", visible)          # el texto, sin las etiquetas
+    visible = visible.replace("&middot;", "·").replace("&amp;", "&").replace("&rarr;", "→")
+
+    for cmd in ordenes:
+        # La orden tiene que aparecer COMO ORDEN: `tenaxo fix`, o en la lista de la sección «Tools»
+        # (`test · fmt · fix`), que es como la portada las presenta. Un «fix» perdido en una frase
+        # («a fix for each problem») NO cuenta: eso fue justo el falso positivo de la primera versión
+        # de esta prueba.
+        como_orden = _re.search(rf'tenaxo {cmd}(?![\w-])', visible) is not None
+        en_lista = _re.search(rf'<b>[^<]*(?<![\w-]){_re.escape(cmd)}(?![\w-])[^<]*</b>', html) is not None
+        check(f"v12/site/nombra-la-orden-{cmd}", como_orden or en_lista,
+              f"la portada no nombra la orden «tenaxo {cmd}» como orden (ni como «tenaxo {cmd}» ni en la "
+              f"lista de la sección «Tools»): quien la lea no sabrá que existe. Las órdenes se sacan de "
+              f"src/80_driver.py, no de una lista escrita a mano")
+
+    # (2) LA PORTADA NOMBRA TODOS LOS MÓDULOS DE LA BIBLIOTECA. Los módulos se listan del disco.
+    modulos = sorted(f[:-5] for f in os.listdir(os.path.join(ROOT, "std")) if f.endswith(".tnax"))
+    check("v12/site/std/hay-modulos", len(modulos) >= 10, repr(modulos))
+    for mod in modulos:
+        check(f"v12/site/nombra-el-modulo-{mod}", _re.search(rf'(?<![\w-]){_re.escape(mod)}(?![\w-])', visible) is not None,
+              f"la portada no nombra el módulo de la biblioteca «std/{mod}.tnax»")
+
+    # (3) LOS ENLACES INTERNOS DE LA PORTADA EXISTEN. Un enlace a un fichero que no está es un 404.
+    for href in set(_re.findall(r'href="([^"#][^"]*)"', html)):
+        if href.startswith(("http://", "https://", "mailto:")):
+            continue
+        destino = os.path.join(ROOT, "site", href)
+        check(f"v12/site/enlace-existe-{href}", os.path.exists(destino),
+              f"la portada enlaza a «{href}» y ese fichero no está en site/")
+
+    # (4) LOS ENLACES A FICHEROS DEL REPO EXISTEN. Los enlaces a `blob/main/...` se comprueban contra el
+    #     repositorio: un enlace a un fichero que se renombró es un 404 para quien visita la portada.
+    for href in sorted(set(_re.findall(r'href="(https://github\.com/blademaster12/tenaxo/blob/main/[^"]+)"', html))):
+        rel = href.split("/blob/main/", 1)[1]
+        check(f"v12/site/enlace-al-repo-existe-{rel}", os.path.exists(os.path.join(ROOT, rel)),
+              f"la portada enlaza a «{rel}» y ese fichero no está en el repositorio")
+
+    # (5) LA PORTADA DICE LO MISMO QUE EL README SOBRE LAS ÓRDENES: si el README nombra `tenaxo fix` en su
+    #     tabla de órdenes, la portada también (y al revés). Los dos son la puerta de entrada del proyecto.
+    readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+    tabla = readme[readme.find("## Commands"):readme.find("\n## ", readme.find("## Commands") + 5)]
+    for cmd in ordenes:
+        en_readme = _re.search(rf'`tenaxo {cmd}\b', tabla) is not None
+        en_portada = _re.search(rf'tenaxo {cmd}(?![\w-])', visible) is not None or \
+            _re.search(rf'<b>[^<]*(?<![\w-]){_re.escape(cmd)}(?![\w-])[^<]*</b>', html) is not None
+        check(f"v12/site/readme-y-portada-{cmd}", en_readme == en_portada,
+              f"el README {'nombra' if en_readme else 'no nombra'} «tenaxo {cmd}» y la portada "
+              f"{'lo nombra' if en_portada else 'no lo nombra'}: las dos entradas del proyecto tienen que "
+              f"contar las mismas órdenes")
+
+    # el README en español cuenta las mismas órdenes que el inglés: si el inglés añade una orden, la
+    # traducción tiene que añadirse también (el README.es.md es la puerta de entrada de la mitad de la gente).
+    readme_es = open(os.path.join(ROOT, "README.es.md"), encoding="utf-8").read()
+    tabla_es = readme_es[readme_es.find("## Las órdenes"):readme_es.find("\n## ", readme_es.find("## Las órdenes") + 5)]
+    for cmd in ordenes:
+        check(f"v12/site/readme-es-nombra-{cmd}", _re.search(rf'`tenaxo {cmd}\b', tabla_es) is not None,
+              f"el README en español no nombra la orden «tenaxo {cmd}» en su tabla de órdenes")
+
+    # (6) LA PORTADA SIGUE SIENDO UNA PÁGINA BIEN HECHA: un solo <h1>, un idioma declarado y un título.
+    # OJO: sin barra invertida DENTRO de la expresión de la f-string: en Python < 3.12 eso es un
+    # SyntaxError y el fichero entero no compila (la CI corre en un Python más viejo que este). Por eso
+    # el recuento se hace en una variable de antes, y la f-string solo la nombra.
+    h1s = _re.findall(r"<h1[\s>]", html)
+    check("v12/site/un-solo-h1", len(h1s) == 1,
+          f"la portada tiene {len(h1s)} elementos <h1>: debe tener uno")
+    check("v12/site/idioma-declarado", '<html lang="en">' in html, "falta <html lang=\"en\">")
+    m = _re.search(r"<title>([^<]+)</title>", html)
+    check("v12/site/titulo", bool(m and m.group(1).strip()), "la portada no tiene <title> con texto")
+
+
 SUITE = [
     ("examples", examples),
     ("compile_errors", compile_errors),
@@ -9384,6 +9488,7 @@ SUITE = [
     ("v11_fix", v11_fix),
     ("v11_fix_doc", v11_fix_doc),
     ("v12_lists", v12_lists),
+    ("v12_site", v12_site),
 ]
 
 
