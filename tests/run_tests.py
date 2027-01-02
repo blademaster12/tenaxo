@@ -9351,8 +9351,12 @@ def v12_site():
               f"el README en español no nombra la orden «tenaxo {cmd}» en su tabla de órdenes")
 
     # (6) LA PORTADA SIGUE SIENDO UNA PÁGINA BIEN HECHA: un solo <h1>, un idioma declarado y un título.
-    check("v12/site/un-solo-h1", len(_re.findall(r"<h1[\s>]", html)) == 1,
-          f"la portada tiene {len(_re.findall(r'<h1[\\s>]', html))} elementos <h1>: debe tener uno")
+    # OJO: sin barra invertida DENTRO de la expresión de la f-string: en Python < 3.12 eso es un
+    # SyntaxError y el fichero entero no compila (la CI corre en un Python más viejo que este). Por eso
+    # el recuento se hace en una variable de antes, y la f-string solo la nombra.
+    h1s = _re.findall(r"<h1[\s>]", html)
+    check("v12/site/un-solo-h1", len(h1s) == 1,
+          f"la portada tiene {len(h1s)} elementos <h1>: debe tener uno")
     check("v12/site/idioma-declarado", '<html lang="en">' in html, "falta <html lang=\"en\">")
     m = _re.search(r"<title>([^<]+)</title>", html)
     check("v12/site/titulo", bool(m and m.group(1).strip()), "la portada no tiene <title> con texto")
