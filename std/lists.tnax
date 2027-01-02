@@ -1,0 +1,183 @@
+// std/lists.tnax: operaciones de lista para Tenaxo, escrito en Tenaxo.
+// Uso: copia este archivo a tu proyecto (p. ej. lib/lists.tnax) e impórtalo con `import "lib/lists.tnax"`.
+//   print(lists.chunks([1, 2, 3], 2), lists.unique_int([1, 1, 2]))
+// Decisiones:
+// - Todas las funciones son puras (`pub pure fn`): no hacen E/S, no necesitan capacidades y se pueden
+//   usar dentro de `pure fn` y de lambdas.
+// - El módulo NO repite lo que ya da la biblioteca interna de Tenaxo (§4): `map`, `filter`, `fold`,
+//   `sort`, `sort_by`, `push`, `get` y `set` ya existen. Aquí están solo las operaciones que ni la
+//   biblioteca interna ni los otros módulos de `std/` dan.
+// - Las listas son INMUTABLES: cada función devuelve una lista nueva y no cambia la que recibe.
+// - Los elementos son de cualquier tipo (genérica `T`): no hay comparaciones ni conversiones, así que
+//   el módulo funciona igual con `Int`, `Dec`, `Text`, `Bool` o `List`.
+// - `==` solo existe en Tenaxo para `Int`, `Dec`, `Bool` y `Text` (§3), y dentro de una genérica el
+//   tipo `T` es opaco: por eso `unique_by` recibe el predicado de igualdad y hay dos atajos
+//   (`unique_text` y `unique_int`) para los dos casos más usados.
+// - Coste lineal en el tamaño de la entrada, salvo `unique_by` (que compara con lo ya visto: O(n²) en
+//   el peor caso, o(n·u) con u elementos distintos) y `zip_with`/`interleave` (que suman el coste de
+//   la función que se pasa). Sin recursión: una lista enorme no desborda la pila.
+
+// ---- trozos
+
+// chunks(xs, n): los trozos de n elementos consecutivos de xs, en orden.
+// El último trozo puede ser más corto; si n <= 0 (o la lista está vacía) la lista de trozos es vacía.
+pub pure fn chunks[T](xs: List[T], n: Int) -> List[List[T]] {
+    var out: List[List[T]] = []
+    if n <= 0 {
+        return out
+    }
+    var cur: List[T] = []
+    for x in xs {
+        cur = push(cur, x)
+        if len(cur) == n {
+            out = push(out, cur)
+            cur = []
+        }
+    }
+    if len(cur) > 0 {
+        out = push(out, cur)
+    }
+    return out
+}
+
+// ---- aplanar
+
+// flatten(xss): las listas de xss concatenadas en orden, en UNA sola lista.
+// Solo se aplana un nivel: las listas que hay dentro siguen siendo listas.
+pub pure fn flatten[T](xss: List[List[T]]) -> List[T] {
+    var out: List[T] = []
+    for xs in xss {
+        for x in xs {
+            out = push(out, x)
+        }
+    }
+    return out
+}
+
+// ---- cortar
+
+// take(xs, n): los primeros n elementos de xs (menos si la lista es más corta).
+// n <= 0 da la lista vacía.
+pub pure fn take[T](xs: List[T], n: Int) -> List[T] {
+    var out: List[T] = []
+    if n <= 0 {
+        return out
+    }
+    var i = 0
+    while i < n and i < len(xs) {
+        out = push(out, xs[i])
+        i = i + 1
+    }
+    return out
+}
+
+// drop(xs, n): la lista xs sin sus primeros n elementos.
+// n <= 0 deja la lista como estaba; n >= len(xs) da la lista vacía.
+pub pure fn drop[T](xs: List[T], n: Int) -> List[T] {
+    var out: List[T] = []
+    var i = n
+    if i < 0 {
+        i = 0
+    }
+    while i < len(xs) {
+        out = push(out, xs[i])
+        i = i + 1
+    }
+    return out
+}
+
+// ---- invertir
+
+// reverse(xs): la lista xs con los elementos en el orden contrario.
+pub pure fn reverse[T](xs: List[T]) -> List[T] {
+    var out: List[T] = []
+    var i = len(xs) - 1
+    while i >= 0 {
+        out = push(out, xs[i])
+        i = i - 1
+    }
+    return out
+}
+
+// ---- emparejar
+
+// zip(xs, ys): los pares [x, y] de xs y ys, en orden.
+// Se para en la lista más corta: si una se acaba, no hay más pares.
+// Cada par es una lista de dos elementos: p[0] es de xs y p[1] es de ys.
+// (No hay structs genéricos en Tenaxo, así que un par es una lista de dos.)
+pub pure fn zip[T](xs: List[T], ys: List[T]) -> List[List[T]] {
+    var out: List[List[T]] = []
+    var n = len(xs)
+    if len(ys) < n {
+        n = len(ys)
+    }
+    for i in 0..n {
+        out = push(out, [xs[i], ys[i]])
+    }
+    return out
+}
+
+// zip_with(xs, ys, f): como zip, pero cada par se pasa a f y el resultado es el elemento.
+// Se para en la lista más corta, como zip.
+//   lists.zip_with([1, 2], [10, 20], pure fn(a: Int, b: Int) -> Int { return a + b })
+pub pure fn zip_with[T, U, V](xs: List[T], ys: List[U], f: pure fn(T, U) -> V) -> List[V] {
+    var out: List[V] = []
+    var n = len(xs)
+    if len(ys) < n {
+        n = len(ys)
+    }
+    for i in 0..n {
+        out = push(out, f(xs[i], ys[i]))
+    }
+    return out
+}
+
+// ---- intercalar
+
+// interleave(xs, ys): xs e ys alternados: x0, y0, x1, y1, ...
+// Los elementos que sobren de la lista más larga van al final, en su orden.
+pub pure fn interleave[T](xs: List[T], ys: List[T]) -> List[T] {
+    var out: List[T] = []
+    var i = 0
+    while i < len(xs) or i < len(ys) {
+        if i < len(xs) {
+            out = push(out, xs[i])
+        }
+        if i < len(ys) {
+            out = push(out, ys[i])
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// ---- sin repetidos
+
+// unique_by(xs, eq): los elementos de xs sin repetidos, en el orden en que aparecen por PRIMERA vez.
+// eq dice si dos elementos son el mismo: `eq(a, b)`.
+//   lists.unique_by([1, 2, 1], pure fn(a: Int, b: Int) -> Bool { return a == b })
+pub pure fn unique_by[T](xs: List[T], eq: pure fn(T, T) -> Bool) -> List[T] {
+    var out: List[T] = []
+    for x in xs {
+        var seen = false
+        for y in out {
+            if eq(x, y) {
+                seen = true
+            }
+        }
+        if not seen {
+            out = push(out, x)
+        }
+    }
+    return out
+}
+
+// unique_text(xs): los textos de xs sin repetidos, en el orden de la primera aparición.
+pub pure fn unique_text(xs: List[Text]) -> List[Text] {
+    return unique_by(xs, pure fn(a: Text, b: Text) -> Bool { return a == b })
+}
+
+// unique_int(xs): los enteros de xs sin repetidos, en el orden de la primera aparición.
+pub pure fn unique_int(xs: List[Int]) -> List[Int] {
+    return unique_by(xs, pure fn(a: Int, b: Int) -> Bool { return a == b })
+}
